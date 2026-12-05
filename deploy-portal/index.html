@@ -3,277 +3,564 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>UEBA Agent Onboarding Portal · Wazuh v3.0</title>
+  <title>UEBA Deploy Portal — Agent Onboarding · Wazuh v3.0</title>
+  <!-- Aset lokal (100% offline-ready) -->
   <script src="./assets/tailwindcss.js"></script>
   <style>
+    /* Modern Spacious Light Theme — Selaras dengan SOC Dashboard (cerah, lega, nyaman dilihat) */
     :root {
-      --page: #141519;
-      --surface: #1d1e24;
-      --surface-2: #25262e;
-      --border: #343741;
-      --border-soft: #2a2c33;
-      --text: #dfe5ef;
-      --text-sub: #98a2b3;
-      --primary: #36a2ef;
-      --primary-strong: #1ba9f5;
-      --vis-green: #54b399;
-      --vis-orange: #da8b45;
-      --vis-red: #e7664c;
+      --bg-canvas: #f8fafc;
+      --bg-card: #ffffff;
+      --bg-elevated: #f1f5f9;
+      --bg-input: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --border-soft: #f1f5f9;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --ok: #10b981;
+      --notice: #f59e0b;
+      --warn: #f97316;
+      --crit: #ef4444;
     }
+
+    * { box-sizing: border-box; }
+
     html, body {
-      background: var(--page);
-      color: var(--text);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
       font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
     }
-    .mono { font-family: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
-    .panel-head { padding: 12px 16px; border-bottom: 1px solid var(--border-soft); display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-    .field { background: #16171c; border: 1px solid var(--border); color: var(--text); border-radius: 4px; font-size: 13px; height: 34px; padding: 0 10px; }
-    .field:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
-    .btn { height: 34px; padding: 0 14px; border-radius: 4px; font-size: 13px; font-weight: 500; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; }
-    .btn:hover:not(:disabled) { background: #2e3039; }
-    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
-    .btn-primary { background: var(--primary); border-color: var(--primary); color: #0b1620; font-weight: 600; }
-    .btn-primary:hover:not(:disabled) { background: var(--primary-strong); }
-    .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 3px; border: 1px solid transparent; }
-    .badge-ok { color: #7fd1bb; background: rgba(84,179,153,.14); border-color: rgba(84,179,153,.35); }
-    .badge-info { color: #8fd1fb; background: rgba(54,162,239,.14); border-color: rgba(54,162,239,.35); }
-    .badge-warn { color: #f0b37a; background: rgba(218,139,69,.14); border-color: rgba(218,139,69,.35); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #69707d; display: inline-block; }
+
+    .mono {
+      font-family: "JetBrains Mono", "Cascadia Code", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Top Header */
+    .app-header {
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    /* Cards & Panels */
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+    }
+    .panel-head {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+    .panel-sub {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    /* Inputs */
+    .field {
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      border-radius: 10px;
+      font-size: 13.5px;
+      height: 42px;
+      padding: 0 14px;
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .field:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+    .field::placeholder { color: #94a3b8; }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 42px;
+      padding: 0 18px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 500;
+      border: 1px solid var(--border-strong);
+      background: #ffffff;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: #f8fafc;
+      border-color: #94a3b8;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn-sm { height: 34px; padding: 0 13px; font-size: 12.5px; border-radius: 8px; }
+
+    /* Badges & Status Pills */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 11px;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge-ok   { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+    .badge-info { color: #1d4ed8; background: #eff6ff; border-color: #bfdbfe; }
+    .badge-warn { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 9999px;
+      padding: 5px 12px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #94a3b8;
+      display: inline-block;
+    }
+
+    /* Step Number Pill */
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--accent-soft);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Interactive Choice Cards (OS & Network Mode) */
+    .choice-card {
+      background: #ffffff;
+      border: 1.5px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color .15s ease, background .15s ease, box-shadow .15s ease, transform .15s ease;
+    }
+    .choice-card:hover {
+      border-color: var(--border-strong);
+      background: #f8fafc;
+    }
+    .choice-card.active-blue {
+      border-color: #2563eb;
+      background: #eff6ff;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.10);
+    }
+    .choice-card.active-green {
+      border-color: #059669;
+      background: #ecfdf5;
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.10);
+    }
+    .choice-card.active-amber {
+      border-color: #d97706;
+      background: #fffbeb;
+      box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.10);
+    }
+
+    /* Toast Notifications */
     .toast {
-      background: var(--surface); border: 1px solid var(--border);
-      border-left-width: 4px; border-radius: 4px;
-      padding: 10px 14px; min-width: 280px; max-width: 380px;
-      box-shadow: 0 8px 24px rgba(0,0,0,.45);
-      font-size: 13px; color: var(--text);
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 12px;
+      padding: 14px 18px;
+      min-width: 300px;
+      max-width: 400px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+      font-size: 13.5px;
+      color: var(--text-primary);
     }
-    .toast-success { border-left-color: var(--vis-green); }
-    .toast-info    { border-left-color: var(--primary); }
-    .toast-warn    { border-left-color: var(--vis-orange); }
-    .toast-error   { border-left-color: var(--vis-red); }
+    .toast-success { border-left-color: var(--ok); }
+    .toast-info    { border-left-color: var(--accent); }
+    .toast-warn    { border-left-color: var(--warn); }
+    .toast-error   { border-left-color: var(--crit); }
+
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
-  <!-- HEADER TERPISAH (KHUSUS ENDPOINT ONBOARDING) -->
-  <header class="bg-[#1d1e24] border-b border-[#343741] px-5 h-14 flex items-center justify-between gap-3">
-    <div class="flex items-center gap-3 min-w-0">
-      <div class="font-bold text-lg text-white tracking-tight">ueba<span class="text-[#36a2ef]">.deploy</span></div>
-      <div class="h-5 w-px bg-[#343741]"></div>
-      <span class="text-xs text-[#98a2b3] truncate">Portal Terpisah Penyedia Installer &amp; Onboarding Agent (Isolated from SOC Dashboard)</span>
-    </div>
-    <div class="flex items-center gap-3 shrink-0">
-      <span class="text-xs text-[#98a2b3] hidden sm:inline-flex items-center gap-1.5">
-        <span id="dot-api" class="dot"></span><span id="status-api">API</span>
-      </span>
-      <div id="dep-session-bar" class="hidden sm:flex items-center gap-2 bg-[#16171c] border border-[#343741] rounded px-2.5 h-8">
-        <span id="dep-auth-user-pill" class="text-xs mono text-[#f0b37a]">--</span>
-        <button id="btn-dep-logout" class="text-[11px] px-2 py-0.5 rounded bg-[#25262e] border border-[#5a2d2a] text-[#ff8f78] hover:bg-[#e7664c]/15 cursor-pointer">Logout</button>
+  <!-- TOP HEADER -->
+  <header class="app-header sticky top-0 z-20">
+    <div class="max-w-[1280px] mx-auto px-6 sm:px-10 lg:px-12 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <polyline points="9 12 12 9 15 12"/>
+            <line x1="12" y1="9" x2="12" y2="16"/>
+          </svg>
+        </div>
+        <div class="leading-tight min-w-0">
+          <div class="text-[15.5px] font-bold tracking-tight text-slate-900">UEBA Deploy</div>
+          <div class="text-[11.5px] text-slate-500 truncate">Portal Onboarding &amp; Installer Agent · Terisolasi dari SOC Dashboard</div>
+        </div>
       </div>
-      <a id="link-soc-dashboard" href="http://127.0.0.1:3000" target="_blank" rel="noopener" class="btn inline-flex items-center text-xs h-8">
-        SOC Dashboard &nearr;
-      </a>
+
+      <div class="flex items-center gap-3 shrink-0">
+        <span class="health-pill hidden sm:inline-flex" title="Status Backend REST API">
+          <span id="dot-api" class="dot"></span>
+          <span id="status-api">API</span>
+        </span>
+        <div id="dep-session-bar" class="hidden md:flex items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-full pl-3.5 pr-1.5 py-1">
+          <span id="dep-auth-user-pill" class="text-xs mono text-amber-700 font-medium">--</span>
+          <button id="btn-dep-logout" class="text-[11.5px] font-medium px-3 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 cursor-pointer">Keluar</button>
+        </div>
+        <a id="link-soc-dashboard" href="http://127.0.0.1:3000" target="_blank" rel="noopener" class="btn btn-sm">
+          <span>SOC Dashboard</span>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+      </div>
     </div>
   </header>
 
   <!-- KONTEN UTAMA -->
-  <main class="max-w-5xl w-full mx-auto px-5 py-6 space-y-5 flex-1">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h1 class="text-2xl font-semibold text-white">Guided Bootstrap Deployment &amp; Package Repository</h1>
-        <p class="text-sm text-[#98a2b3] mt-1">
-          Terbitkan perintah instalasi sekali pakai (<strong>One-Time Token · TTL 15 menit</strong>) untuk mendaftarkan endpoint Linux/Windows baru ke Wazuh Manager via Tailscale Mesh VPN.
+  <main class="max-w-[1280px] w-full mx-auto px-6 sm:px-10 lg:px-12 pt-9 pb-14 space-y-8 flex-1">
+    <!-- JUDUL HALAMAN & BADGE KEAMANAN -->
+    <div class="flex flex-wrap items-start justify-between gap-5">
+      <div class="max-w-3xl">
+        <h1 class="text-2xl font-bold tracking-tight text-slate-900">Guided Bootstrap Deployment &amp; Package Repository</h1>
+        <p class="text-sm text-slate-500 mt-1.5 leading-relaxed">
+          Terbitkan perintah instalasi sekali pakai (<strong class="text-slate-700 font-semibold">One-Time Token · TTL 15 menit</strong>) untuk mendaftarkan endpoint Linux maupun Windows baru ke Wazuh Manager secara aman.
         </p>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <span class="badge badge-ok">Least Privilege: JWT RBAC</span>
-        <span class="badge badge-info">No RCE (remote_commands=0)</span>
+      <div class="flex flex-wrap items-center gap-2.5 pt-1">
+        <span class="badge badge-ok">Least Privilege · JWT RBAC</span>
+        <span class="badge badge-info">No RCE · remote_commands=0</span>
       </div>
     </div>
 
     <!-- PANEL GENERATOR OTT -->
-    <section class="panel">
+    <section class="panel overflow-hidden">
       <div class="panel-head flex-wrap">
-        <div>
-          <div class="text-sm font-semibold text-white">1. Pilih Sistem Operasi Target &amp; Parameter Enrollment</div>
-          <div class="text-xs text-[#98a2b3]">Kunci API SOC tidak pernah dibutuhkan di portal ini dan tidak pernah tertulis pada riwayat terminal endpoint.</div>
+        <div class="flex items-start gap-3">
+          <span class="step-badge mt-0.5">1</span>
+          <div>
+            <div class="panel-title">Pilih Sistem Operasi Target &amp; Parameter Enrollment</div>
+            <div class="panel-sub mt-0.5">Kunci API SOC tidak pernah dibutuhkan di portal ini dan tidak tercatat pada riwayat terminal endpoint.</div>
+          </div>
         </div>
         <span class="badge badge-warn">Single-Use OTT</span>
       </div>
 
-      <div class="p-5 space-y-4">
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <button type="button" data-deploy-os="linux" class="deploy-os-card p-4 rounded text-left bg-[#16171c] border border-[#36a2ef] cursor-pointer">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-white">Linux CLI Agent (Ubuntu / Debian / RHEL)</span>
-              <span class="mono text-[11px] px-2 py-0.5 rounded bg-[#36a2ef]/15 text-[#8fd1fb]">install_linux_agent.sh</span>
-            </div>
-            <p class="text-xs text-[#98a2b3] mt-1.5 leading-relaxed">
-              Otomatis menyiapkan Swapfile 2 GB (RAM &le; 1.5 GB), menyelaraskan timezone, memasang aturan <span class="mono text-[#dfe5ef]">auditd (auid&ge;1000)</span>, memasang paket resmi Wazuh 4.x, dan mengunci <span class="mono text-[#dfe5ef]">remote_commands=0</span>.
-            </p>
-          </button>
+      <div class="p-6 lg:p-8 space-y-7">
+        <!-- PILIHAN OS -->
+        <div class="space-y-3">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Sistem Operasi Endpoint</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <button type="button" data-deploy-os="linux" class="deploy-os-card choice-card active-blue">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0" aria-hidden="true">
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
+                      <path fill="#1e293b" d="M12 2c-2.6 0-4.3 1.7-4.3 4.3 0 1 .25 1.85.55 2.55C6.35 10.75 4.9 13.3 4.75 15.65c-.08 1 .52 1.75 1.35 1.75.52 0 1.02-.32 1.4-.92.68 2.15 2.4 3.52 4.5 3.52s3.82-1.37 4.5-3.52c.38.6.88.92 1.4.92.83 0 1.43-.75 1.35-1.75C19.1 13.3 17.65 10.75 15.75 8.85c.3-.7.55-1.55.55-2.55C16.3 3.7 14.6 2 12 2z"/>
+                      <ellipse cx="12" cy="14.5" rx="3.45" ry="4.3" fill="#ffffff"/>
+                      <circle cx="10.45" cy="5.55" r="1.15" fill="#ffffff"/>
+                      <circle cx="13.55" cy="5.55" r="1.15" fill="#ffffff"/>
+                      <circle cx="10.6" cy="5.6" r="0.55" fill="#0f172a"/>
+                      <circle cx="13.4" cy="5.6" r="0.55" fill="#0f172a"/>
+                      <path fill="#f59e0b" d="M10.35 7.15c1.1-.55 2.2-.55 3.3 0l-1.65 1.75-1.65-1.75z"/>
+                      <ellipse cx="9.1" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/>
+                      <ellipse cx="14.9" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/>
+                    </svg>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="font-semibold text-slate-900 text-[15px]">Linux CLI Agent</div>
+                    <div class="text-xs text-slate-500">Ubuntu · Debian · RHEL · Rocky</div>
+                  </div>
+                </div>
+                <span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 font-medium shrink-0">install_linux_agent.sh</span>
+              </div>
+              <p class="text-xs text-slate-600 mt-3.5 leading-relaxed">
+                Otomatis menyiapkan Swapfile 2 GB (RAM &le; 1.5 GB), menyelaraskan zona waktu, memasang aturan <span class="mono text-slate-800 font-medium">auditd (auid&ge;1000)</span>, paket resmi Wazuh 4.x, serta mengunci <span class="mono text-slate-800 font-medium">remote_commands=0</span>.
+              </p>
+            </button>
 
-          <button type="button" data-deploy-os="windows" class="deploy-os-card p-4 rounded text-left bg-[#16171c] border border-[#343741] cursor-pointer">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-white">Windows Endpoint Agent (PowerShell Admin)</span>
-              <span class="mono text-[11px] px-2 py-0.5 rounded bg-[#25262e] text-[#98a2b3]">install_windows_agent.ps1</span>
-            </div>
-            <p class="text-xs text-[#98a2b3] mt-1.5 leading-relaxed">
-              Mengunduh installer resmi Wazuh <span class="mono text-[#dfe5ef]">.msi</span>, mendaftarkan ke grup <span class="mono text-[#dfe5ef]">windows-group</span>, menonaktifkan RCE (<span class="mono text-[#dfe5ef]">remote_commands=0</span>), dan mengaktifkan layanan <span class="mono text-[#dfe5ef]">WazuhSvc</span>.
-            </p>
-          </button>
+            <button type="button" data-deploy-os="windows" class="deploy-os-card choice-card">
+              <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 text-[#0078D4] flex items-center justify-center shrink-0" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                      <rect x="3" y="3" width="8.5" height="8.5" rx="1"/>
+                      <rect x="12.5" y="3" width="8.5" height="8.5" rx="1"/>
+                      <rect x="3" y="12.5" width="8.5" height="8.5" rx="1"/>
+                      <rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1"/>
+                    </svg>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="font-semibold text-slate-900 text-[15px]">Windows Endpoint Agent</div>
+                    <div class="text-xs text-slate-500">PowerShell Administrator</div>
+                  </div>
+                </div>
+                <span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 font-medium shrink-0">install_windows_agent.ps1</span>
+              </div>
+              <p class="text-xs text-slate-600 mt-3.5 leading-relaxed">
+                Mengunduh installer resmi Wazuh <span class="mono text-slate-800 font-medium">.msi</span>, mendaftarkan ke grup <span class="mono text-slate-800 font-medium">windows-group</span>, menonaktifkan RCE (<span class="mono text-slate-800 font-medium">remote_commands=0</span>), dan mengaktifkan layanan <span class="mono text-slate-800 font-medium">WazuhSvc</span>.
+              </p>
+            </button>
+          </div>
         </div>
 
         <!-- PEMILIHAN JALUR KONEKSI MANAGER (TAILSCALE VS PUBLIK) -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <button type="button" data-network-mode="tailscale" class="deploy-net-card p-3.5 rounded text-left bg-[#16171c] border border-[#54b399] cursor-pointer">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-white text-xs">Jalur Internal · Tailscale Mesh VPN</span>
-              <span id="dep-net-tailscale-ip" class="mono text-[11px] px-2 py-0.5 rounded bg-[#54b399]/15 text-[#7fd1bb]">Otomatis (.env)</span>
-            </div>
-            <p class="text-[11px] text-[#98a2b3] mt-1">
-              Untuk server internal, Azure (<span class="mono text-[#dfe5ef]">LIN-AZURE-01</span>), dan VM yang sudah tergabung di Tailnet Anda.
-            </p>
-          </button>
+        <div class="space-y-3">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Jalur Koneksi ke Wazuh Manager</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <button type="button" data-network-mode="tailscale" class="deploy-net-card choice-card active-green">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-900 text-sm">Jalur Internal · Tailscale Mesh VPN</span>
+                <span id="dep-net-tailscale-ip" class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-100/80 border border-emerald-200 text-emerald-800 font-medium">Otomatis (.env)</span>
+              </div>
+              <p class="text-xs text-slate-600 mt-2 leading-relaxed">
+                Untuk server internal, cloud VM (<span class="mono text-slate-800 font-medium">LIN-AZURE-01</span>), dan perangkat yang sudah tergabung di jaringan Tailnet Anda.
+              </p>
+            </button>
 
-          <button type="button" data-network-mode="public" class="deploy-net-card p-3.5 rounded text-left bg-[#16171c] border border-[#343741] cursor-pointer">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold text-white text-xs">Jalur Publik · Direct TCP :1514 AES</span>
-              <span id="dep-net-public-ip" class="mono text-[11px] px-2 py-0.5 rounded bg-[#25262e] text-[#f0b37a]">Otomatis (.env)</span>
-            </div>
-            <p class="text-[11px] text-[#98a2b3] mt-1">
-              Untuk laptop dosen / perangkat eksternal tanpa Tailscale (tetap terenkripsi AES langsung ke IP Publik VPS).
-            </p>
-          </button>
+            <button type="button" data-network-mode="public" class="deploy-net-card choice-card">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-slate-900 text-sm">Jalur Publik · Direct TCP :1514 AES</span>
+                <span id="dep-net-public-ip" class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-amber-700 font-medium">Otomatis (.env)</span>
+              </div>
+              <p class="text-xs text-slate-600 mt-2 leading-relaxed">
+                Untuk laptop penguji atau perangkat eksternal tanpa Tailscale (tetap terenkripsi AES langsung ke IP Publik VPS).
+              </p>
+            </button>
+          </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-          <label class="block">
-            <span class="text-xs text-[#98a2b3]">Agent Name</span>
-            <input id="dep-agent-name" class="field w-full mt-1 mono" value="LIN-NEW-02" placeholder="LIN-NEW-02" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-[#98a2b3]">Manager IP Override <span class="text-[10px] text-[#69707d]">(Opsional)</span></span>
-            <input id="dep-manager-ip" class="field w-full mt-1 mono" value="" placeholder="Otomatis sesuai jalur" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-[#98a2b3]">OS Group</span>
-            <input id="dep-group-name" class="field w-full mt-1 mono" value="linux-group" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-[#98a2b3]">Agent Timezone</span>
-            <input id="dep-timezone" class="field w-full mt-1 mono" value="Asia/Makassar" />
-          </label>
-          <label class="block">
-            <span class="text-xs text-[#98a2b3]">OTT TTL (Menit)</span>
-            <input id="dep-ttl" type="number" min="1" max="60" class="field w-full mt-1 mono" value="15" />
-          </label>
-        </div>
+        <!-- PARAMETER ENROLLMENT (DISEBAR MENJADI 2 BARIS AGAR LEGA) -->
+        <div class="space-y-5 pt-1">
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Parameter Identitas &amp; Koneksi Agent</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-5">
+            <label class="block">
+              <span class="panel-sub font-medium">Agent Name</span>
+              <input id="dep-agent-name" class="field w-full mt-2 mono" value="LIN-NEW-02" placeholder="LIN-NEW-02" />
+            </label>
+            <label class="block">
+              <span class="panel-sub font-medium">OS Group</span>
+              <input id="dep-group-name" class="field w-full mt-2 mono" value="linux-group" />
+            </label>
+            <label class="block">
+              <span class="panel-sub font-medium">Agent Timezone</span>
+              <input id="dep-timezone" class="field w-full mt-2 mono" value="Asia/Makassar" />
+            </label>
+          </div>
 
-        <div class="flex flex-col md:flex-row gap-3 md:items-end">
-          <label class="block flex-1">
-            <span class="text-xs text-[#98a2b3]">Backend API Base URL (Tailscale Funnel: https://&lt;laptop&gt;.ts.net atau http://127.0.0.1:8000)</span>
-            <input id="dep-api-base" class="field w-full mt-1 mono" value="http://127.0.0.1:8000" />
-          </label>
-          <button id="btn-generate-ott" class="btn btn-primary">Generate OTT &amp; Bootstrap Command</button>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-5 items-end">
+            <label class="block lg:col-span-3">
+              <span class="panel-sub font-medium">Manager IP Override <span class="text-xs text-slate-400 font-normal">(Opsional)</span></span>
+              <input id="dep-manager-ip" class="field w-full mt-2 mono" value="" placeholder="Otomatis sesuai jalur" />
+            </label>
+            <label class="block lg:col-span-2">
+              <span class="panel-sub font-medium">OTT TTL (Menit)</span>
+              <input id="dep-ttl" type="number" min="1" max="60" class="field w-full mt-2 mono" value="15" />
+            </label>
+            <label class="block sm:col-span-2 lg:col-span-4">
+              <span class="panel-sub font-medium">Backend API Base URL</span>
+              <input id="dep-api-base" class="field w-full mt-2 mono" value="http://127.0.0.1:8000" placeholder="https://manager.tailcbb0f7.ts.net" />
+            </label>
+            <div class="sm:col-span-2 lg:col-span-3">
+              <button id="btn-generate-ott" class="btn btn-primary w-full">Generate OTT &amp; Bootstrap</button>
+            </div>
+          </div>
         </div>
 
         <!-- HASIL PERINTAH OTT -->
-        <div id="deploy-output-box" class="hidden p-4 rounded bg-[#16171c] border border-[#36a2ef]/45 space-y-3">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#2a2c33]">
-            <div>
-              <div class="text-xs text-[#98a2b3] uppercase tracking-wider font-semibold">2. Jalankan Perintah di Terminal Endpoint Target (Sekali Pakai)</div>
-              <div id="dep-ott-meta" class="mono text-xs text-[#7fd1bb] mt-0.5">--</div>
+        <div id="deploy-output-box" class="hidden rounded-2xl bg-blue-50/50 border border-blue-200 space-y-5 p-6">
+          <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-blue-200/70">
+            <div class="flex items-start gap-3">
+              <span class="step-badge mt-0.5">2</span>
+              <div>
+                <div class="text-sm font-semibold text-slate-900">Jalankan Perintah di Terminal Endpoint Target (Sekali Pakai)</div>
+                <div id="dep-ott-meta" class="mono text-xs text-emerald-700 font-medium mt-1">--</div>
+              </div>
             </div>
-            <div class="flex items-center gap-2">
-              <button id="btn-copy-cli" class="btn btn-primary h-8 text-xs">Copy CLI Command</button>
-              <button id="btn-download-script" class="btn h-8 text-xs">Download Script</button>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button id="btn-copy-cli" class="btn btn-primary btn-sm">Salin Perintah CLI</button>
+              <button id="btn-download-script" class="btn btn-sm">Unduh Skrip</button>
             </div>
           </div>
+
           <div>
-            <div class="text-[11px] text-[#98a2b3] mb-1">Perintah Utama (Recommended):</div>
-            <pre id="dep-cli-primary" class="mono text-xs p-3 rounded bg-[#111216] border border-[#2a2c33] text-[#8fd1fb] overflow-x-auto">--</pre>
+            <div class="text-xs font-medium text-slate-600 mb-1.5">Perintah Utama (Recommended):</div>
+            <pre id="dep-cli-primary" class="mono text-xs p-4 rounded-xl bg-white border border-blue-200 text-blue-800 overflow-x-auto leading-relaxed">--</pre>
           </div>
+
           <div>
-            <div class="text-[11px] text-[#98a2b3] mb-1">Alternatif:</div>
-            <pre id="dep-cli-alt" class="mono text-xs p-2.5 rounded bg-[#111216] border border-[#2a2c33] text-[#dfe5ef] overflow-x-auto">--</pre>
+            <div class="text-xs font-medium text-slate-600 mb-1.5">Alternatif:</div>
+            <pre id="dep-cli-alt" class="mono text-xs p-3.5 rounded-xl bg-white border border-slate-200 text-slate-800 overflow-x-auto leading-relaxed">--</pre>
           </div>
-          <details class="border border-[#2a2c33] rounded">
-            <summary class="px-3 py-2 text-xs text-[#98a2b3] cursor-pointer hover:text-white">Pratinjau Isi Skrip Bootstrap (tanpa membakar OTT)</summary>
-            <pre id="dep-script-preview" class="mono text-xs p-3 max-h-[300px] overflow-auto text-[#c5cbd6] border-t border-[#2a2c33]"></pre>
+
+          <details class="rounded-xl border border-slate-200 bg-white overflow-hidden">
+            <summary class="px-4 py-3 text-xs font-medium text-slate-600 cursor-pointer select-none hover:text-slate-900">Pratinjau Isi Skrip Bootstrap (tanpa membakar OTT)</summary>
+            <pre id="dep-script-preview" class="mono text-xs p-4 max-h-[320px] overflow-auto text-slate-700 bg-slate-50 border-t border-slate-200 leading-relaxed"></pre>
           </details>
         </div>
       </div>
     </section>
 
     <!-- REPOSITORI PAKET RESMI & CHECKLIST VERIFIKASI -->
-    <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <div class="panel">
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="panel overflow-hidden">
         <div class="panel-head">
-          <div class="text-sm font-semibold text-white">Repositori Paket Resmi Wazuh (4.x)</div>
-          <span class="mono text-[11px] text-[#98a2b3]">No Custom Binary</span>
+          <div class="panel-title">Repositori Paket Resmi Wazuh (4.x)</div>
+          <span class="mono text-xs text-slate-500">No Custom Binary</span>
         </div>
-        <div class="p-4 space-y-2.5 text-xs text-[#98a2b3]">
-          <p>Skrip *bootstrap* secara otomatis menarik paket biner resmi bertanda tangan GPG dari Wazuh tanpa membebani *bandwidth* server lokal:</p>
-          <div class="space-y-1.5 mono">
-            <a href="https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/" target="_blank" rel="noopener" class="block p-2 rounded bg-[#16171c] border border-[#2a2c33] text-[#8fd1fb] hover:border-[#36a2ef]">Linux Debian/Ubuntu (.deb) &rarr; packages.wazuh.com/4.x/apt</a>
-            <a href="https://packages.wazuh.com/4.x/yum/" target="_blank" rel="noopener" class="block p-2 rounded bg-[#16171c] border border-[#2a2c33] text-[#8fd1fb] hover:border-[#36a2ef]">Linux RHEL/CentOS/Rocky (.rpm) &rarr; packages.wazuh.com/4.x/yum</a>
-            <a href="https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.2-1.msi" target="_blank" rel="noopener" class="block p-2 rounded bg-[#16171c] border border-[#2a2c33] text-[#8fd1fb] hover:border-[#36a2ef]">Windows x64 (.msi) &rarr; wazuh-agent-4.9.2-1.msi</a>
+        <div class="p-6 space-y-4 text-sm text-slate-600">
+          <p class="leading-relaxed">Skrip <em>bootstrap</em> menarik paket biner resmi bertanda tangan GPG langsung dari Wazuh tanpa membebani bandwidth server lokal:</p>
+          <div class="space-y-2.5 mono text-xs">
+            <a href="https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/" target="_blank" rel="noopener" class="flex items-center gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-blue-700 hover:border-blue-400 hover:bg-blue-50/50 transition">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path fill="#1e293b" d="M12 2c-2.6 0-4.3 1.7-4.3 4.3 0 1 .25 1.85.55 2.55C6.35 10.75 4.9 13.3 4.75 15.65c-.08 1 .52 1.75 1.35 1.75.52 0 1.02-.32 1.4-.92.68 2.15 2.4 3.52 4.5 3.52s3.82-1.37 4.5-3.52c.38.6.88.92 1.4.92.83 0 1.43-.75 1.35-1.75C19.1 13.3 17.65 10.75 15.75 8.85c.3-.7.55-1.55.55-2.55C16.3 3.7 14.6 2 12 2z"/>
+                <ellipse cx="12" cy="14.5" rx="3.45" ry="4.3" fill="#ffffff"/>
+                <circle cx="10.45" cy="5.55" r="1.15" fill="#ffffff"/><circle cx="13.55" cy="5.55" r="1.15" fill="#ffffff"/>
+                <circle cx="10.6" cy="5.6" r="0.55" fill="#0f172a"/><circle cx="13.4" cy="5.6" r="0.55" fill="#0f172a"/>
+                <path fill="#f59e0b" d="M10.35 7.15c1.1-.55 2.2-.55 3.3 0l-1.65 1.75-1.65-1.75z"/>
+                <ellipse cx="9.1" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/><ellipse cx="14.9" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/>
+              </svg>
+              <span>Linux Debian/Ubuntu (.deb) &rarr; packages.wazuh.com/4.x/apt</span>
+            </a>
+            <a href="https://packages.wazuh.com/4.x/yum/" target="_blank" rel="noopener" class="flex items-center gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-blue-700 hover:border-blue-400 hover:bg-blue-50/50 transition">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path fill="#1e293b" d="M12 2c-2.6 0-4.3 1.7-4.3 4.3 0 1 .25 1.85.55 2.55C6.35 10.75 4.9 13.3 4.75 15.65c-.08 1 .52 1.75 1.35 1.75.52 0 1.02-.32 1.4-.92.68 2.15 2.4 3.52 4.5 3.52s3.82-1.37 4.5-3.52c.38.6.88.92 1.4.92.83 0 1.43-.75 1.35-1.75C19.1 13.3 17.65 10.75 15.75 8.85c.3-.7.55-1.55.55-2.55C16.3 3.7 14.6 2 12 2z"/>
+                <ellipse cx="12" cy="14.5" rx="3.45" ry="4.3" fill="#ffffff"/>
+                <circle cx="10.45" cy="5.55" r="1.15" fill="#ffffff"/><circle cx="13.55" cy="5.55" r="1.15" fill="#ffffff"/>
+                <circle cx="10.6" cy="5.6" r="0.55" fill="#0f172a"/><circle cx="13.4" cy="5.6" r="0.55" fill="#0f172a"/>
+                <path fill="#f59e0b" d="M10.35 7.15c1.1-.55 2.2-.55 3.3 0l-1.65 1.75-1.65-1.75z"/>
+                <ellipse cx="9.1" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/><ellipse cx="14.9" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/>
+              </svg>
+              <span>Linux RHEL/CentOS/Rocky (.rpm) &rarr; packages.wazuh.com/4.x/yum</span>
+            </a>
+            <a href="https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.2-1.msi" target="_blank" rel="noopener" class="flex items-center gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-blue-700 hover:border-blue-400 hover:bg-blue-50/50 transition">
+              <svg class="w-4 h-4 shrink-0 text-[#0078D4]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="3" y="3" width="8.5" height="8.5" rx="1"/>
+                <rect x="12.5" y="3" width="8.5" height="8.5" rx="1"/>
+                <rect x="3" y="12.5" width="8.5" height="8.5" rx="1"/>
+                <rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1"/>
+              </svg>
+              <span>Windows x64 (.msi) &rarr; wazuh-agent-4.9.2-1.msi</span>
+            </a>
           </div>
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel overflow-hidden">
         <div class="panel-head">
-          <div class="text-sm font-semibold text-white">Verifikasi Pasca-Instalasi Endpoint</div>
-          <span class="mono text-[11px] text-[#7fd1bb]">Cold-Start Ready</span>
+          <div class="panel-title">Verifikasi Pasca-Instalasi Endpoint</div>
+          <span class="badge badge-ok">Cold-Start Ready</span>
         </div>
-        <ol class="p-4 space-y-2 text-xs text-[#dfe5ef] list-decimal list-inside leading-relaxed">
-          <li>Pastikan koneksi <span class="mono text-[#8fd1fb]">tailscale status</span> aktif menuju IP Manager.</li>
-          <li>Verifikasi layanan: <span class="mono text-[#7fd1bb]">sudo systemctl status wazuh-agent auditd</span> (Linux) atau <span class="mono text-[#7fd1bb]">Get-Service WazuhSvc</span> (Windows).</li>
-          <li>Pastikan <span class="mono text-[#f0b37a]">Port SSH 22</span> publik ditutup pada Azure NSG untuk VM cloud.</li>
-          <li>Buka <strong>SOC Dashboard &rarr; Agent Fleet</strong> lalu tekan <em>Sync Wazuh API</em> untuk memantau transisi <span class="mono">NEW &rarr; PROFILING &rarr; MATURE</span>.</li>
-        </ol>
+        <div class="p-6">
+          <ol class="space-y-3.5 text-sm text-slate-700 list-decimal list-inside leading-relaxed">
+            <li>Pastikan koneksi <span class="mono text-blue-700 font-medium bg-blue-50 px-1.5 py-0.5 rounded">tailscale status</span> aktif menuju IP Manager (jika memakai jalur internal).</li>
+            <li>Verifikasi layanan agent: <span class="mono text-emerald-700 font-medium bg-emerald-50 px-1.5 py-0.5 rounded">sudo systemctl status wazuh-agent auditd</span> (Linux) atau <span class="mono text-emerald-700 font-medium bg-emerald-50 px-1.5 py-0.5 rounded">Get-Service WazuhSvc</span> (Windows).</li>
+            <li>Pastikan <span class="mono text-amber-800 font-medium bg-amber-50 px-1.5 py-0.5 rounded">Port SSH 22</span> publik ditutup pada firewall/Azure NSG untuk VM cloud.</li>
+            <li>Buka <strong class="text-slate-900">SOC Dashboard &rarr; Armada Agent</strong> untuk melihat status real-time (<strong class="text-emerald-700">ON</strong> / <strong class="text-red-700">OFF</strong>) dan transisi <span class="mono text-xs text-slate-700">NEW &rarr; PROFILING &rarr; MATURE</span>.</li>
+          </ol>
+        </div>
       </div>
     </section>
+
+    <footer class="pt-6 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+      <span>UEBA Sentinel v3.0 — Isolated Endpoint Onboarding Portal</span>
+      <span class="mono text-[11.5px]">Self-Hosted JWT RBAC + Single-Use OTT</span>
+    </footer>
   </main>
 
   <!-- LOGIN OVERLAY PORTAL DEPLOYMENT (SELF-HOSTED JWT + RBAC) -->
-  <div id="deploy-auth-overlay" class="fixed inset-0 z-[60] flex items-center justify-center bg-[#101115]/95 backdrop-blur-sm p-4">
-    <div class="panel w-full max-w-md shadow-2xl border-[#da8b45]/45">
-      <div class="panel-head">
-        <div>
-          <div class="font-bold text-base text-white">ueba<span class="text-[#36a2ef]">.deploy</span> <span class="text-xs font-normal text-[#98a2b3] ml-1">Onboarding Portal</span></div>
-          <div class="text-xs text-[#98a2b3] mt-0.5">Autentikasi Operator (<span class="mono text-[#f0b37a]">deploy_operator</span> / <span class="mono text-[#8fd1fb]">soc_analyst</span>)</div>
+  <div id="deploy-auth-overlay" class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-50/95 backdrop-blur-md p-4">
+    <div class="panel w-full max-w-md shadow-xl border-slate-200 overflow-hidden">
+      <div class="px-7 pt-7 pb-5 border-b border-slate-100 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3.5">
+          <div class="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <polyline points="9 12 12 9 15 12"/>
+              <line x1="12" y1="9" x2="12" y2="16"/>
+            </svg>
+          </div>
+          <div>
+            <div class="text-base font-bold text-slate-900">UEBA Deploy</div>
+            <div class="text-xs text-slate-500 mt-0.5">Autentikasi Operator Onboarding</div>
+          </div>
         </div>
         <span class="badge badge-warn">JWT RBAC</span>
       </div>
-      <form id="deploy-login-form" class="p-5 space-y-4">
-        <div id="deploy-login-error" class="hidden p-2.5 rounded bg-[#e7664c]/15 border border-[#e7664c]/45 text-xs text-[#ff8f78]"></div>
+      <form id="deploy-login-form" class="p-7 space-y-5">
+        <div id="deploy-login-error" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700"></div>
         <label class="block">
-          <span class="text-xs text-[#98a2b3]">Username</span>
-          <input id="deploy-login-user" type="text" autocomplete="username" required class="field w-full mt-1 mono" placeholder="deployer" />
+          <span class="text-xs font-semibold text-slate-700">Username</span>
+          <input id="deploy-login-user" type="text" autocomplete="username" required class="field w-full mt-2 mono" placeholder="deployer" />
         </label>
         <label class="block">
-          <span class="text-xs text-[#98a2b3]">Password</span>
-          <input id="deploy-login-pass" type="password" autocomplete="current-password" required class="field w-full mt-1 mono" placeholder="••••••••••••" />
+          <span class="text-xs font-semibold text-slate-700">Password</span>
+          <input id="deploy-login-pass" type="password" autocomplete="current-password" required class="field w-full mt-2 mono" placeholder="••••••••••••" />
         </label>
-        <button id="btn-deploy-login" type="submit" class="btn btn-primary w-full h-9">Masuk ke Portal Deployment</button>
-        <div class="text-[11px] text-[#69707d] leading-relaxed border-t border-[#2a2c33] pt-3">
-          Akun <span class="mono">deploy_operator</span> hanya berwenang menerbitkan <strong>One-Time Enrollment Token (OTT)</strong> dan tidak memiliki akses membaca log forensik maupun <em>triage</em> di SOC Dashboard.
+        <button id="btn-deploy-login" type="submit" class="btn btn-primary w-full h-11 text-sm">Masuk ke Portal Deployment</button>
+        <div class="text-[12px] text-slate-500 leading-relaxed border-t border-slate-100 pt-4">
+          Akun <span class="mono text-slate-700 font-medium">deploy_operator</span> (<span class="mono">deployer</span>) maupun <span class="mono text-slate-700 font-medium">soc_analyst</span> dapat menerbitkan <strong>One-Time Enrollment Token (OTT)</strong>; hanya <span class="mono">soc_analyst</span> yang berhak membuka data forensik di SOC Dashboard.
         </div>
       </form>
     </div>
   </div>
 
-  <footer class="border-t border-[#2a2c33] px-5 py-3 text-center text-xs text-[#69707d]">
-    UEBA Sentinel v3.0 — Isolated Endpoint Onboarding Portal · Self-Hosted JWT RBAC + Single-Use OTT
-  </footer>
+  <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
-  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
-
-  <script src="./config.js?v=3.0.1-dualnet"></script>
-  <script src="./app.js?v=3.0.1-dualnet"></script>
+  <script src="./config.js?v=3.4.1-os-logos"></script>
+  <script src="./app.js?v=3.4.1-os-logos"></script>
 </body>
 </html>

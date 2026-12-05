@@ -1025,7 +1025,7 @@ function buildModelButtonStyles() {
   document.querySelectorAll(".model-btn").forEach(b => {
     const m = b.getAttribute("data-model");
     if (m === activeModelFilter) {
-      b.className = "model-btn px-3.5 h-8 text-xs rounded-lg bg-white text-blue-600 font-semibold shadow-xs border border-slate-200 transition cursor-pointer";
+      b.className = "model-btn px-3.5 h-8 text-xs rounded-lg bg-white text-blue-600 font-semibold shadow-sm border border-slate-200 transition cursor-pointer";
     } else {
       b.className = "model-btn px-3.5 h-8 text-xs rounded-lg text-slate-500 hover:text-slate-900 transition cursor-pointer";
     }
@@ -2108,32 +2108,32 @@ function wazuhStatusBadgeHtml(agOrStatus) {
   return `<span class="sev border-slate-300 text-slate-600 bg-slate-100"><span class="w-2 h-2 rounded-full bg-slate-400"></span>OFF · ${escapeHtml(s)}</span>`;
 }
 
+const OS_LOGOS_SVG = {
+  windows: `<svg class="w-full h-full" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="8.5" height="8.5" rx="1"/><rect x="12.5" y="3" width="8.5" height="8.5" rx="1"/><rect x="3" y="12.5" width="8.5" height="8.5" rx="1"/><rect x="12.5" y="12.5" width="8.5" height="8.5" rx="1"/></svg>`,
+  linux: `<svg class="w-full h-full" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path fill="#1e293b" d="M12 2c-2.6 0-4.3 1.7-4.3 4.3 0 1 .25 1.85.55 2.55C6.35 10.75 4.9 13.3 4.75 15.65c-.08 1 .52 1.75 1.35 1.75.52 0 1.02-.32 1.4-.92.68 2.15 2.4 3.52 4.5 3.52s3.82-1.37 4.5-3.52c.38.6.88.92 1.4.92.83 0 1.43-.75 1.35-1.75C19.1 13.3 17.65 10.75 15.75 8.85c.3-.7.55-1.55.55-2.55C16.3 3.7 14.6 2 12 2z"/><ellipse cx="12" cy="14.5" rx="3.45" ry="4.3" fill="#ffffff"/><circle cx="10.45" cy="5.55" r="1.15" fill="#ffffff"/><circle cx="13.55" cy="5.55" r="1.15" fill="#ffffff"/><circle cx="10.6" cy="5.6" r="0.55" fill="#0f172a"/><circle cx="13.4" cy="5.6" r="0.55" fill="#0f172a"/><path fill="#f59e0b" d="M10.35 7.15c1.1-.55 2.2-.55 3.3 0l-1.65 1.75-1.65-1.75z"/><ellipse cx="9.1" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/><ellipse cx="14.9" cy="20.4" rx="2.15" ry="1.05" fill="#f59e0b"/></svg>`,
+  macos: `<svg class="w-full h-full" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.36 12.7c-.02-2.2 1.8-3.26 1.88-3.31-1.03-1.5-2.62-1.7-3.18-1.73-1.34-.14-2.64.8-3.32.8-.69 0-1.74-.78-2.87-.76-1.46.02-2.82.85-3.57 2.16-1.54 2.66-.4 6.59 1.09 8.75.74 1.06 1.6 2.24 2.74 2.2 1.11-.04 1.53-.71 2.86-.71 1.33 0 1.71.71 2.87.68 1.19-.02 1.94-1.07 2.66-2.14.85-1.23 1.19-2.43 1.21-2.49-.03-.01-2.35-.9-2.37-3.46zM14.18 6.24c.6-.74 1.01-1.75.9-2.77-.87.04-1.94.58-2.56 1.31-.55.64-1.04 1.68-.91 2.67.97.08 1.97-.48 2.57-1.21z"/></svg>`
+};
+
 function osBadgeHtml(osType) {
   const os = String(osType || "").toLowerCase();
   if (os === "linux") {
-    return `<span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-orange-700 font-medium">LINUX</span>`;
+    return `<span class="mono inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-medium"><span class="w-3.5 h-3.5 inline-flex shrink-0">${OS_LOGOS_SVG.linux}</span>LINUX</span>`;
   }
   if (os === "macos") {
-    return `<span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-purple-50 border border-purple-200 text-purple-700 font-medium">MACOS</span>`;
+    return `<span class="mono inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-medium"><span class="w-3.5 h-3.5 inline-flex shrink-0">${OS_LOGOS_SVG.macos}</span>MACOS</span>`;
   }
-  return `<span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 font-medium">WINDOWS</span>`;
+  return `<span class="mono inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-[#0078D4] font-medium"><span class="w-3 h-3 inline-flex shrink-0">${OS_LOGOS_SVG.windows}</span>WINDOWS</span>`;
 }
 
 function osIconHtml(osType) {
   const os = String(osType || "").toLowerCase();
   if (os === "linux") {
-    return `<div class="w-11 h-11 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-    </div>`;
+    return `<div class="w-11 h-11 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0"><span class="w-[22px] h-[22px] inline-flex">${OS_LOGOS_SVG.linux}</span></div>`;
   }
   if (os === "macos") {
-    return `<div class="w-11 h-11 rounded-xl bg-purple-50 border border-purple-200 text-purple-600 flex items-center justify-center shrink-0">
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
-    </div>`;
+    return `<div class="w-11 h-11 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 flex items-center justify-center shrink-0"><span class="w-5 h-5 inline-flex">${OS_LOGOS_SVG.macos}</span></div>`;
   }
-  return `<div class="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center shrink-0">
-    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-  </div>`;
+  return `<div class="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 text-[#0078D4] flex items-center justify-center shrink-0"><span class="w-5 h-5 inline-flex">${OS_LOGOS_SVG.windows}</span></div>`;
 }
 
 function closeFleetAgentDetail() {

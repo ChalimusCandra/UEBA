@@ -131,10 +131,10 @@ async function checkApiHealth() {
     const res = await fetch(`${apiBase}/health`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (dot) dot.style.background = "#54b399";
+    if (dot) dot.style.background = "#10b981";
     if (txt) txt.textContent = `API · ${data.version || "v3.0"} (Online)`;
   } catch {
-    if (dot) dot.style.background = "#e7664c";
+    if (dot) dot.style.background = "#dc2626";
     if (txt) txt.textContent = "API · Offline";
   }
 }
@@ -143,7 +143,7 @@ function selectDeployOs(osType) {
   selectedDeployOs = osType === "windows" ? "windows" : "linux";
   document.querySelectorAll(".deploy-os-card").forEach(card => {
     const active = card.getAttribute("data-deploy-os") === selectedDeployOs;
-    card.style.borderColor = active ? "#36a2ef" : "#343741";
+    card.classList.toggle("active-blue", active);
   });
   const grpEl = document.getElementById("dep-group-name");
   const nameEl = document.getElementById("dep-agent-name");
@@ -156,9 +156,10 @@ function selectDeployOs(osType) {
 function selectNetworkMode(mode) {
   selectedNetworkMode = mode === "public" ? "public" : "tailscale";
   document.querySelectorAll(".deploy-net-card").forEach(card => {
-    const isTarget = card.getAttribute("data-network-mode") === selectedNetworkMode;
-    const activeColor = selectedNetworkMode === "public" ? "#da8b45" : "#54b399";
-    card.style.borderColor = isTarget ? activeColor : "#343741";
+    const cardMode = card.getAttribute("data-network-mode");
+    const isTarget = cardMode === selectedNetworkMode;
+    card.classList.toggle("active-green", isTarget && selectedNetworkMode === "tailscale");
+    card.classList.toggle("active-amber", isTarget && selectedNetworkMode === "public");
   });
   const mgrEl = document.getElementById("dep-manager-ip");
   if (mgrEl) {
@@ -248,7 +249,7 @@ async function generateOttBundle() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Generate OTT & Bootstrap Command";
+      btn.textContent = "Generate OTT & Bootstrap";
     }
   }
 }
@@ -322,6 +323,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.querySelectorAll(".deploy-net-card").forEach(card => {
     card.addEventListener("click", () => selectNetworkMode(card.getAttribute("data-network-mode")));
   });
+  selectDeployOs(selectedDeployOs);
   selectNetworkMode("tailscale");
   document.getElementById("btn-generate-ott")?.addEventListener("click", generateOttBundle);
 
