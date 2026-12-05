@@ -2061,15 +2061,38 @@ function baselineBadgeHtml(status) {
   return `<span class="sev border-slate-200 text-slate-600 bg-slate-100">NEW</span>`;
 }
 
-function isAgentOnline(agOrStatus) {
-  const raw = typeof agOrStatus === "object" && agOrStatus !== null
-    ? (agOrStatus.is_online !== undefined ? (agOrStatus.is_online ? "active" : "disconnected") : agOrStatus.wazuh_status)
-    : agOrStatus;
-  return String(raw || "").trim().toLowerCase() === "active";
+function isDummyOrSeedAgent(ag) {
+  if (!ag) return true;
+  const src = String(ag.agent_source || "").trim().toLowerCase();
+  if (src === "simulator_seed" || src === "deploy_pending") return true;
+  const hasKeepalive = Boolean(ag.last_keepalive && String(ag.last_keepalive).trim());
+  if (!hasKeepalive) {
+    const aid = String(ag.agent_id || "").trim();
+    const ip = String(ag.ip_address || "").trim();
+    if (aid === "WIN-SIM-VM01" || aid === "LIN-NEW-02") return true;
+    if (aid === "LIN-AZURE-01" && ip === "100.64.0.11") return true;
+  }
+  return false;
 }
 
-function wazuhStatusBadgeHtml(status) {
-  const s = String(status || "disconnected").trim().toLowerCase();
+function isAgentOnline(agOrStatus) {
+  if (typeof agOrStatus === "object" && agOrStatus !== null) {
+    const st = String(agOrStatus.wazuh_status || "").trim().toLowerCase();
+    const hasKeepalive = Boolean(agOrStatus.last_keepalive && String(agOrStatus.last_keepalive).trim());
+    if (!hasKeepalive) return false;
+    if (agOrStatus.is_online !== undefined) return Boolean(agOrStatus.is_online) && st === "active";
+    return st === "active";
+  }
+  return String(agOrStatus || "").trim().toLowerCase() === "active";
+}
+
+function wazuhStatusBadgeHtml(agOrStatus) {
+  const isObj = typeof agOrStatus === "object" && agOrStatus !== null;
+  const rawStatus = isObj ? agOrStatus.wazuh_status : agOrStatus;
+  const hasKeepalive = isObj ? Boolean(agOrStatus.last_keepalive && String(agOrStatus.last_keepalive).trim()) : true;
+  let s = String(rawStatus || "disconnected").trim().toLowerCase();
+  if (s === "active" && !hasKeepalive) s = "never_connected";
+
   if (s === "active") {
     return `<span class="sev sev-normal"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>ON · Active</span>`;
   }
@@ -2129,7 +2152,7 @@ function updateFleetDetailHeader(ag) {
   const metaEl = document.getElementById("fleet-detail-meta");
   if (nameEl) nameEl.textContent = ag.agent_id;
   if (osEl) osEl.innerHTML = osBadgeHtml(ag.os_type);
-  if (wazuhEl) wazuhEl.innerHTML = wazuhStatusBadgeHtml(ag.wazuh_status);
+  if (wazuhEl) wazuhEl.innerHTML = wazuhStatusBadgeHtml(ag);
   if (baseEl) baseEl.innerHTML = baselineBadgeHtml(ag.baseline_status);
   if (metaEl) {
     const ka = ag.last_keepalive ? String(ag.last_keepalive).replace("T", " ").slice(0, 19) : "Belum ada";
@@ -2166,7 +2189,22 @@ async function fetchAgentFleet(syncWazuh = false, { silent = false } = {}) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (syncWazuh) lastWazuhLiveSyncAt = Date.now();
-    currentFleetAgents = data.agents || [];
+    const rawAgents = data.agents || [];
+    const syncObj = data.wazuh_sync || {};
+    let liveOnlyAgents;
+    if (syncObj.wazuh_connected && Array.isArray(syncObj.synced_agents)) {
+      const syncedSet = new Set(syncObj.synced_agents.map(s => String(s).trim()));
+      liveOnlyAgents = rawAgents.filter(ag => syncedSet.has(String(ag.agent_id || "").trim()));
+    } else {
+      liveOnlyAgents = rawAgents.filter(ag => !isDummyOrSeedAgent(ag));
+    }
+    liveOnlyAgents.sort((a, b) => {
+      const oa = isAgentOnline(a) ? 0 : 1;
+      const ob = isAgentOnline(b) ? 0 : 1;
+      if (oa !== ob) return oa - ob;
+      return String(a.agent_id || "").localeCompare(String(b.agent_id || ""));
+    });
+    currentFleetAgents = liveOnlyAgents;
     syncAgentFilterOptions(currentFleetAgents);
 
     const totalEl = document.getElementById("fleet-kpi-total");
@@ -2230,7 +2268,7 @@ async function fetchAgentFleet(syncWazuh = false, { silent = false } = {}) {
                   <div class="mono text-[11px] text-slate-400 truncate mt-0.5">${escapeHtml(keepAliveTxt)}</div>
                 </div>
               </div>
-              <div class="shrink-0">${wazuhStatusBadgeHtml(ag.wazuh_status)}</div>
+              <div class="shrink-0">${wazuhStatusBadgeHtml(ag)}</div>
             </div>
 
             <div class="flex flex-wrap items-center gap-2 text-[11px]">

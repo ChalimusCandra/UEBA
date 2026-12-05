@@ -444,7 +444,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
         conn.execute(
             """
             UPDATE agents
-            SET agent_source = 'simulator_seed'
+            SET agent_source = 'simulator_seed', wazuh_status = 'disconnected'
             WHERE agent_id = 'WIN-SIM-VM01'
               AND last_keepalive IS NULL;
             """
@@ -1286,7 +1286,10 @@ def fetch_agents(include_simulated: bool = False, db_path: Path = DB_PATH) -> Li
     out: List[Dict[str, Any]] = []
     for r in rows:
         d = dict(r)
-        is_on = str(d.get("wazuh_status", "")).strip().lower() == "active"
+        has_keepalive = bool(d.get("last_keepalive") and str(d.get("last_keepalive")).strip())
+        is_on = str(d.get("wazuh_status", "")).strip().lower() == "active" and has_keepalive
+        if str(d.get("wazuh_status", "")).strip().lower() == "active" and not has_keepalive:
+            d["wazuh_status"] = "never_connected"
         d["is_online"] = is_on
         d["power_state"] = "ON" if is_on else "OFF"
         out.append(d)
