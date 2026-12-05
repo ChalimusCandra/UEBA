@@ -1,0 +1,1321 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UEBA Sentinel — Security Analytics Dashboard</title>
+  <!-- Aset lokal (100% offline-ready) -->
+  <script src="./assets/tailwindcss.js"></script>
+  <script src="./assets/chart.umd.min.js"></script>
+  <style>
+    /* Modern Spacious Light SOC Theme — Cerah, lega, kontras tajam, nyaman dibaca */
+    :root {
+      --bg-canvas: #f8fafc;
+      --bg-sidebar: #ffffff;
+      --bg-card: #ffffff;
+      --bg-elevated: #f1f5f9;
+      --bg-input: #ffffff;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --border-soft: #f1f5f9;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --ok: #10b981;
+      --notice: #f59e0b;
+      --warn: #f97316;
+      --crit: #ef4444;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono {
+      font-family: "JetBrains Mono", "Cascadia Code", "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .tnum { font-variant-numeric: tabular-nums; }
+
+    /* Top Header & Horizontal Navigation */
+    .app-header {
+      background: rgba(255, 255, 255, 0.96);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topnav-scroll {
+      scrollbar-width: none;
+    }
+    .topnav-scroll::-webkit-scrollbar {
+      display: none;
+    }
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      transition: background .15s ease, color .15s ease;
+      cursor: pointer;
+    }
+    .nav-link:hover {
+      background: #f1f5f9;
+      color: var(--text-primary);
+    }
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .nav-link svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      opacity: 0.78;
+    }
+    .nav-link.active svg { opacity: 1; color: var(--accent); }
+
+    /* Cards & Panels */
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+    }
+    .panel-head {
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .panel-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+    .panel-sub {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    /* KPI Stat Cards */
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .kpi-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+    }
+    .kpi-accent {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+    }
+    .stat-value {
+      font-size: 30px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.025em;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+    .stat-hint {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 6px;
+    }
+
+    /* Inputs & Filter Bar */
+    .querybar {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .field {
+      background: var(--bg-input);
+      border: 1px solid var(--border-strong);
+      color: var(--text-primary);
+      border-radius: 10px;
+      font-size: 13.5px;
+      height: 40px;
+      padding: 0 14px;
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    .field:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+    .field::placeholder { color: #94a3b8; }
+
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 12px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      border: 1px solid #bfdbfe;
+      color: #1d4ed8;
+      cursor: pointer;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 500;
+      border: 1px solid var(--border-strong);
+      background: #ffffff;
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: #f8fafc;
+      border-color: #94a3b8;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    .btn-danger-empty {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #b91c1c;
+    }
+    .btn-danger-empty:hover:not(:disabled) {
+      background: #fee2e2;
+      border-color: #fca5a5;
+    }
+    .btn-sm { height: 34px; padding: 0 13px; font-size: 12.5px; border-radius: 8px; }
+
+    /* Segmented Tabs (Flyout) */
+    .tab {
+      padding: 10px 16px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      border-bottom: 2px solid transparent;
+      cursor: pointer;
+      transition: color .15s ease, border-color .15s ease;
+    }
+    .tab:hover { color: var(--text-primary); }
+    .tab.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+      font-weight: 600;
+    }
+
+    /* Tables */
+    .tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    .tbl th {
+      text-align: left;
+      font-weight: 600;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      white-space: nowrap;
+    }
+    .tbl td {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border-soft);
+      color: var(--text-primary);
+      vertical-align: middle;
+    }
+    .tbl tbody tr {
+      cursor: pointer;
+      transition: background .12s ease;
+    }
+    .tbl tbody tr:hover td { background: #f8fafc; }
+    .tbl tbody tr.active-row td {
+      background: #eff6ff;
+      border-bottom-color: #dbeafe;
+    }
+    .link { color: #2563eb; }
+
+    /* Status & Severity Pills */
+    .sev {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .sev-critical { color: #b91c1c; background: #fef2f2; border-color: #fecaca; }
+    .sev-warning  { color: #c2410c; background: #fff7ed; border-color: #fed7aa; }
+    .sev-notice   { color: #b45309; background: #fffbeb; border-color: #fde68a; }
+    .sev-normal   { color: #047857; background: #ecfdf5; border-color: #a7f3d0; }
+
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 9999px;
+      padding: 5px 12px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #94a3b8;
+      display: inline-block;
+    }
+
+    /* Flyout Slide-Over Drawer */
+    .flyout-backdrop {
+      background: rgba(15, 23, 42, 0.35);
+      backdrop-filter: blur(3px);
+    }
+    .flyout {
+      width: min(660px, 100vw);
+      background: #ffffff;
+      border-left: 1px solid var(--border);
+      border-radius: 20px 0 0 20px;
+      box-shadow: -12px 0 40px rgba(15, 23, 42, 0.14);
+      transform: translateX(100%);
+      transition: transform .22s cubic-bezier(.4, 0, .2, 1);
+    }
+    .flyout.open { transform: translateX(0); }
+    .kv-row td {
+      padding: 9px 14px;
+      font-size: 13px;
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .kv-row td:first-child { color: var(--text-secondary); width: 46%; }
+
+    /* Step pill */
+    .step-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--accent-soft);
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Clickable VM / Agent Cards */
+    .agent-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+      cursor: pointer;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease;
+    }
+    .agent-card:hover {
+      border-color: #93c5fd;
+      transform: translateY(-2px);
+      box-shadow: 0 12px 24px rgba(15, 23, 42, 0.08);
+    }
+    .agent-card:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .agent-card .card-arrow {
+      transition: transform .15s ease, color .15s ease;
+    }
+    .agent-card:hover .card-arrow {
+      transform: translateX(3px);
+      color: var(--accent);
+    }
+
+    /* Toast Notifications */
+    .toast {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 12px;
+      padding: 14px 18px;
+      min-width: 300px;
+      max-width: 400px;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+      font-size: 13.5px;
+      color: var(--text-primary);
+    }
+    .toast-success { border-left-color: var(--ok); }
+    .toast-info    { border-left-color: var(--accent); }
+    .toast-warn    { border-left-color: var(--warn); }
+    .toast-error   { border-left-color: var(--crit); }
+
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden">
+
+  <!-- TOP HEADER & HORIZONTAL NAVIGATION -->
+  <header class="app-header shrink-0 z-20">
+    <!-- Baris 1: Brand & Status Sesi -->
+    <div class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 h-16 flex items-center gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div class="leading-tight">
+          <div class="text-[15.5px] font-bold tracking-tight text-slate-900">UEBA Sentinel</div>
+          <div class="text-[11.5px] text-slate-500">Security Analytics · Wazuh SIEM</div>
+        </div>
+      </div>
+
+      <div class="ml-auto flex items-center gap-3">
+        <span class="health-pill" title="Status Backend REST API">
+          <span id="dot-api" class="dot"></span>
+          <span id="status-api">API</span>
+        </span>
+        <span class="health-pill hidden sm:inline-flex" title="Status Bot Telegram SOC">
+          <span id="dot-tg" class="dot"></span>
+          <span id="status-tg">Telegram</span>
+        </span>
+        <div id="auth-session-bar" class="hidden md:flex items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-full pl-3.5 pr-1.5 py-1">
+          <span id="auth-user-pill" class="text-xs mono text-blue-700 font-medium">--</span>
+          <button id="btn-logout" class="text-[11.5px] font-medium px-3 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 cursor-pointer">Keluar</button>
+        </div>
+        <div id="auth-avatar" class="w-9 h-9 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold flex items-center justify-center" title="SOC Analyst">SA</div>
+      </div>
+    </div>
+
+    <!-- Baris 2: Menu Navigasi Horizontal -->
+    <div class="border-t border-slate-100 bg-white">
+      <nav class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex items-center justify-between gap-4 overflow-x-auto topnav-scroll" aria-label="Navigasi Utama">
+        <div class="flex items-center gap-1.5">
+          <button class="nav-link active" data-view="dashboard">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+            <span>Dashboard</span>
+          </button>
+          <button class="nav-link" data-view="fleet">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="6" rx="2"/><rect x="2" y="15" width="20" height="6" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            <span>Armada Agent</span>
+          </button>
+          <button class="nav-link" data-view="events">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Riwayat Event</span>
+          </button>
+          <button class="nav-link" data-view="simulator">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Simulator Payload</span>
+          </button>
+          <button class="nav-link" data-view="benchmark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span>Benchmark Model</span>
+          </button>
+        </div>
+
+        <a id="nav-deploy-portal" href="http://127.0.0.1:3001" target="_blank" rel="noopener" class="nav-link shrink-0 border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span>Portal Deploy</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- MAIN CONTENT (FULL WIDTH & LEGA) -->
+  <main class="flex-1 overflow-y-auto">
+    <div class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 pt-9 pb-14 space-y-8">
+
+        <!-- PAGE TITLE & QUICK ACTIONS -->
+        <div class="flex flex-wrap items-center justify-between gap-5">
+          <div>
+            <h1 id="page-heading" class="text-2xl font-bold tracking-tight text-slate-900">Ringkasan Keamanan</h1>
+            <p id="page-subtitle" class="text-sm text-slate-500 mt-1">Pemantauan skor risiko entitas, evolusi anomali, dan insiden terkini berbasis Hybrid Ensemble.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-3">
+            <button id="btn-test-tg" class="btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              <span>Uji Telegram</span>
+            </button>
+            <button id="btn-reset-db" class="btn btn-danger-empty">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+              <span>Reset Baseline</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- CONTEXTUAL FILTER BAR (Tampil otomatis pada Dashboard & Riwayat Event) -->
+        <div id="global-filter-bar" class="querybar p-4 space-y-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <div class="flex-1 min-w-[240px] relative">
+              <svg class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="event-search" class="field w-full pl-10 pr-4" placeholder="Cari pengguna, host, perintah terminal, atau teknik MITRE..." />
+            </div>
+            <select id="filter-agent" class="field min-w-[175px]">
+              <option value="ALL">Semua Agent</option>
+            </select>
+            <select id="filter-user" class="field min-w-[195px]">
+              <option value="ALL">Semua Pengguna</option>
+              <option value="user_01">user_01 · General_Staff</option>
+              <option value="user_02">user_02 · General_Staff</option>
+              <option value="user_03">user_03 · Privileged_Staff</option>
+              <option value="user_04">user_04 · General_Staff</option>
+              <option value="user_05">user_05 · General_Staff</option>
+              <option value="lin_user01">lin_user01 · Linux_Standard_User</option>
+              <option value="lin_user02">lin_user02 · Linux_Sudoer_Admin</option>
+              <option value="lin_user03">lin_user03 · Linux_Standard_User</option>
+            </select>
+            <label class="field flex items-center gap-2.5 cursor-pointer select-none text-slate-600">
+              <input id="toggle-poll" type="checkbox" class="accent-blue-600 rounded" checked />
+              <span>Auto-refresh 3 dtk</span>
+            </label>
+            <button id="btn-refresh" class="btn btn-primary">Muat Ulang</button>
+          </div>
+          <div id="active-filters-bar" class="hidden flex flex-wrap items-center gap-2.5 pt-3 border-t border-slate-100">
+            <span class="text-xs text-slate-500">Filter aktif:</span>
+            <button id="severity-chip" class="filter-chip" title="Klik untuk menghapus filter risiko">
+              <span id="severity-chip-label">Risiko: Semua</span>
+              <span class="text-blue-700 font-bold">×</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- VIEW: DASHBOARD -->
+        <section id="view-dashboard" class="view space-y-7">
+          <!-- KPI Row -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            <div class="kpi-card">
+              <div class="kpi-accent bg-blue-500"></div>
+              <div class="stat-label">Total Evaluasi</div>
+              <div id="kpi-windows" class="stat-value text-slate-900 mt-2">--</div>
+              <div class="stat-hint">Jendela aktivitas terpantau</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-red-500"></div>
+              <div class="stat-label">Peringatan Eskalasi</div>
+              <div id="kpi-alerts" class="stat-value text-red-600 mt-2">--</div>
+              <div class="stat-hint">Level Warning &amp; Critical (&ge; 78.5)</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-orange-500"></div>
+              <div class="stat-label">Akun Terdampak</div>
+              <div id="kpi-escalated" class="stat-value text-orange-600 mt-2">--</div>
+              <div class="stat-hint">Entitas memerlukan investigasi</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-emerald-500"></div>
+              <div class="stat-label">Ensemble PR-AUC</div>
+              <div id="kpi-prauc" class="stat-value text-emerald-600 mt-2">--</div>
+              <div class="stat-hint">Kinerja 47 jendela uji unseen</div>
+            </div>
+          </div>
+
+          <!-- Charts Row -->
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <div class="panel xl:col-span-8">
+              <div class="panel-head flex-wrap">
+                <div>
+                  <div class="panel-title">Evolusi Skor Risiko</div>
+                  <div class="panel-sub mt-0.5">Klik titik mana pun pada grafik untuk membuka rincian forensik.</div>
+                </div>
+                <div class="inline-flex p-1 rounded-xl bg-slate-100 border border-slate-200" role="group">
+                  <button data-model="ensemble" class="model-btn px-3.5 h-8 text-xs rounded-lg">Ensemble</button>
+                  <button data-model="iforest" class="model-btn px-3.5 h-8 text-xs rounded-lg">IForest</button>
+                  <button data-model="xgboost" class="model-btn px-3.5 h-8 text-xs rounded-lg">XGBoost</button>
+                  <button data-model="all" class="model-btn px-3.5 h-8 text-xs rounded-lg">Semua</button>
+                </div>
+              </div>
+              <div class="p-6 h-[350px]"><canvas id="timelineChart"></canvas></div>
+            </div>
+
+            <div class="panel xl:col-span-4">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Distribusi Tingkat Risiko</div>
+                  <div class="panel-sub mt-0.5">Klik irisan grafik untuk menyaring data</div>
+                </div>
+              </div>
+              <div class="p-6 h-[350px]"><canvas id="severityChart"></canvas></div>
+            </div>
+          </div>
+
+          <!-- Accounts & Recent Alerts Row -->
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
+            <div class="panel xl:col-span-7 overflow-hidden">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Akun Terpantau</div>
+                  <div class="panel-sub mt-0.5">Klik baris pengguna untuk melihat evaluasi terbaru</div>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead>
+                    <tr><th>Akun</th><th>Profil Hak Akses</th><th>Skor Terkini</th><th>Status</th><th class="text-right">Alert / Total</th></tr>
+                  </thead>
+                  <tbody id="tbody-users"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel xl:col-span-5 overflow-hidden">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Peringatan Terbaru</div>
+                  <div class="panel-sub mt-0.5">Status triage &amp; pengiriman Telegram</div>
+                </div>
+              </div>
+              <div class="overflow-y-auto max-h-[340px]">
+                <table class="tbl">
+                  <thead>
+                    <tr><th>Akun</th><th>Risiko</th><th>Skor</th><th>Triage</th><th>Pengiriman</th></tr>
+                  </thead>
+                  <tbody id="alerts-stream"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: MULTI-AGENT FLEET (KARTU VM -> KLIK UNTUK DETAIL VM) -->
+        <section id="view-fleet" class="view hidden space-y-7">
+          <!-- KPI Ringkasan Armada -->
+          <div class="grid grid-cols-2 lg:grid-cols-5 gap-5">
+            <div class="kpi-card">
+              <div class="kpi-accent bg-blue-500"></div>
+              <div class="stat-label">Agent Nyata</div>
+              <div id="fleet-kpi-total" class="stat-value text-blue-600 mt-2">--</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-emerald-500"></div>
+              <div class="stat-label">Menyala (ON)</div>
+              <div id="fleet-kpi-active" class="stat-value text-emerald-600 mt-2">--</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-red-500"></div>
+              <div class="stat-label">Mati (OFF)</div>
+              <div id="fleet-kpi-offline" class="stat-value text-red-600 mt-2">--</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-teal-500"></div>
+              <div class="stat-label">Baseline Mature</div>
+              <div id="fleet-kpi-mature" class="stat-value text-teal-600 mt-2">--</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-accent bg-amber-500"></div>
+              <div class="stat-label">Karantina Gate</div>
+              <div id="fleet-kpi-quarantined" class="stat-value text-amber-600 mt-2">--</div>
+            </div>
+          </div>
+
+          <!-- TAHAP 1: GRID KARTU AGENT / VM (TAMPILAN UTAMA YANG BERSIH & LEGA) -->
+          <div id="fleet-overview-stage" class="space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div class="text-lg font-semibold text-slate-900">Daftar VM / Agent Terpantau</div>
+                <div id="fleet-sync-note" class="panel-sub mt-0.5">Klik salah satu kartu VM untuk membuka isi pengguna, baseline, dan riwayat evaluasinya.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-3">
+                <button id="btn-sync-wazuh" class="btn btn-sm">Sinkronkan Wazuh API</button>
+                <a id="btn-goto-deploy" href="http://127.0.0.1:3001" target="_blank" rel="noopener" class="btn btn-primary btn-sm">+ Buka Portal Deploy</a>
+              </div>
+            </div>
+
+            <div id="fleet-agent-cards" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+              <div class="panel p-10 text-center text-slate-500 md:col-span-2 xl:col-span-3">
+                Memuat daftar VM / Agent...
+              </div>
+            </div>
+          </div>
+
+          <!-- TAHAP 2: DETAIL ISI VM TERPILIH (MUNCUL SAAT KARTU VM DIKLIK) -->
+          <div id="fleet-detail-stage" class="hidden space-y-6">
+            <!-- Header VM Terpilih + Tombol Kembali -->
+            <div class="panel p-5 flex flex-wrap items-center justify-between gap-4">
+              <div class="flex flex-wrap items-center gap-4">
+                <button id="btn-fleet-back" class="btn btn-sm">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                  <span>Kembali ke Daftar VM</span>
+                </button>
+                <div class="hidden sm:block h-7 w-px bg-slate-200"></div>
+                <div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span id="fleet-detail-name" class="mono text-base font-bold text-slate-900">--</span>
+                    <span id="fleet-detail-os-badge"></span>
+                    <span id="fleet-detail-wazuh-badge"></span>
+                    <span id="fleet-detail-baseline-badge"></span>
+                  </div>
+                  <div id="fleet-detail-meta" class="text-xs text-slate-500 mono mt-1">--</div>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-filter-agent-events" class="btn btn-primary btn-sm">Lihat Semua Event VM</button>
+              </div>
+            </div>
+
+            <!-- Matriks Pengguna pada VM -->
+            <div id="panel-agent-users" class="panel overflow-hidden">
+              <div class="panel-head flex-wrap">
+                <div>
+                  <div class="panel-title">Daftar Pengguna pada <span id="matrix-agent-label" class="mono text-blue-600">--</span></div>
+                  <div id="matrix-agent-sub" class="panel-sub mt-0.5">Isolasi entitas per pasangan (agent_id, user_id). Klik baris pengguna untuk melihat konvergensi baseline &amp; evaluasi.</div>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th>User ID</th>
+                      <th>Peran Profil</th>
+                      <th>Status Baseline</th>
+                      <th>Progres Clean Windows</th>
+                      <th class="text-right">Hari Obs.</th>
+                      <th class="text-right">Karantina</th>
+                      <th class="text-right">Skor Terkini</th>
+                      <th>Status Akun</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-agent-users">
+                    <tr><td colspan="8" class="text-center text-slate-500 py-8">Memuat daftar pengguna VM...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Analisis Mendalam Pengguna Terpilih -->
+            <div id="panel-user-deepdive" class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
+              <div class="panel xl:col-span-6 flex flex-col">
+                <div class="panel-head">
+                  <div class="min-w-0">
+                    <div class="panel-title">Monitor Konvergensi Baseline</div>
+                    <div class="panel-sub truncate mt-0.5">
+                      <span id="deepdive-entity-label" class="mono text-blue-600 font-medium">--</span>
+                      <span class="mx-1.5 text-slate-300">·</span>
+                      <span>Evolusi clean windows &amp; stabilitas P95</span>
+                    </div>
+                  </div>
+                  <span id="deepdive-status-badge" class="sev border-slate-200 text-slate-600 bg-slate-100 shrink-0">NEW</span>
+                </div>
+                <div class="p-6 flex-1 flex flex-col gap-5">
+                  <div class="grid grid-cols-3 gap-4">
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                      <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Clean Windows</div>
+                      <div id="dd-clean-cnt" class="mono text-xl font-bold text-emerald-600 mt-1.5">0 / 50</div>
+                      <div class="text-[11.5px] text-slate-500 mt-0.5">Target matang 50</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                      <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Karantina Gate</div>
+                      <div id="dd-quar-cnt" class="mono text-xl font-bold text-red-600 mt-1.5">0</div>
+                      <div class="text-[11.5px] text-slate-500 mt-0.5">Jendela ditahan</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                      <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Delta &Delta;P95</div>
+                      <div id="dd-delta-p95" class="mono text-xl font-bold text-amber-600 mt-1.5">--</div>
+                      <div class="text-[11.5px] text-slate-500 mt-0.5">Stabil jika &lt; 5%</div>
+                    </div>
+                  </div>
+
+                  <div class="relative flex-1 min-h-[260px]">
+                    <canvas id="baselineChart" class="hidden"></canvas>
+                    <div id="baseline-chart-empty" class="h-full min-h-[260px] rounded-xl border border-dashed border-slate-300 bg-slate-50/70 flex flex-col items-center justify-center text-center px-6 py-8">
+                      <div class="w-11 h-11 rounded-xl bg-white border border-slate-200 text-slate-400 flex items-center justify-center mb-3 shadow-xs">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                      </div>
+                      <div class="text-sm font-semibold text-slate-700">Belum ada snapshot baseline</div>
+                      <div class="text-xs text-slate-500 mt-1 max-w-xs">Grafik progres clean windows dan tren P95 akan tampil otomatis setelah jendela bersih terekam.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel xl:col-span-6 overflow-hidden flex flex-col">
+                <div class="panel-head">
+                  <div>
+                    <div class="panel-title">Aliran Evaluasi Pengguna</div>
+                    <div class="panel-sub mt-0.5">Klik baris evaluasi untuk membuka panel rincian forensik.</div>
+                  </div>
+                  <span id="deepdive-events-count" class="mono text-xs px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-600 font-medium shrink-0">0 event</span>
+                </div>
+
+                <div id="deepdive-events-table-wrap" class="hidden overflow-auto flex-1 max-h-[400px]">
+                  <table class="tbl">
+                    <thead><tr><th>Waktu</th><th>Skor</th><th>Risiko</th><th>Status</th><th>Karantina</th><th>Sumber</th></tr></thead>
+                    <tbody id="tbody-deepdive-events"></tbody>
+                  </table>
+                </div>
+
+                <div id="deepdive-events-empty" class="flex-1 min-h-[320px] flex flex-col items-center justify-center text-center p-10">
+                  <div class="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 text-slate-400 flex items-center justify-center mb-3">
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                  </div>
+                  <div id="deepdive-events-empty-title" class="text-sm font-semibold text-slate-700">Belum ada riwayat evaluasi</div>
+                  <div id="deepdive-events-empty-desc" class="text-xs text-slate-500 mt-1 max-w-xs">Evaluasi aktivitas pengguna pada VM ini akan tampil di sini setelah telemetri diterima.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: EVENTS (RIWAYAT & VERIFIKASI) -->
+        <section id="view-events" class="view hidden space-y-6">
+          <!-- Ringkasan Antrean Verifikasi -->
+          <div id="triage-summary-bar" class="panel px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <span class="text-slate-600">Total: <strong id="tsum-total" class="mono text-slate-900 text-sm ml-1">0</strong></span>
+            <span class="text-slate-600">Belum Diperiksa: <strong id="tsum-unreviewed" class="mono text-amber-600 text-sm ml-1">0</strong></span>
+            <span class="text-slate-600">Investigasi: <strong id="tsum-investigating" class="mono text-orange-600 text-sm ml-1">0</strong></span>
+            <span class="text-slate-600">Terbukti Benar: <strong id="tsum-confirmed" class="mono text-red-600 text-sm ml-1">0</strong></span>
+            <span class="text-slate-600">False Positive: <strong id="tsum-fp" class="mono text-slate-500 text-sm ml-1">0</strong></span>
+            <span class="text-slate-600">Dikecualikan: <strong id="tsum-benign" class="mono text-blue-600 text-sm ml-1">0</strong></span>
+            <span class="text-slate-600">Lolos Otomatis: <strong id="tsum-autocleared" class="mono text-emerald-600 text-sm ml-1">0</strong></span>
+          </div>
+
+          <!-- Filter Cepat Status Verifikasi -->
+          <div class="flex flex-wrap items-center gap-2.5">
+            <button data-triage="ALL" class="triage-qbtn btn btn-primary btn-sm rounded-full">Semua</button>
+            <button data-triage="UNREVIEWED" class="triage-qbtn btn btn-sm rounded-full">Belum Diperiksa</button>
+            <button data-triage="INVESTIGATING" class="triage-qbtn btn btn-sm rounded-full">Investigasi</button>
+            <button data-triage="CONFIRMED_TRUE" class="triage-qbtn btn btn-sm rounded-full">Terbukti Benar</button>
+            <button data-triage="FALSE_POSITIVE" class="triage-qbtn btn btn-sm rounded-full">False Positive</button>
+            <button data-triage="BENIGN_ANOMALY" class="triage-qbtn btn btn-sm rounded-full">Dikecualikan</button>
+            <button data-triage="AUTO_CLEARED" class="triage-qbtn btn btn-sm rounded-full">Lolos Otomatis</button>
+            <button data-triage="GREY_ZONE" class="triage-qbtn btn btn-sm rounded-full border-amber-300 text-amber-700 bg-amber-50 hover:bg-amber-100" title="Proactive Threat Hunting: Audit event AUTO_CLEARED pada rentang skor 45.0–64.9">Zona Abu-Abu 45–64.9 (<span id="tsum-grey">0</span>)</button>
+          </div>
+
+          <div class="panel overflow-hidden">
+            <div class="panel-head flex-wrap">
+              <div>
+                <div class="panel-title"><span id="events-count" class="tnum">0</span> Event Ditemukan</div>
+                <div class="panel-sub mt-0.5">Klik baris mana pun untuk meninjau bukti forensik dan memperbarui status verifikasi.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <select id="forensic-sev-filter" class="field h-9 text-xs">
+                  <option value="ALL">Semua Tingkat Risiko</option>
+                  <option value="ESCALATED">Warning &amp; Critical</option>
+                  <option value="CRITICAL">Critical Saja</option>
+                  <option value="WARNING">Warning Saja</option>
+                  <option value="NOTICE">Notice Saja</option>
+                  <option value="NORMAL">Normal Saja</option>
+                </select>
+                <button id="btn-export-live-csv" class="btn btn-sm">Ekspor CSV</button>
+                <button id="btn-print-live-report" class="btn btn-sm">Cetak Laporan</button>
+              </div>
+            </div>
+            <div class="overflow-auto max-h-[calc(100vh-360px)]">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th class="w-6"></th>
+                    <th>Waktu</th>
+                    <th>Agent</th>
+                    <th>Pengguna</th>
+                    <th>Aktivitas &amp; Deteksi</th>
+                    <th>Risiko</th>
+                    <th>Verifikasi</th>
+                    <th>Skor</th>
+                    <th>MITRE</th>
+                    <th>Aturan Wazuh</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-forensics"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: SIMULATOR -->
+        <section id="view-simulator" class="view hidden space-y-7">
+          <div class="panel">
+            <div class="panel-head flex-wrap">
+              <div>
+                <div class="panel-title">Konfigurasi Simulasi Payload</div>
+                <div class="panel-sub mt-0.5">Pilih preset baseline pengguna atau skenario serangan, lalu sesuaikan fitur untuk menguji respons 3 model secara langsung.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <select id="preset-user-baseline" class="field" title="Muat baseline normal akun">
+                  <option value="">Pilih Baseline Pengguna...</option>
+                  <option value="user_01">user_01 · General_Staff (SOP, Calc, MSPaint)</option>
+                  <option value="user_02">user_02 · General_Staff (Laporan, Calc, Portal)</option>
+                  <option value="user_03">user_03 · Privileged_Staff (IT Admin)</option>
+                  <option value="user_04">user_04 · General_Staff (Rutinitas Multi-App)</option>
+                  <option value="user_05">user_05 · General_Staff (Dokumen &amp; Web)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="p-6 lg:p-7 space-y-6">
+              <!-- Preset Skenario Cepat -->
+              <div class="flex flex-wrap items-center gap-2.5">
+                <span class="text-xs font-semibold text-slate-500 mr-1">Preset cepat:</span>
+                <button data-preset="normal" class="preset-btn btn btn-sm">Normal (General)</button>
+                <button data-preset="normal_priv" class="preset-btn btn btn-sm">Normal (Admin)</button>
+                <button data-preset="benign_drift" class="preset-btn btn btn-sm border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100" title="Uji Opsi 1 (Impact-Aware Benign Guard)">Opsi 1 · Benign Guard</button>
+                <button data-preset="scen_a" class="preset-btn btn btn-sm">Skenario A</button>
+                <button data-preset="scen_b" class="preset-btn btn btn-sm">Skenario B</button>
+                <button data-preset="scen_c" class="preset-btn btn btn-sm">Skenario C (4625)</button>
+                <button data-preset="scen_d" class="preset-btn btn btn-sm">Skenario D (Zero-Day)</button>
+              </div>
+
+              <!-- Kartu Kebiasaan Normal Pengguna -->
+              <div id="user-baseline-card" class="p-4 rounded-xl bg-blue-50/70 border border-blue-200/80 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs">
+                <div>
+                  <span class="font-semibold text-blue-700 text-[13px]" id="ubase-title">Profil Baseline Normal: user_02 (General_Staff)</span>
+                  <p class="text-slate-600 mt-1" id="ubase-desc">Aktivitas administrasi dokumen (.xlsx, .pdf, .txt), kalkulasi finansial (calc.exe), dan akses portal internal (msedge.exe).</p>
+                </div>
+                <div class="mono text-[11.5px] text-slate-700 shrink-0 bg-white px-3.5 py-2 rounded-lg border border-blue-200/70" id="ubase-ranges">
+                  Rentang Wajar: total_events=7–15 | priv_logon=0 | failed=0 | admin_act=0–1
+                </div>
+              </div>
+
+              <!-- Identitas & Pengaturan -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                <label class="block"><span class="panel-sub font-medium">Akun Target</span>
+                  <select id="inp-user-id" class="field w-full mt-2">
+                    <option value="user_01">user_01</option><option value="user_02">user_02</option>
+                    <option value="user_03">user_03</option><option value="user_04">user_04</option>
+                    <option value="user_05">user_05</option>
+                  </select>
+                </label>
+                <label class="block"><span class="panel-sub font-medium">Profil Baseline</span>
+                  <select id="inp-profile" class="field w-full mt-2">
+                    <option value="General_Staff">General_Staff</option>
+                    <option value="Privileged_Staff">Privileged_Staff</option>
+                  </select>
+                </label>
+                <label class="block"><span class="panel-sub font-medium">Notifikasi Telegram</span>
+                  <select id="inp-trigger-tg" class="field w-full mt-2">
+                    <option value="true">Aktif (Kirim bila Warning/Critical)</option>
+                    <option value="false">Nonaktif (Simulasi Lokal)</option>
+                  </select>
+                </label>
+                <label class="block"><span class="panel-sub font-medium">Aturan Wazuh Terpicu</span>
+                  <input id="inp-rules" class="field w-full mt-2 mono" value="60118 (Logon Success 4624), 92004 (Sysmon Process Spawn)" />
+                </label>
+              </div>
+
+              <!-- 16 Fitur Input -->
+              <div class="space-y-3 pt-1">
+                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Vektor 16 Fitur Perilaku (Rasio dihitung otomatis)</div>
+                <div id="features-form-grid" class="grid grid-cols-2 md:grid-cols-4 gap-4"></div>
+              </div>
+
+              <!-- Command Line & Submit -->
+              <div class="flex flex-col md:flex-row gap-3.5 md:items-end pt-2">
+                <label class="block flex-1"><span class="panel-sub font-medium">Sampel Perintah Terminal (pisahkan dengan &quot;|&quot;; otomatis disintesis bila kosong)</span>
+                  <input id="inp-cmdline" class="field w-full mt-2 mono" value="notepad.exe &quot;C:\Users\user_02\Documents\Laporan_Bulanan.txt&quot; | calc.exe | msedge.exe https://intranet.corp.local/portal" />
+                </label>
+                <button id="btn-synth-cli" class="btn" title="Buat draf perintah otomatis sesuai nilai fitur">Sintesis CLI</button>
+                <button id="btn-submit-eval" class="btn btn-primary px-6">Jalankan Evaluasi</button>
+              </div>
+
+              <!-- PANEL HASIL SIMULASI -->
+              <div id="tester-result-box" class="hidden rounded-2xl border border-slate-200 space-y-5 p-6 bg-slate-50/80">
+                <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                  <div>
+                    <span class="text-[11px] text-slate-500 uppercase tracking-wider font-semibold">Cabang Adaptive Gate Aktif</span>
+                    <div id="sim-gate-badge" class="mono text-sm font-semibold text-blue-700 mt-1">--</div>
+                    <div id="sim-gate-formula" class="text-xs text-slate-600 mono mt-1">--</div>
+                    <div id="sim-context-badges" class="flex flex-wrap items-center gap-2 mt-2.5"></div>
+                  </div>
+                  <span id="tester-verdict-badge" class="sev sev-normal text-sm px-3.5 py-1.5">--</span>
+                </div>
+
+                <!-- 3 Kartu Model -->
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  <div class="panel p-5">
+                    <div class="flex justify-between items-center gap-2">
+                      <span class="text-xs font-semibold text-emerald-700">1. Isolation Forest</span>
+                      <span id="sim-if-status" class="sev sev-normal text-[11px]">--</span>
+                    </div>
+                    <div id="sim-if-score" class="text-2xl font-bold text-slate-900 mt-2.5 mono">--</div>
+                    <div class="text-[12px] text-slate-500 mt-2">Wajar <span class="mono text-slate-700 font-medium">&lt; 65.0</span> · Warn &ge; 78.5 · Crit &ge; 91.2</div>
+                  </div>
+                  <div class="panel p-5">
+                    <div class="flex justify-between items-center gap-2">
+                      <span class="text-xs font-semibold text-amber-700">2. XGBoost</span>
+                      <span id="sim-xgb-status" class="sev sev-normal text-[11px]">--</span>
+                    </div>
+                    <div id="sim-xgb-score" class="text-2xl font-bold text-slate-900 mt-2.5 mono">--</div>
+                    <div class="text-[12px] text-slate-500 mt-2">Wajar <span class="mono text-slate-700 font-medium">&le; 50.0</span> · Signature &gt; 50.0 · High &ge; 80.0</div>
+                  </div>
+                  <div class="panel p-5">
+                    <div class="flex justify-between items-center gap-2">
+                      <span class="text-xs font-semibold text-blue-700">3. Hybrid Ensemble (5-Gate)</span>
+                      <span id="sim-ens-status" class="sev sev-normal text-[11px]">--</span>
+                    </div>
+                    <div id="sim-ens-score" class="text-2xl font-bold text-slate-900 mt-2.5 mono">--</div>
+                    <div class="text-[12px] text-slate-500 mt-2">Wajar <span class="mono text-slate-700 font-medium">&lt; 65.0</span> · Alarm &ge; 78.5 · Telegram &ge; 91.2</div>
+                  </div>
+                </div>
+
+                <!-- Tabel MAD -->
+                <div class="panel overflow-hidden">
+                  <div class="panel-head">
+                    <div class="panel-title">Perbandingan Baseline Median vs. Nilai Simulasi (Zero-Safe MAD)</div>
+                    <span id="sim-mad-profile-label" class="panel-sub mono">Profile: General_Staff</span>
+                  </div>
+                  <div class="overflow-x-auto">
+                    <table class="tbl">
+                      <thead><tr><th>Fitur</th><th>Kategori &amp; Dampak</th><th>Simulasi</th><th>Median</th><th>Z-Score</th><th>Penjelasan</th></tr></thead>
+                      <tbody id="sim-mad-tbody" class="mono text-xs"></tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <details class="rounded-xl border border-slate-200 bg-white">
+                  <summary class="px-5 py-3 text-xs font-medium text-slate-600 cursor-pointer select-none hover:text-slate-900">Lihat Respons JSON Mentah (POST /api/v1/detect/evaluate)</summary>
+                  <pre id="tester-result-json" class="mono text-xs p-5 max-h-[260px] overflow-auto text-slate-700 bg-slate-50 border-t border-slate-200"></pre>
+                </details>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: BENCHMARK -->
+        <section id="view-benchmark" class="view hidden space-y-7">
+          <div class="panel overflow-hidden">
+            <div class="panel-head flex-wrap">
+              <div>
+                <div class="panel-title">Perbandingan Model — 47 Jendela Uji Unseen (Bab 4)</div>
+                <div class="panel-sub mt-0.5">30 normal + 12 serangan dikenal (Skenario A/B/C) + 5 zero-day hold-out (Skenario D).</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <span id="badge-grid-weights" class="panel-sub mono mr-2">--</span>
+                <button id="btn-export-test-csv" class="btn btn-primary btn-sm">Unduh Audit CSV (47 Uji)</button>
+                <button id="btn-print-test-report" class="btn btn-sm">Cetak Laporan</button>
+              </div>
+            </div>
+            <div class="p-6 grid grid-cols-1 xl:grid-cols-12 gap-7 items-center">
+              <div class="xl:col-span-5 h-[310px] relative"><canvas id="comparisonChart"></canvas></div>
+              <div class="xl:col-span-7 overflow-x-auto">
+                <table class="tbl">
+                  <thead><tr><th>Model</th><th>Precision</th><th>Recall</th><th>F1</th><th>FPR</th><th>PR-AUC</th><th>TP/FP/FN/TN</th></tr></thead>
+                  <tbody id="tbody-comparison" class="mono">
+                    <tr><td colspan="7" class="text-center text-slate-500 py-8">Memuat metrik benchmark dari API...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- DYNAMIC THRESHOLD SIMULATOR -->
+          <div class="panel">
+            <div class="panel-head flex-wrap">
+              <div>
+                <div class="panel-title">Simulasi Sensitivitas Ambang Batas Dinamis</div>
+                <div class="panel-sub mt-0.5">Geser ambang batas untuk melihat perubahan Confusion Matrix &amp; trade-off Recall vs FPR secara instan.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <select id="sim-bench-model" class="field h-9 text-xs">
+                  <option value="s_ensemble">Hybrid Ensemble</option>
+                  <option value="s_if">Isolation Forest</option>
+                  <option value="s_xgb">XGBoost</option>
+                </select>
+                <button data-th="65.0" class="th-preset-btn btn btn-sm">Notice (65.0)</button>
+                <button data-th="78.5" class="th-preset-btn btn btn-primary btn-sm">Warning (78.5)</button>
+                <button data-th="91.2" class="th-preset-btn btn btn-sm">Critical (91.2)</button>
+              </div>
+            </div>
+            <div class="p-6 grid grid-cols-1 xl:grid-cols-12 gap-7 items-center">
+              <div class="xl:col-span-5 space-y-4">
+                <div class="flex items-center justify-between">
+                  <span class="text-sm font-medium text-slate-700">Ambang Batas Aktif</span>
+                  <span id="threshold-value-label" class="mono text-2xl font-bold text-blue-600">78.5</span>
+                </div>
+                <input id="threshold-slider" type="range" min="0" max="100" step="0.5" value="78.5" class="w-full accent-blue-600 cursor-pointer" />
+                <div class="flex justify-between text-[11.5px] mono text-slate-500">
+                  <span>0.0</span><span>65.0 Notice</span><span>78.5 Warning</span><span>91.2 Critical</span><span>100.0</span>
+                </div>
+                <div id="sim-tradeoff-note" class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+                  Memuat 47 prediksi jendela uji...
+                </div>
+              </div>
+              <div class="xl:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="sim-prec" class="text-xl font-bold text-emerald-600 tnum">--</div><div class="text-xs text-slate-500 mt-1">Precision</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="sim-rec" class="text-xl font-bold text-blue-600 tnum">--</div><div class="text-xs text-slate-500 mt-1">Recall</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="sim-f1" class="text-xl font-bold text-slate-900 tnum">--</div><div class="text-xs text-slate-500 mt-1">F1-Score</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="sim-fpr" class="text-xl font-bold text-red-600 tnum">--</div><div class="text-xs text-slate-500 mt-1">FPR</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="cm-tp" class="mono text-lg font-semibold text-emerald-600">--</div><div class="text-[11.5px] text-slate-500 mt-0.5">True Positive (TP)</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="cm-fp" class="mono text-lg font-semibold text-orange-600">--</div><div class="text-[11.5px] text-slate-500 mt-0.5">False Positive (FP)</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="cm-fn" class="mono text-lg font-semibold text-red-600">--</div><div class="text-[11.5px] text-slate-500 mt-0.5">False Negative (FN)</div></div>
+                <div class="rounded-xl p-4 text-center bg-slate-50 border border-slate-200"><div id="cm-tn" class="mono text-lg font-semibold text-slate-700">--</div><div class="text-[11.5px] text-slate-500 mt-0.5">True Negative (TN)</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <div class="panel overflow-hidden">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Skenario Serangan Dikenal (A, B, C vs 30 Normal)</div>
+                  <div class="panel-sub mt-0.5">12 jendela serangan dengan pola yang dikenal saat pelatihan.</div>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead><tr><th>Model</th><th>Precision</th><th>Recall</th><th>F1</th><th>FPR</th><th>PR-AUC</th><th>TP/FP/FN/TN</th></tr></thead>
+                  <tbody id="tbody-known-abc" class="mono"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel overflow-hidden">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Zero-Day Hold-Out (Skenario D vs 30 Normal)</div>
+                  <div class="panel-sub mt-0.5">5 jendela serangan novel (user_05) yang 100% diisolasi dari pelatihan XGBoost.</div>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead><tr><th>Model</th><th>Precision</th><th>Recall</th><th>F1</th><th>FPR</th><th>PR-AUC</th><th>TP/FP/FN/TN</th></tr></thead>
+                  <tbody id="tbody-zeroday-d" class="mono"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      <!-- FOOTER REFERENSI RINGKAS -->
+      <footer class="pt-6 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+        <div class="flex flex-wrap items-center gap-4">
+          <span class="font-semibold text-slate-600">Ambang Batas Skor:</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Notice (P90) <strong class="mono text-amber-700">65.0</strong></span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-orange-500"></span>Warning (P95) <strong class="mono text-orange-700">78.5</strong></span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-red-500"></span>Critical (P99) <strong class="mono text-red-700">91.2</strong></span>
+        </div>
+        <div id="sidenav-fleet-meta" class="mono text-[11.5px] text-slate-500">
+          Armada: Multi-Agent (v3.0) · OS: Windows &amp; Linux · SQLite WAL
+        </div>
+      </footer>
+
+    </div>
+  </main>
+
+  <!-- FLYOUT: DETAIL EVALUASI FORENSIK -->
+  <div id="flyout-backdrop" class="flyout-backdrop fixed inset-0 z-40 hidden"></div>
+  <aside id="flyout" class="flyout fixed top-0 right-0 bottom-0 z-50 flex flex-col">
+    <div class="px-7 pt-6 pb-5 border-b border-slate-200 flex items-start justify-between gap-4">
+      <div class="min-w-0">
+        <div class="text-lg font-bold text-slate-900">Detail Evaluasi Forensik</div>
+        <div id="insp-meta" class="text-xs text-slate-500 mono mt-1 break-all">--</div>
+      </div>
+      <div class="flex items-center gap-2.5 shrink-0">
+        <span id="insp-badge" class="sev sev-normal">--</span>
+        <button id="btn-close-flyout" class="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer" title="Tutup">✕</button>
+      </div>
+    </div>
+
+    <div class="px-7 border-b border-slate-200 flex items-center justify-between">
+      <div class="flex">
+        <button id="flyout-tab-table" class="tab active">Ringkasan</button>
+        <button id="flyout-tab-json" class="tab">JSON Mentah</button>
+      </div>
+      <button id="btn-copy-json" class="btn btn-sm">Salin JSON</button>
+    </div>
+
+    <div class="flex-1 overflow-y-auto p-7">
+      <div id="flyout-pane-table" class="space-y-6">
+        <div class="grid grid-cols-3 gap-4 text-center">
+          <div class="rounded-xl p-4 bg-slate-50 border border-slate-200">
+            <div id="insp-ens" class="text-2xl font-bold text-blue-600 tnum">--</div>
+            <div class="text-xs text-slate-500 mt-1">Ensemble</div>
+          </div>
+          <div class="rounded-xl p-4 bg-slate-50 border border-slate-200">
+            <div id="insp-if" class="text-2xl font-bold text-emerald-600 tnum">--</div>
+            <div class="text-xs text-slate-500 mt-1">Isolation Forest</div>
+          </div>
+          <div class="rounded-xl p-4 bg-slate-50 border border-slate-200">
+            <div id="insp-xgb" class="text-2xl font-bold text-amber-600 tnum">--</div>
+            <div class="text-xs text-slate-500 mt-1">XGBoost</div>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Sumber Deteksi &amp; Aturan Wazuh</div>
+          <div id="insp-source" class="mono text-[13.5px] font-semibold text-blue-700">--</div>
+          <div id="insp-rules" class="flex flex-wrap gap-2 mt-2.5"></div>
+        </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">MITRE ATT&amp;CK &amp; Konteks Analitik</div>
+          <div id="insp-mitre" class="flex flex-wrap gap-2"></div>
+          <div id="insp-context-flags" class="flex flex-wrap gap-2 mt-2.5"></div>
+        </div>
+
+        <div id="insp-ai-box" class="hidden p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-1.5">
+          <div class="text-xs font-semibold text-blue-800">Ringkasan Forensik Berbantuan AI</div>
+          <div id="insp-ai-text" class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed"></div>
+        </div>
+
+        <div id="flyout-triage-card" class="p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <span class="panel-title text-[14px]">Verifikasi &amp; Tindak Lanjut Event</span>
+              <div id="triage-reviewed-meta" class="text-[11.5px] text-slate-500 mono mt-0.5">Status: --</div>
+            </div>
+            <span id="triage-alert-label" class="sev sev-normal">--</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <select id="triage-status" class="field">
+              <option value="AUTO_CLEARED">Lolos Otomatis</option>
+              <option value="UNREVIEWED">Belum Diperiksa</option>
+              <option value="INVESTIGATING">Dalam Investigasi</option>
+              <option value="CONFIRMED_TRUE">Terbukti Benar (Insiden)</option>
+              <option value="FALSE_POSITIVE">Salah (False Positive)</option>
+              <option value="BENIGN_ANOMALY">Anomali Dikecualikan</option>
+            </select>
+            <input id="triage-notes" class="field sm:col-span-2" placeholder="Catatan investigasi analis atau koreksi False Negative..." />
+          </div>
+          <div class="flex justify-end">
+            <button id="btn-save-triage" class="btn btn-primary btn-sm">Simpan Status Verifikasi</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">Top-3 Penyimpangan Perilaku (Zero-Safe MAD)</div>
+          <div id="insp-mad" class="space-y-2.5"></div>
+        </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">Perintah Terminal (Sysmon EID 1 / Security 4688)</div>
+          <pre id="insp-cmds" class="mono text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 whitespace-pre-wrap text-slate-800 max-h-[200px] overflow-auto">-</pre>
+        </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">Nilai 16 Fitur Telemetri</div>
+          <div class="rounded-xl border border-slate-200 overflow-hidden bg-slate-50/70">
+            <table class="w-full"><tbody id="insp-features"></tbody></table>
+          </div>
+        </div>
+      </div>
+
+      <div id="flyout-pane-json" class="hidden">
+        <pre id="flyout-json-pre" class="mono text-xs bg-slate-50 border border-slate-200 rounded-xl p-5 whitespace-pre-wrap text-slate-800 overflow-auto"></pre>
+      </div>
+    </div>
+  </aside>
+
+  <!-- MODAL KONFIRMASI RESET -->
+  <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-md shadow-2xl">
+      <div class="panel-head">
+        <div class="panel-title text-slate-900">Reset Database ke Baseline</div>
+        <button id="btn-cancel-reset-x" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+      </div>
+      <div class="p-6 text-sm text-slate-600 leading-relaxed">
+        Seluruh riwayat simulasi dan alert pada SQLite akan dihapus, lalu sistem dipulihkan ke kondisi bersih <strong class="text-slate-900">75 jendela baseline normal</strong> (<span class="mono text-blue-600">user_01 – user_05</span>).
+      </div>
+      <div class="px-6 py-4 border-t border-slate-200 flex justify-end gap-2.5">
+        <button id="btn-cancel-reset" class="btn">Batal</button>
+        <button id="btn-confirm-reset" class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold">Ya, Reset Database</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOGIN OVERLAY (SELF-HOSTED JWT + RBAC) -->
+  <div id="soc-auth-overlay" class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-50/95 backdrop-blur-md p-4">
+    <div class="panel w-full max-w-md shadow-xl border-slate-200 overflow-hidden">
+      <div class="px-7 pt-7 pb-5 border-b border-slate-100 flex items-center justify-between">
+        <div class="flex items-center gap-3.5">
+          <div class="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <div class="text-base font-bold text-slate-900">UEBA Sentinel</div>
+            <div class="text-xs text-slate-500">Masuk sebagai Analis SOC</div>
+          </div>
+        </div>
+        <span class="sev sev-normal">JWT HS256</span>
+      </div>
+      <form id="soc-login-form" class="p-7 space-y-5">
+        <div id="soc-login-error" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700"></div>
+        <label class="block">
+          <span class="text-xs font-semibold text-slate-700">Username</span>
+          <input id="soc-login-user" type="text" autocomplete="username" required class="field w-full mt-2 mono" placeholder="admin_soc" />
+        </label>
+        <label class="block">
+          <span class="text-xs font-semibold text-slate-700">Password</span>
+          <input id="soc-login-pass" type="password" autocomplete="current-password" required class="field w-full mt-2 mono" placeholder="••••••••••••" />
+        </label>
+        <button id="btn-soc-login" type="submit" class="btn btn-primary w-full h-11 text-sm">Masuk ke Dashboard</button>
+        <div class="text-[12px] text-slate-500 leading-relaxed border-t border-slate-100 pt-4">
+          Sesi dilindungi token <span class="mono text-slate-700 font-medium">JWT HS256</span> (TTL 8 jam) dengan proteksi anti <em>brute-force</em>. Operator deployment dapat langsung masuk melalui Portal Deploy terpisah.
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js?v=3.4.0-live-agents-onoff"></script>
+</body>
+</html>

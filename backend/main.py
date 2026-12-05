@@ -1,0 +1,989 @@
+"""
+TAHAP 1 (v3.0): Backend REST API FastAPI Multi-Agent & OS-Aware Dual-Pipeline
+- Kontrak Polymorphic Windows (16F) & Linux (14F) + Ingestion/Profiling Mode
+- SQLite 5 Tabel dengan Composite PK (agent_id, user_id) & Scoped Reset
+- Kerangka Cold-Start Baseline Lifecycle Engine & Context-Aware Sanitization Gate
+- Wazuh Server REST API Connector (:55000) dengan Graceful Offline Fallback
+- Dynamic Rules Registry & Hot-Reload (config/ueba_rules.json) + Credential Scrubber
+
+Jalankan dari folder ueba-wazuh-system/:
+    uvicorn backend.main:app --host 0.0.0.0 --port 8000
+"""
+
+import csv
+import html as html_lib
+import io
+import json
+import os
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Literal, Optional
+import pandas as pd
+from dotenv import load_dotenv
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Security
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials
+
+SYSTEM_ROOT = Path(__file__).resolve().parents[1]
+if str(SYSTEM_ROOT) not in sys.path:
+    sys.path.insert(0, str(SYSTEM_ROOT))
+
+from backend.auth_service import is_read_auth_required, jwt_manager, verify_password
+from backend.baseline_lifecycle import (
+    evaluate_sanitization_gate,
+    get_entity_baseline_state,
+    update_baseline_lifecycle,
+)
+from backend.database import (
+    BASELINE_CSV,
+    DB_PATH,
+    ensure_seeded,
+    fetch_agent_baseline_progress,
+    fetch_agents,
+    fetch_auth_user,
+    fetch_recent_alerts,
+    fetch_timeline,
+    fetch_triage_summary,
+    fetch_user_history,
+    fetch_users_profiles,
+    insert_alert_record,
+    reset_to_baseline,
+    save_evaluation_record,
+    touch_auth_user_login,
+    triage_alert_record,
+    triage_evaluation_record,
+    update_alert_preview,
+    upsert_agent,
+)
+from backend.deploy_generator import (
+    OFFICIAL_WAZUH_PACKAGES,
+    deploy_token_store,
+    get_deploy_defaults,
+    render_linux_bootstrap_script,
+    render_windows_bootstrap_script,
+    resolve_manager_host,
+)
+from backend.inference_engine import UEBAInferenceEngine, build_context_flags
+from backend.mitre_mapper import map_forensic_to_mitre
+from backend.rules_registry import rules_registry
+from backend.schemas import (
+    AgentRegisterRequest,
+    DeployTokenRequest,
+    EvaluateRequest,
+    EvaluateResponse,
+    ForensicEvidence,
+    LoginRequest,
+    SystemResetRequest,
+    TelegramTestRequest,
+    TriageUpdateRequest,
+)
+from backend.security import (
+    bearer_scheme,
+    get_app_env,
+    verify_api_key,
+    verify_deploy_key,
+    verify_jwt_session,
+    verify_soc_read,
+)
+from backend.telegram_service import (
+    TelegramTwoWayBot,
+    dispatch_alert_background,
+    format_critical_alert_message,
+    get_telegram_credentials,
+    send_telegram_message,
+)
+from backend.wazuh_connector import wazuh_connector
+
+load_dotenv(SYSTEM_ROOT / ".env", override=False)
+
+engine = UEBAInferenceEngine()
+telegram_bot = TelegramTwoWayBot(api_base_url="http://127.0.0.1:8000")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    rules_registry.load()
+    engine.load()
+    ensure_seeded(engine, db_path=DB_PATH)
+    telegram_bot.start()
+    yield
+    telegram_bot.stop()
+
+
+app = FastAPI(
+    title="UEBA Sentinel Multi-Agent REST API (Wazuh SIEM v3.0)",
+    description="Backend layanan UEBA lintas OS (Windows & Linux) dengan OS-Aware Dual-Pipeline, Cold-Start Baseline Engine, dan Wazuh REST API Connector.",
+    version="3.0.0-stage1",
+    lifespan=lifespan,
+)
+
+raw_cors = os.getenv("CORS_ALLOWED_ORIGINS", "*").strip()
+cors_origins = ["*"] if raw_cors == "*" else [o.strip() for o in raw_cors.split(",") if o.strip()]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/", include_in_schema=False)
+def root_redirect():
+    return RedirectResponse(url="/docs")
+
+
+@app.get("/api/v1/health")
+def health_check():
+    if not engine.loaded:
+        engine.load()
+    token, chat_id = get_telegram_credentials()
+    return {
+        "status": "healthy",
+        "version": "v3.0-stage1",
+        "app_env": get_app_env(),
+        "models": {
+            "windows_isolation_forest": "loaded" if engine.if_model is not None else "missing",
+            "windows_xgboost": "loaded" if engine.xgb_model is not None else "missing",
+            "windows_frozen_params": "loaded" if bool(engine.frozen_params) else "missing",
+            "linux_pipeline": "cold_start_profiling_mode",
+        },
+        "database": {
+            "engine": "sqlite",
+            "schema": "multi_agent_5_tables_composite_pk",
+            "path": str(DB_PATH.name),
+            "ready": DB_PATH.exists(),
+        },
+        "thresholds": {
+            "notice_p90": 65.0,
+            "warning_p95": 78.5,
+            "critical_p99": 91.2,
+            "xgb_warn": 50.0,
+            "xgb_crit": 80.0,
+        },
+        "rules_registry": rules_registry.get_metadata(),
+        "wazuh_api_configured": wazuh_connector.is_configured(),
+        "telegram_configured": bool(token and chat_id),
+        "api_key_auth_enabled": True,
+        "auth": {
+            "jwt_rbac_enabled": True,
+            "require_auth_on_read": is_read_auth_required(),
+        },
+    }
+
+
+# =============================================================================
+# SELF-HOSTED JWT + RBAC AUTHENTICATION ENDPOINTS (TANPA KARTU KREDIT)
+# =============================================================================
+
+@app.post("/api/v1/auth/login")
+def auth_login(payload: LoginRequest, request: Request):
+    """
+    Autentikasi pengguna ke SOC Dashboard (portal='soc') atau Deploy Portal (portal='deploy').
+    Mengembalikan Signed HS256 JWT ber-TTL 8 jam beserta metadata peran RBAC.
+    """
+    uname = payload.username.strip().lower()
+    client_ip = request.client.host if (request is not None and request.client) else "local"
+    bucket = f"{client_ip}:{uname}"
+
+    allowed, retry_after = jwt_manager.check_rate_limit(bucket)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Terlalu banyak percobaan login gagal. Coba lagi dalam {retry_after} detik.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    user_row = fetch_auth_user(uname, db_path=DB_PATH)
+    if not user_row or not int(user_row.get("is_active", 1)) or not verify_password(payload.password, user_row["password_hash"]):
+        jwt_manager.record_login_failure(bucket)
+        raise HTTPException(
+            status_code=401,
+            detail="Username atau kata sandi salah.",
+        )
+
+    role = str(user_row["role"])
+    if payload.portal == "soc" and role != "soc_analyst":
+        raise HTTPException(
+            status_code=403,
+            detail="Akses ditolak: akun deploy_operator hanya diperbolehkan login ke Portal Deployment.",
+        )
+    if payload.portal == "deploy" and role not in {"deploy_operator", "soc_analyst"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Akses ditolak: peran akun tidak memiliki izin Portal Deployment.",
+        )
+
+    jwt_manager.clear_login_failures(bucket)
+    touch_auth_user_login(uname, db_path=DB_PATH)
+    try:
+        token_bundle = jwt_manager.create_access_token(
+            username=uname,
+            role=role,
+            display_name=str(user_row["display_name"]),
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    return {
+        "status": "success",
+        "portal": payload.portal,
+        **token_bundle,
+    }
+
+
+@app.get("/api/v1/auth/me")
+def auth_me(session: Dict[str, Any] = Depends(verify_jwt_session)):
+    """Memverifikasi token JWT aktif dan mengembalikan identitas sesi saat ini."""
+    return {
+        "status": "success",
+        "user": {
+            "username": session.get("sub"),
+            "role": session.get("role"),
+            "display_name": session.get("name"),
+        },
+        "exp": session.get("exp"),
+    }
+
+
+@app.post("/api/v1/auth/logout")
+def auth_logout(bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)):
+    """Mencabut (revoke) JTI token JWT aktif agar sesi segera tidak berlaku."""
+    revoked = False
+    if isinstance(bearer, HTTPAuthorizationCredentials) and bearer.credentials:
+        revoked = jwt_manager.revoke_token(bearer.credentials)
+    return {
+        "status": "success",
+        "revoked": revoked,
+        "message": "Sesi login telah diakhiri.",
+    }
+
+
+@app.get("/api/v1/system/rules", dependencies=[Depends(verify_soc_read)])
+def get_system_rules():
+    """Mengambil konfigurasi aktif ueba_rules.json beserta metadata integritas SHA-256."""
+    return {
+        "status": "success",
+        "metadata": rules_registry.get_metadata(),
+        "rules": rules_registry.get_snapshot(),
+    }
+
+
+@app.post("/api/v1/system/reload-rules", dependencies=[Depends(verify_api_key)])
+def reload_system_rules():
+    """Hot-reload berkas config/ueba_rules.json ke memori tanpa me-restart server FastAPI."""
+    try:
+        meta = rules_registry.reload()
+        eval_path = engine.artifacts_dir / "evaluation_metrics.json"
+        if eval_path.exists():
+            with open(eval_path, "r", encoding="utf-8") as f:
+                engine.evaluation_metrics = json.load(f)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=422, detail=f"Validasi ueba_rules.json gagal: {exc}") from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "status": "success",
+        "message": "Aturan dinamis ueba_rules.json berhasil dimuat ulang tanpa restart.",
+        "metadata": meta,
+    }
+
+
+# =============================================================================
+# MULTI-AGENT FLEET & DRILL-DOWN ENDPOINTS (TAHAP 1)
+# =============================================================================
+
+@app.get("/api/v1/agents", dependencies=[Depends(verify_soc_read)])
+def list_agents(
+    sync_wazuh: bool = Query(default=True, description="Sinkronkan status live dari Wazuh API :55000"),
+    include_simulated: bool = Query(default=False, description="Sertakan anchor simulator lokal (default False: hanya agent nyata)"),
+):
+    """Tingkat 1: Multi-Agent Fleet Overview (hanya agent nyata dari Wazuh Manager)."""
+    sync_info = None
+    if sync_wazuh:
+        sync_info = wazuh_connector.fetch_and_sync_agents(db_path=DB_PATH)
+    agents = fetch_agents(include_simulated=include_simulated, db_path=DB_PATH)
+    return {
+        "status": "success",
+        "total_agents": len(agents),
+        "online_agents": sum(1 for a in agents if a.get("is_online")),
+        "offline_agents": sum(1 for a in agents if not a.get("is_online")),
+        "wazuh_sync": sync_info or {
+            "wazuh_connected": False,
+            "source": "sqlite_inventory",
+            "wazuh_api_configured": wazuh_connector.is_configured(),
+        },
+        "agents": agents,
+    }
+
+
+@app.post("/api/v1/agents/register", dependencies=[Depends(verify_api_key)])
+def register_agent(payload: AgentRegisterRequest):
+    """Mendaftarkan atau memperbarui metadata agent (OS, IP Tailscale, grup OS, timezone)."""
+    agent = upsert_agent(
+        agent_id=payload.agent_id,
+        agent_name=payload.agent_name,
+        os_type=payload.os_type,
+        ip_address=payload.ip_address,
+        group_name=payload.group_name,
+        timezone_name=payload.timezone,
+        wazuh_status=payload.wazuh_status,
+        baseline_status=payload.baseline_status,
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"Agent '{agent['agent_id']}' ({agent['os_type']}) berhasil didaftarkan/diperbarui.",
+        "agent": agent,
+    }
+
+
+@app.get("/api/v1/agents/{agent_id}/users", dependencies=[Depends(verify_soc_read)])
+def get_agent_users(agent_id: str):
+    """Tingkat 2: Agent User Matrix — daftar akun di dalam agent terpilih beserta progres baseline."""
+    agents = {a["agent_id"]: a for a in fetch_agents(include_simulated=True, db_path=DB_PATH)}
+    if agent_id not in agents:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+    users = fetch_users_profiles(agent_id=agent_id, db_path=DB_PATH)
+    return {
+        "status": "success",
+        "agent": agents[agent_id],
+        "total_users": len(users),
+        "users": users,
+    }
+
+
+@app.get("/api/v1/agents/{agent_id}/baseline-progress", dependencies=[Depends(verify_soc_read)])
+def get_agent_baseline_progress(
+    agent_id: str,
+    user_id: Optional[str] = Query(default=None),
+):
+    """Mengambil progres siklus hidup baseline harian (agent_baseline_snapshots) dan penghitung karantina."""
+    progress = fetch_agent_baseline_progress(agent_id=agent_id, user_id=user_id, db_path=DB_PATH)
+    if progress is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+    return {
+        "status": "success",
+        **progress,
+    }
+
+
+# =============================================================================
+# GUIDED BOOTSTRAP DEPLOYMENT GENERATOR BERBASIS ONE-TIME TOKEN (TAHAP 2)
+# =============================================================================
+
+@app.get("/api/v1/agents/deploy-defaults", dependencies=[Depends(verify_deploy_key)])
+def get_agent_deploy_defaults():
+    """
+    Mengembalikan target koneksi Wazuh Manager (Tailscale & Publik) hanya untuk operator terautentikasi
+    agar IP VPS tidak pernah perlu ditanamkan pada berkas statis publik Netlify.
+    """
+    defaults = get_deploy_defaults()
+    return {
+        "status": "success",
+        "manager_tailscale_ip": defaults["manager_tailscale_ip"],
+        "manager_public_host": defaults["manager_public_host"],
+        "public_mode_available": bool(defaults["manager_public_host"]),
+        "default_timezone": "Asia/Makassar",
+    }
+
+
+@app.post("/api/v1/agents/deploy-token", dependencies=[Depends(verify_deploy_key)])
+def create_agent_deploy_token(payload: DeployTokenRequest, request: Request):
+    """
+    Menerbitkan One-Time Enrollment Token (OTT, default TTL 15 menit) untuk Portal Deployment terpisah.
+    Mendukung pemilihan jalur koneksi fleksibel: 'tailscale' (internal/Azure) atau 'public' (uji perangkat dosen).
+    """
+    inferred_base = payload.public_api_base
+    if not inferred_base and request is not None:
+        inferred_base = str(request.base_url).rstrip("/")
+
+    try:
+        bundle = deploy_token_store.issue_token(
+            agent_name=payload.agent_name,
+            os_type=payload.os_type,
+            manager_ip=payload.manager_ip,
+            network_mode=payload.network_mode,
+            group_name=payload.group_name,
+            timezone_name=payload.timezone,
+            ttl_minutes=payload.ttl_minutes,
+            public_api_base=inferred_base,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Catat sebagai deploy_pending (belum muncul sebagai agent nyata sebelum benar-benar terdaftar di Wazuh)
+    upsert_agent(
+        agent_id=bundle["agent_name"],
+        agent_name=bundle["agent_name"],
+        os_type=bundle["os_type"],
+        ip_address=bundle["manager_ip"],
+        group_name=bundle["group_name"],
+        timezone_name=bundle["timezone"],
+        wazuh_status="pending",
+        agent_source="deploy_pending",
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"One-Time Enrollment Token (TTL {bundle['ttl_minutes']} menit) siap untuk '{bundle['agent_name']}'.",
+        **bundle,
+    }
+
+
+@app.get("/api/v1/agents/bootstrap/{token}")
+def download_bootstrap_by_ott(token: str):
+    """
+    Endpoint sekali pakai (OTT) untuk dieksekusi langsung di terminal target:
+      Linux   : curl -sSL https://api.domainanda.com/api/v1/agents/bootstrap/<OTT> | sudo bash
+      Windows : irm https://api.domainanda.com/api/v1/agents/bootstrap/<OTT> | iex
+    """
+    try:
+        script_text, filename, _ = deploy_token_store.consume_token(token, preview_only=False)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
+
+    return PlainTextResponse(
+        content=script_text,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+    )
+
+
+@app.get("/api/v1/agents/deploy-script", dependencies=[Depends(verify_deploy_key)])
+def get_deploy_script_authenticated(
+    os_type: Literal["linux", "windows"] = Query(default="linux"),
+    agent_name: str = Query(default="LIN-NEW-02"),
+    network_mode: Literal["tailscale", "public"] = Query(default="tailscale"),
+    manager_ip: Optional[str] = Query(default=None),
+    group_name: Optional[str] = Query(default=None),
+    timezone_name: str = Query(default="Asia/Makassar"),
+):
+    """Mengambil pratinjau skrip bootstrap dan tautan paket resmi Wazuh untuk integrasi API/Postman."""
+    grp = group_name if isinstance(group_name, str) and group_name.strip() else ("linux-group" if os_type == "linux" else "windows-group")
+    tz_clean = timezone_name if isinstance(timezone_name, str) and timezone_name.strip() else "Asia/Makassar"
+    try:
+        mgr, resolved_mode = resolve_manager_host(network_mode=network_mode, manager_ip_override=manager_ip)
+        if os_type == "linux":
+            script_text = render_linux_bootstrap_script(
+                agent_name=agent_name,
+                manager_ip=mgr,
+                group_name=grp,
+                timezone_name=tz_clean,
+                authd_pass="",
+            )
+            filename = "install_linux_agent.sh"
+        else:
+            script_text = render_windows_bootstrap_script(
+                agent_name=agent_name,
+                manager_ip=mgr,
+                group_name=grp,
+                authd_pass="",
+            )
+            filename = "install_windows_agent.ps1"
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return {
+        "status": "success",
+        "os_type": os_type,
+        "agent_name": agent_name,
+        "network_mode": resolved_mode,
+        "manager_ip": mgr,
+        "group_name": grp,
+        "timezone": tz_clean,
+        "filename": filename,
+        "official_packages": OFFICIAL_WAZUH_PACKAGES,
+        "script": script_text,
+    }
+
+
+# =============================================================================
+# OS-AWARE POLYMORPHIC DETECTION ENDPOINT
+# =============================================================================
+
+@app.post("/api/v1/detect/evaluate", response_model=EvaluateResponse, dependencies=[Depends(verify_api_key)])
+def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTasks):
+    if not engine.loaded:
+        engine.load()
+
+    os_type = payload.os_type
+    agent_id = payload.agent_id or payload.host
+    features_dict = payload.features.model_dump()
+    forensic = payload.forensic_evidence or ForensicEvidence()
+    forensic_dict, _ = rules_registry.scrub_forensic_evidence(forensic.model_dump())
+
+    prelim_mitre = map_forensic_to_mitre(forensic_dict, features_dict, "", os_type=os_type)
+    if os_type == "linux":
+        pred = engine.evaluate_linux_profiling(
+            features_dict=features_dict,
+            profile_baseline=payload.profile_baseline,
+            mitre_techniques=prelim_mitre,
+        )
+    else:
+        pred = engine.evaluate_single(
+            features_dict,
+            payload.profile_baseline,
+            has_mitre_threat=len(prelim_mitre) > 0,
+            os_type="windows",
+        )
+
+    ens_sev = pred["hybrid_ensemble"]["severity"]
+    ens_score = pred["hybrid_ensemble"]["combined_risk_score"]
+    xgb_score = pred["xgboost"]["risk_score"]
+    mitre_techniques = map_forensic_to_mitre(forensic_dict, features_dict, ens_sev, os_type=os_type)
+    context_flags = build_context_flags(features_dict, mitre_techniques, ens_sev, ens_score)
+
+    # Evaluasi Context-Aware Sanitization Gate & Baseline Lifecycle State Machine
+    pre_baseline_state = get_entity_baseline_state(agent_id, payload.user_id, db_path=DB_PATH)
+    is_quarantined, quarantine_reasons = evaluate_sanitization_gate(
+        ensemble_score=ens_score,
+        xgb_score=xgb_score,
+        severity_level=ens_sev,
+        mitre_techniques=mitre_techniques,
+        forensic_dict=forensic_dict,
+    )
+
+    ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    eval_id = f"eval-{ts_tag}-{agent_id}-{payload.user_id}-{uuid.uuid4().hex[:6]}"
+
+    effective_eval_id = save_evaluation_record(
+        evaluation_id=eval_id,
+        agent_id=agent_id,
+        user_id=payload.user_id,
+        profile_baseline=payload.profile_baseline,
+        host=payload.host,
+        os_type=os_type,
+        window_start=payload.window_start,
+        window_end=payload.window_end,
+        features_dict=features_dict,
+        pred_result=pred,
+        forensic_dict=forensic_dict,
+        baseline_state_at_eval=pre_baseline_state,
+        is_quarantined=is_quarantined,
+        db_path=DB_PATH,
+    )
+
+    lifecycle_info = update_baseline_lifecycle(
+        agent_id=agent_id,
+        user_id=payload.user_id,
+        profile_baseline=payload.profile_baseline,
+        window_start=payload.window_start,
+        is_quarantined=is_quarantined,
+        quarantine_reasons=quarantine_reasons,
+        db_path=DB_PATH,
+    )
+
+    should_alert = payload.trigger_alert and ens_sev in {"CRITICAL", "WARNING"}
+
+    if should_alert:
+        alert_id = insert_alert_record(
+            evaluation_id=effective_eval_id,
+            agent_id=agent_id,
+            user_id=payload.user_id,
+            severity_level=ens_sev,
+            risk_score=ens_score,
+            delivery_status="DISPATCHED_ASYNC",
+            message_preview=f"[{ens_sev}] {agent_id}/{payload.user_id} ({ens_score:.2f})",
+            db_path=DB_PATH,
+        )
+        msg_text = format_critical_alert_message(
+            user_id=payload.user_id,
+            profile_baseline=payload.profile_baseline,
+            host=agent_id,
+            pred=pred,
+            forensic=forensic_dict,
+            mitre_techniques=mitre_techniques,
+            alert_id=alert_id,
+        )
+        update_alert_preview(alert_id, msg_text[:300], db_path=DB_PATH)
+        background_tasks.add_task(dispatch_alert_background, alert_id, msg_text)
+        telegram_status = "DISPATCHED_ASYNC"
+    else:
+        telegram_status = "SKIPPED"
+
+    return {
+        "status": "success",
+        "evaluation_id": effective_eval_id,
+        "latency_ms": pred["latency_ms"],
+        "ratio_recalculated": payload.features.ratio_recalculated,
+        "entity": {
+            "agent_id": agent_id,
+            "os_type": os_type,
+            "user_id": payload.user_id,
+            "profile_baseline": payload.profile_baseline,
+            "host": payload.host,
+        },
+        "validated_features": features_dict,
+        "model_predictions": {
+            "isolation_forest": pred["isolation_forest"],
+            "xgboost": pred["xgboost"],
+            "hybrid_ensemble": pred["hybrid_ensemble"],
+        },
+        "explainability_mad": pred["explainability_mad"],
+        "mitre_techniques": mitre_techniques,
+        "context_flags": context_flags,
+        "baseline_lifecycle": lifecycle_info,
+        "forensic_evidence": forensic_dict,
+        "integrations": {
+            "telegram_alert_triggered": should_alert,
+            "telegram_status": telegram_status,
+        },
+    }
+
+
+@app.get("/api/v1/telemetry/timeline", dependencies=[Depends(verify_soc_read)])
+def get_telemetry_timeline(
+    model: str = Query(default="ensemble", pattern="^(ensemble|iforest|xgboost|all)$"),
+    triage_status: Optional[str] = Query(default=None),
+    agent_id: Optional[str] = Query(default=None),
+    user_id: Optional[str] = Query(default=None),
+    os_type: Optional[str] = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=2000),
+):
+    if not engine.loaded:
+        engine.load()
+    clean_ts = triage_status if isinstance(triage_status, str) else None
+    clean_aid = agent_id if isinstance(agent_id, str) else None
+    clean_uid = user_id if isinstance(user_id, str) else None
+    clean_os = os_type if isinstance(os_type, str) else None
+    records = fetch_timeline(
+        limit=limit,
+        triage_status=clean_ts,
+        agent_id=clean_aid,
+        user_id=clean_uid,
+        os_type=clean_os,
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "selected_model": model,
+        "triage_filter": clean_ts or "ALL",
+        "agent_filter": clean_aid or "ALL",
+        "user_filter": clean_uid or "ALL",
+        "total_records": len(records),
+        "triage_summary": fetch_triage_summary(agent_id=clean_aid, db_path=DB_PATH),
+        "thresholds": {
+            "notice_p90": 65.0,
+            "warning_p95": 78.5,
+            "critical_p99": 91.2,
+        },
+        "timeline": records,
+    }
+
+
+@app.get("/api/v1/events", dependencies=[Depends(verify_soc_read)])
+def get_events_drilldown(
+    agent_id: Optional[str] = Query(default=None),
+    user_id: Optional[str] = Query(default=None),
+    os_type: Optional[str] = Query(default=None),
+    triage_status: Optional[str] = Query(default=None),
+    limit: int = Query(default=300, ge=1, le=2000),
+):
+    """Tingkat 3: User Deep-Dive Inspector dengan filter (agent_id, user_id, os_type, triage_status)."""
+    records = fetch_timeline(
+        limit=limit,
+        triage_status=triage_status,
+        agent_id=agent_id,
+        user_id=user_id,
+        os_type=os_type,
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "filters": {
+            "agent_id": agent_id or "ALL",
+            "user_id": user_id or "ALL",
+            "os_type": os_type or "ALL",
+            "triage_status": triage_status or "ALL",
+        },
+        "total_events": len(records),
+        "events": records,
+    }
+
+
+@app.get("/api/v1/events/triage-summary", dependencies=[Depends(verify_soc_read)])
+def get_events_triage_summary(agent_id: Optional[str] = Query(default=None)):
+    if not engine.loaded:
+        engine.load()
+    summary = fetch_triage_summary(agent_id=agent_id, db_path=DB_PATH)
+    return {
+        "status": "success",
+        **summary,
+    }
+
+
+@app.patch("/api/v1/events/{evaluation_id}/triage", dependencies=[Depends(verify_api_key)])
+def triage_event_evaluation(evaluation_id: str, payload: TriageUpdateRequest):
+    if not engine.loaded:
+        engine.load()
+    updated = triage_evaluation_record(
+        evaluation_id=evaluation_id,
+        triage_status=payload.triage_status,
+        analyst_notes=payload.analyst_notes,
+        reviewed_by=payload.reviewed_by,
+        db_path=DB_PATH,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Event evaluasi '{evaluation_id}' tidak ditemukan.")
+    return {
+        "status": "success",
+        "message": f"Status verifikasi event '{updated['evaluation_id']}' diperbarui menjadi {payload.triage_status}.",
+        "event": updated,
+        "triage_summary": fetch_triage_summary(db_path=DB_PATH),
+    }
+
+
+@app.get("/api/v1/models/comparison", dependencies=[Depends(verify_soc_read)])
+def get_models_comparison():
+    if not engine.loaded:
+        engine.load()
+    return {
+        "status": "success",
+        "metrics": engine.evaluation_metrics,
+        "frozen_calibration": engine.frozen_params.get("if_calibration", {}),
+        "ensemble_weights": engine.frozen_params.get("ensemble_weights", {}),
+        "profile_mad_stats": engine.frozen_params.get("profile_mad_stats", {}),
+    }
+
+
+@app.get("/api/v1/users/profiles", dependencies=[Depends(verify_soc_read)])
+def get_users_profiles(agent_id: Optional[str] = Query(default=None)):
+    if not engine.loaded:
+        engine.load()
+    profiles = fetch_users_profiles(agent_id=agent_id, db_path=DB_PATH)
+    return {
+        "status": "success",
+        "total_users": len(profiles),
+        "users": profiles,
+    }
+
+
+@app.get("/api/v1/users/{user_id}/history", dependencies=[Depends(verify_soc_read)])
+def get_user_history(
+    user_id: str,
+    agent_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=500),
+):
+    if not engine.loaded:
+        engine.load()
+    data = fetch_user_history(user_id, limit=limit, agent_id=agent_id, db_path=DB_PATH)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"Entitas '{user_id}' tidak ditemukan.")
+    return {
+        "status": "success",
+        **data,
+    }
+
+
+@app.get("/api/v1/alerts/recent", dependencies=[Depends(verify_soc_read)])
+def get_recent_alerts(
+    agent_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=20, ge=1, le=200),
+):
+    if not engine.loaded:
+        engine.load()
+    alerts = fetch_recent_alerts(limit=limit, agent_id=agent_id, db_path=DB_PATH)
+    return {
+        "status": "success",
+        "total_alerts": len(alerts),
+        "alerts": alerts,
+    }
+
+
+@app.post("/api/v1/integrations/telegram/test", dependencies=[Depends(verify_api_key)])
+def test_telegram_integration(body: Optional[TelegramTestRequest] = None):
+    req = body or TelegramTestRequest()
+    token, chat_id = get_telegram_credentials()
+    if not token or not chat_id:
+        return {
+            "status": "offline_fallback",
+            "delivery_status": "QUEUED_OFFLINE",
+            "detail": "TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum dikonfigurasi pada berkas .env.",
+        }
+    ok = send_telegram_message(token, chat_id, req.message, timeout=5.0)
+    return {
+        "status": "success" if ok else "offline_fallback",
+        "delivery_status": "SENT" if ok else "QUEUED_OFFLINE",
+        "detail": "Pesan uji terkirim ke Telegram Bot SOC." if ok else "Gagal menghubungi api.telegram.org; fallback offline aktif.",
+    }
+
+
+@app.patch("/api/v1/alerts/{alert_id}/triage", dependencies=[Depends(verify_api_key)])
+def triage_alert(alert_id: int, payload: TriageUpdateRequest):
+    if not engine.loaded:
+        engine.load()
+    updated = triage_alert_record(
+        alert_id=alert_id,
+        triage_status=payload.triage_status,
+        analyst_notes=payload.analyst_notes,
+        reviewed_by=payload.reviewed_by,
+        db_path=DB_PATH,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Alert dengan ID {alert_id} tidak ditemukan.")
+    return {
+        "status": "success",
+        "message": f"Status triage alert #{alert_id} diperbarui menjadi {payload.triage_status}.",
+        "alert": updated,
+    }
+
+
+def _build_audit_rows(dataset: str) -> List[Dict[str, Any]]:
+    """Menyusun baris laporan audit forensik untuk 47 window uji atau riwayat live DB."""
+    if dataset == "live_db":
+        records = fetch_timeline(limit=2000, db_path=DB_PATH)
+        rows = []
+        for idx, rec in enumerate(records, start=1):
+            fe = rec.get("forensic_evidence", {})
+            mitre = rec.get("mitre_techniques", [])
+            rows.append({
+                "no": idx,
+                "record_id": rec["evaluation_id"],
+                "agent_id": rec.get("agent_id", "WIN-SIM-VM01"),
+                "os_type": rec.get("os_type", "windows"),
+                "window_start": rec["window_start"],
+                "user_id": rec["user_id"],
+                "profile_baseline": rec["profile_baseline"],
+                "context": "baseline_seed" if rec.get("is_baseline_seed") else "live_stream",
+                "if_score": round(float(rec["if_risk_score"]), 2),
+                "xgb_score": round(float(rec["xgb_risk_score"]), 2),
+                "ensemble_score": round(float(rec["ensemble_risk_score"]), 2),
+                "severity_level": rec["severity_level"],
+                "detection_source": rec["detection_source"],
+                "triage_status": rec.get("triage_status") or rec.get("alert_triage_status") or "AUTO_CLEARED",
+                "mitre_attack": "; ".join(f"{m['technique_id']} ({m['name']})" for m in mitre) or "-",
+                "wazuh_rules": "; ".join(fe.get("triggered_wazuh_rules") or []) or "-",
+                "sample_command_lines": " | ".join(fe.get("sample_command_lines") or []) or "-",
+            })
+        return rows
+
+    session_meta: Dict[str, Dict[str, Any]] = {}
+    for csv_path in [BASELINE_CSV, SYSTEM_ROOT / "datasets" / "test_scenarios_labeled.csv"]:
+        if csv_path.exists():
+            df = pd.read_csv(csv_path)
+            for _, r in df.iterrows():
+                try:
+                    cmds = json.loads(r.get("sample_command_lines", "[]"))
+                except Exception:
+                    cmds = []
+                try:
+                    rules = json.loads(r.get("triggered_wazuh_rules", "[]"))
+                except Exception:
+                    rules = []
+                session_meta[str(r["session_id"])] = {
+                    "window_start": str(r.get("window_start", "")),
+                    "forensic_evidence": {
+                        "sample_command_lines": cmds,
+                        "triggered_wazuh_rules": rules,
+                    },
+                }
+
+    preds = engine.evaluation_metrics.get("per_window_test_predictions", [])
+    rows = []
+    for idx, p in enumerate(preds, start=1):
+        sid = str(p["session_id"])
+        meta = session_meta.get(sid, {"window_start": "", "forensic_evidence": {"sample_command_lines": [], "triggered_wazuh_rules": []}})
+        fe = meta["forensic_evidence"]
+        s_ens = round(float(p["s_ensemble"]), 2)
+        sev = engine.classify_severity(s_ens)
+        mitre = map_forensic_to_mitre(fe, None, sev)
+        rows.append({
+            "no": idx,
+            "record_id": sid,
+            "agent_id": "WIN-SIM-VM01",
+            "os_type": "windows",
+            "window_start": meta["window_start"],
+            "user_id": p["user_id"],
+            "profile_baseline": p["profile_baseline"],
+            "context": f"{p['threat_category']} ({p['split_role']})",
+            "if_score": round(float(p["s_if"]), 2),
+            "xgb_score": round(float(p["s_xgb"]), 2),
+            "ensemble_score": s_ens,
+            "severity_level": sev,
+            "detection_source": p["detection_source"],
+            "triage_status": f"gt={p['is_anomaly']}",
+            "mitre_attack": "; ".join(f"{m['technique_id']} ({m['name']})" for m in mitre) or "-",
+            "wazuh_rules": "; ".join(fe.get("triggered_wazuh_rules") or []) or "-",
+            "sample_command_lines": " | ".join(fe.get("sample_command_lines") or []) or "-",
+        })
+    return rows
+
+
+@app.get("/api/v1/reports/export", dependencies=[Depends(verify_soc_read)])
+def export_audit_report(
+    format: Literal["csv", "json", "html"] = Query(default="csv"),
+    dataset: Literal["test_47", "live_db"] = Query(default="test_47"),
+):
+    if not engine.loaded:
+        engine.load()
+    rows = _build_audit_rows(dataset)
+
+    if format == "json":
+        return {"status": "success", "dataset": dataset, "total_rows": len(rows), "rows": rows}
+
+    if format == "html":
+        title = "Laporan Audit Forensik UEBA — 47 Unseen Test Windows" if dataset == "test_47" else "Laporan Audit Forensik UEBA — Live Telemetry DB"
+        tr_html = "\n".join(
+            f"<tr><td>{r['no']}</td><td>{html_lib.escape(str(r['agent_id']))}</td><td>{html_lib.escape(str(r['user_id']))}</td>"
+            f"<td>{html_lib.escape(str(r['context']))}</td>"
+            f"<td>{r['if_score']:.2f}</td><td>{r['xgb_score']:.2f}</td><td><strong>{r['ensemble_score']:.2f}</strong></td>"
+            f"<td>{html_lib.escape(str(r['severity_level']))}</td><td>{html_lib.escape(str(r['detection_source']))}</td>"
+            f"<td>{html_lib.escape(str(r['mitre_attack']))}</td>"
+            f"<td style='font-family:monospace;font-size:11px'>{html_lib.escape(str(r['sample_command_lines']))}</td></tr>"
+            for r in rows
+        )
+        html_doc = f"""<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>{title}</title>
+<style>body{{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#111}}h1{{font-size:18px;margin-bottom:4px}}
+p.sub{{color:#555;font-size:12px;margin-top:0}}table{{border-collapse:collapse;width:100%;font-size:12px;margin-top:14px}}
+th,td{{border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top}}th{{background:#f3f4f6}}
+@media print{{button.no-print{{display:none}}}}</style></head><body>
+<button class="no-print" onclick="window.print()" style="padding:8px 14px;margin-bottom:12px;cursor:pointer">Print / Save PDF</button>
+<h1>{title}</h1><p class="sub">Total Observasi: {len(rows)} | Ambang Batas: Notice 65.0 · Warning 78.5 · Critical 91.2</p>
+<table><thead><tr><th>No</th><th>Agent</th><th>User</th><th>Konteks</th><th>IF</th><th>XGB</th><th>Ensemble</th><th>Severity</th><th>Detection Source</th><th>MITRE ATT&amp;CK</th><th>Command Lines</th></tr></thead>
+<tbody>{tr_html}</tbody></table></body></html>"""
+        return HTMLResponse(content=html_doc)
+
+    buf = io.StringIO()
+    if rows:
+        writer = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    fname = f"ueba_forensic_audit_{dataset}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.post("/api/v1/system/reset", dependencies=[Depends(verify_api_key)])
+def reset_system_database(payload: Optional[SystemResetRequest] = None):
+    if not engine.loaded:
+        engine.load()
+    req = payload if isinstance(payload, SystemResetRequest) else SystemResetRequest()
+    try:
+        summary = reset_to_baseline(
+            engine,
+            scope=req.scope,
+            agent_id=req.agent_id,
+            db_path=DB_PATH,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "status": "success",
+        "message": f"Operasi reset basis data (scope={req.scope}) berhasil diselesaikan.",
+        **summary,
+    }

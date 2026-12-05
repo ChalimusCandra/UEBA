@@ -1,0 +1,359 @@
+{
+  "version": "v2.5-synced-v3.0-stage0",
+  "generated_at_utc": "2026-11-24T15:04:18.017707+00:00",
+  "rules_registry_sha256": "ca46d4c06eded66c3fd2540888183a120b77196d1d644dfd57c4333b67099f23",
+  "feature_columns": [
+    "total_events",
+    "logon_count",
+    "privileged_logon_count",
+    "failed_count",
+    "off_hours_events",
+    "is_weekend",
+    "avg_hour",
+    "unique_targets",
+    "unique_processes",
+    "process_diversity",
+    "admin_action_count",
+    "doc_action_count",
+    "calc_count",
+    "creative_count",
+    "admin_ratio",
+    "doc_ratio"
+  ],
+  "epsilon_mad": 0.1,
+  "if_calibration": {
+    "raw_anchors_min_p90_p95_p99_max": [
+      0.406984,
+      0.554706,
+      0.564308,
+      0.595479,
+      0.602292
+    ],
+    "target_risk_anchors": [
+      0.0,
+      65.0,
+      78.5,
+      91.2,
+      100.0
+    ],
+    "min_score": 0.406984,
+    "p90_threshold": 0.554706,
+    "p95_threshold": 0.564308,
+    "p99_threshold": 0.595479,
+    "max_score": 0.602292,
+    "risk_notice_threshold": 65.0,
+    "risk_warning_threshold": 78.5,
+    "risk_critical_threshold": 91.2
+  },
+  "xgb_calibration": {
+    "tau_warn": 50.0,
+    "tau_crit": 80.0
+  },
+  "ensemble_weights": {
+    "gate_mode": "5-Condition Convergent-Reinforced Adaptive Gate + Impact-Aware Benign Guard",
+    "w_convergent_max": 0.75,
+    "w_convergent_min": 0.25,
+    "w1_known_xgb": 0.85,
+    "w2_novel_if": 0.65,
+    "w3_notice_if": 0.65,
+    "w4_normal_if": 0.5,
+    "benign_guard_max_score": 55.0,
+    "ensemble_alert_threshold": 78.5
+  },
+  "profile_mad_stats": {
+    "General_Staff": {
+      "total_events": {
+        "median": 7.0,
+        "mad": 1.0,
+        "mad_mean": 2.111111,
+        "safe_denominator": 2.111111
+      },
+      "logon_count": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 0.722222,
+        "safe_denominator": 1.4826
+      },
+      "privileged_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "failed_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 6.0,
+        "mad": 3.0,
+        "mad_mean": 3.027778,
+        "safe_denominator": 4.4478
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.333333,
+        "safe_denominator": 0.333333
+      },
+      "avg_hour": {
+        "median": 12.0,
+        "mad": 2.0,
+        "mad_mean": 3.555556,
+        "safe_denominator": 3.555556
+      },
+      "unique_targets": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 1.083333,
+        "safe_denominator": 1.4826
+      },
+      "unique_processes": {
+        "median": 5.0,
+        "mad": 1.0,
+        "mad_mean": 1.027778,
+        "safe_denominator": 1.4826
+      },
+      "process_diversity": {
+        "median": 0.7143,
+        "mad": 0.0836,
+        "mad_mean": 0.103628,
+        "safe_denominator": 0.123945
+      },
+      "admin_action_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.138889,
+        "safe_denominator": 0.138889
+      },
+      "doc_action_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.361111,
+        "safe_denominator": 0.361111
+      },
+      "calc_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.222222,
+        "safe_denominator": 0.222222
+      },
+      "creative_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.472222,
+        "safe_denominator": 0.472222
+      },
+      "admin_ratio": {
+        "median": 0.1429,
+        "mad": 0.0238,
+        "mad_mean": 0.066106,
+        "safe_denominator": 0.1
+      },
+      "doc_ratio": {
+        "median": 0.1429,
+        "mad": 0.0278,
+        "mad_mean": 0.054014,
+        "safe_denominator": 0.1
+      }
+    },
+    "Privileged_Staff": {
+      "total_events": {
+        "median": 10.0,
+        "mad": 4.0,
+        "mad_mean": 3.333333,
+        "safe_denominator": 5.9304
+      },
+      "logon_count": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 0.888889,
+        "safe_denominator": 1.4826
+      },
+      "privileged_logon_count": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 0.888889,
+        "safe_denominator": 1.4826
+      },
+      "failed_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 6.0,
+        "mad": 4.0,
+        "mad_mean": 3.333333,
+        "safe_denominator": 5.9304
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.333333,
+        "safe_denominator": 0.333333
+      },
+      "avg_hour": {
+        "median": 12.0,
+        "mad": 2.0,
+        "mad_mean": 3.555556,
+        "safe_denominator": 3.555556
+      },
+      "unique_targets": {
+        "median": 4.0,
+        "mad": 1.0,
+        "mad_mean": 1.222222,
+        "safe_denominator": 1.4826
+      },
+      "unique_processes": {
+        "median": 5.0,
+        "mad": 2.0,
+        "mad_mean": 1.222222,
+        "safe_denominator": 2.9652
+      },
+      "process_diversity": {
+        "median": 0.5,
+        "mad": 0.0,
+        "mad_mean": 0.025844,
+        "safe_denominator": 0.1
+      },
+      "admin_action_count": {
+        "median": 2.0,
+        "mad": 0.0,
+        "mad_mean": 0.555556,
+        "safe_denominator": 0.555556
+      },
+      "doc_action_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.444444,
+        "safe_denominator": 0.444444
+      },
+      "calc_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.111111,
+        "safe_denominator": 0.111111
+      },
+      "creative_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.111111,
+        "safe_denominator": 0.111111
+      },
+      "admin_ratio": {
+        "median": 0.3,
+        "mad": 0.0333,
+        "mad_mean": 0.056733,
+        "safe_denominator": 0.1
+      },
+      "doc_ratio": {
+        "median": 0.0625,
+        "mad": 0.0375,
+        "mad_mean": 0.041878,
+        "safe_denominator": 0.1
+      }
+    },
+    "Global": {
+      "total_events": {
+        "median": 8.0,
+        "mad": 2.0,
+        "mad_mean": 2.533333,
+        "safe_denominator": 2.9652
+      },
+      "logon_count": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 0.755556,
+        "safe_denominator": 1.4826
+      },
+      "privileged_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.644444,
+        "safe_denominator": 0.644444
+      },
+      "failed_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 6.0,
+        "mad": 3.0,
+        "mad_mean": 3.088889,
+        "safe_denominator": 4.4478
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.333333,
+        "safe_denominator": 0.333333
+      },
+      "avg_hour": {
+        "median": 12.0,
+        "mad": 2.0,
+        "mad_mean": 3.555556,
+        "safe_denominator": 3.555556
+      },
+      "unique_targets": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 1.177778,
+        "safe_denominator": 1.4826
+      },
+      "unique_processes": {
+        "median": 5.0,
+        "mad": 1.0,
+        "mad_mean": 1.066667,
+        "safe_denominator": 1.4826
+      },
+      "process_diversity": {
+        "median": 0.7143,
+        "mad": 0.119,
+        "mad_mean": 0.130931,
+        "safe_denominator": 0.176429
+      },
+      "admin_action_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.422222,
+        "safe_denominator": 0.422222
+      },
+      "doc_action_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.377778,
+        "safe_denominator": 0.377778
+      },
+      "calc_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.2,
+        "safe_denominator": 0.2
+      },
+      "creative_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.4,
+        "safe_denominator": 0.4
+      },
+      "admin_ratio": {
+        "median": 0.1429,
+        "mad": 0.0318,
+        "mad_mean": 0.078193,
+        "safe_denominator": 0.1
+      },
+      "doc_ratio": {
+        "median": 0.1429,
+        "mad": 0.0429,
+        "mad_mean": 0.062027,
+        "safe_denominator": 0.1
+      }
+    }
+  }
+}

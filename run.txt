@@ -1,0 +1,6 @@
+- jalankan api dan schemes yang tersedia
+cd ueba-wazuh-system
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+
+- jalankan web dashboard
+.\ueba-wazuh-system\start_soc_system.bat

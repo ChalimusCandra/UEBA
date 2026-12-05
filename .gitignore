@@ -1,0 +1,22 @@
+# Kredensial, token, & kunci privat (WAJIB DIABAIKAN)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Database runtime & cache Python
+*.db
+*.sqlite
+*.sqlite3
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Berkas sementara / sistem
+*.log
+*.bak
+desktop.ini
+.DS_Store
+Thumbs.db

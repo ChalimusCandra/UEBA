@@ -1,0 +1,195 @@
+"""
+API Security Hardening — Dual-Mode Self-Hosted JWT + RBAC & Role-Scoped Machine Keys.
+- Browser Web Apps: memakai Authorization: Bearer <JWT> (role 'soc_analyst' / 'deploy_operator').
+- Klien Mesin (Collector / Postman / Telegram): tetap kompatibel dengan X-API-Key & X-Deploy-Key.
+- Pada mode publik (APP_ENV=public), seluruh fallback kunci default lab dinonaktifkan dan
+  pembacaan data sensitif (GET) otomatis wajib autentikasi (REQUIRE_AUTH_ON_READ=true).
+"""
+
+import hmac
+import os
+from pathlib import Path
+from typing import Any, Dict, Optional
+from dotenv import load_dotenv
+from fastapi import HTTPException, Security, status
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
+
+from backend.auth_service import is_read_auth_required, jwt_manager
+
+SYSTEM_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_LAB_API_KEY = "ueba-soc-2026-secret"
+DEFAULT_LAB_DEPLOY_KEY = "ueba-deploy-2026-secret"
+
+api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+deploy_key_header = APIKeyHeader(name="X-Deploy-Key", auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def get_app_env() -> str:
+    load_dotenv(SYSTEM_ROOT / ".env", override=False)
+    return os.getenv("APP_ENV", "lab").strip().lower()
+
+
+def get_expected_api_key() -> str:
+    """Membaca UEBA_API_KEY (hak akses SOC); menonaktifkan fallback default saat APP_ENV=public."""
+    load_dotenv(SYSTEM_ROOT / ".env", override=False)
+    val = os.getenv("UEBA_API_KEY", "").strip()
+    is_public = get_app_env() == "public"
+
+    if not val or val.startswith("YOUR_"):
+        if is_public:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Server misconfigured: UEBA_API_KEY kuat wajib diatur pada mode APP_ENV=public.",
+            )
+        return DEFAULT_LAB_API_KEY
+
+    if is_public and val == DEFAULT_LAB_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server misconfigured: DEFAULT_LAB_API_KEY dilarang pada mode APP_ENV=public.",
+        )
+    return val
+
+
+def get_expected_deploy_key() -> str:
+    """Membaca UEBA_DEPLOY_KEY (hak akses khusus Portal Deployment terpisah)."""
+    load_dotenv(SYSTEM_ROOT / ".env", override=False)
+    val = os.getenv("UEBA_DEPLOY_KEY", "").strip()
+    is_public = get_app_env() == "public"
+
+    if not val or val.startswith("YOUR_"):
+        if is_public:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Server misconfigured: UEBA_DEPLOY_KEY kuat wajib diatur pada mode APP_ENV=public.",
+            )
+        return DEFAULT_LAB_DEPLOY_KEY
+
+    if is_public and val in {DEFAULT_LAB_DEPLOY_KEY, DEFAULT_LAB_API_KEY}:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server misconfigured: DEFAULT_LAB_DEPLOY_KEY dilarang pada mode APP_ENV=public.",
+        )
+    return val
+
+
+def _extract_jwt_payload(bearer: Optional[HTTPAuthorizationCredentials]) -> Optional[Dict[str, Any]]:
+    if not isinstance(bearer, HTTPAuthorizationCredentials) or not bearer.credentials:
+        return None
+    try:
+        return jwt_manager.verify_access_token(bearer.credentials)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Unauthorized: {exc}",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
+def verify_jwt_session(bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme)) -> Dict[str, Any]:
+    """Memvalidasi sesi Bearer JWT aktif (untuk /auth/me dan /auth/logout)."""
+    payload = _extract_jwt_payload(bearer)
+    if not payload:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Token Bearer JWT dibutuhkan.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return payload
+
+
+def verify_api_key(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> str:
+    """
+    Guard operasi tulis/mutasi SOC:
+    - Menerima Bearer JWT dengan role 'soc_analyst' (menolak 'deploy_operator' dengan 403 Forbidden), ATAU
+    - Menerima header X-API-Key yang cocok dengan UEBA_API_KEY.
+    """
+    jwt_payload = _extract_jwt_payload(bearer)
+    if jwt_payload is not None:
+        if jwt_payload.get("role") != "soc_analyst":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Peran akun tidak memiliki izin operasi SOC.",
+            )
+        return f"jwt:{jwt_payload.get('sub')}"
+
+    expected = get_expected_api_key()
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if not clean_key or not hmac.compare_digest(clean_key, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Login SOC (Bearer JWT) atau header X-API-Key sah diperlukan.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return clean_key
+
+
+def verify_soc_read(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> Optional[str]:
+    """
+    Guard pembacaan data forensik SOC (GET):
+    - Jika REQUIRE_AUTH_ON_READ=true (atau APP_ENV=public), wajib menyertakan Bearer JWT 'soc_analyst' atau X-API-Key.
+    - Jika mode lab dengan REQUIRE_AUTH_ON_READ=false, tetap menolak JWT ber-role 'deploy_operator' (403).
+    """
+    jwt_payload = _extract_jwt_payload(bearer)
+    if jwt_payload is not None:
+        if jwt_payload.get("role") != "soc_analyst":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Peran deploy_operator tidak diizinkan membaca data forensik SOC.",
+            )
+        return f"jwt:{jwt_payload.get('sub')}"
+
+    if not is_read_auth_required():
+        return None
+
+    expected = get_expected_api_key()
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if clean_key and hmac.compare_digest(clean_key, expected):
+        return clean_key
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Unauthorized: Silakan login ke SOC Dashboard untuk mengakses data forensik.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def verify_deploy_key(
+    deploy_key: Optional[str] = Security(deploy_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> str:
+    """
+    Guard khusus Portal Deployment (OTT & Bootstrap Generator):
+    - Menerima Bearer JWT dengan role 'deploy_operator' atau 'soc_analyst', ATAU
+    - Menerima header X-Deploy-Key yang cocok dengan UEBA_DEPLOY_KEY.
+    """
+    jwt_payload = _extract_jwt_payload(bearer)
+    if jwt_payload is not None:
+        if jwt_payload.get("role") not in {"deploy_operator", "soc_analyst"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Peran akun tidak diizinkan mengakses Portal Deployment.",
+            )
+        return f"jwt:{jwt_payload.get('sub')}"
+
+    expected = get_expected_deploy_key()
+    clean_key = deploy_key.strip() if isinstance(deploy_key, str) else ""
+    if not clean_key or not hmac.compare_digest(clean_key, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Login Portal Deployment (Bearer JWT) atau header X-Deploy-Key diperlukan.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return clean_key

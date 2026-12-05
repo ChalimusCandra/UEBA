@@ -1,0 +1,34 @@
+{
+  "pipeline_version": "v2.5_activity_centric",
+  "source_archive": "archivesss.json",
+  "source_session_history": "session_history.jsonl",
+  "generated_at_utc": "2026-11-17T12:58:38.760021+00:00",
+  "counts": {
+    "total_matched_wazuh_events": 953,
+    "total_windows": 104,
+    "normal_baseline_windows": 75,
+    "normal_train_windows": 45,
+    "normal_test_windows": 30,
+    "anomaly_windows": 29,
+    "anomaly_xgb_train_windows": 12,
+    "anomaly_test_known_windows": 12,
+    "anomaly_test_zero_day_windows": 5
+  },
+  "threat_category_breakdown": {
+    "Scenario_A_Privilege_Abuse_Scan__test": 3,
+    "Scenario_A_Privilege_Abuse_Scan__train": 3,
+    "Scenario_A_Privilege_Recon_ACL__test": 3,
+    "Scenario_A_Privilege_Recon_ACL__train": 3,
+    "Scenario_B_Snooping_Archive_Staging__test": 3,
+    "Scenario_B_Snooping_Archive_Staging__train": 3,
+    "Scenario_C_Credential_Network_Recon__test": 3,
+    "Scenario_C_Credential_Network_Recon__train": 3,
+    "Scenario_D_Novel_TaskRecon_Exfil__test_zero_day": 5
+  },
+  "sha256_checksums": {
+    "wazuh_archives_raw.jsonl": "6fedebdc7a643e73e6bdeba1edb1a7c9e71394df79d2e2c47e71f1d619dfdf6f",
+    "baseline_normal_windows.csv": "ad97f126a491e0ee343147bb844a6684ed0a3aaecc2ecf1a751a81b16714550c",
+    "test_scenarios_labeled.csv": "bf8850bd22c93f80941302c09f89f452cef8c6b2822cb9a909dc7c10e2763e23",
+    "all_windows_v25.csv": "b773027aeed30cb4a1505aff0cedd575b0c2ef36d7e09caa6f80bb91f370d9ae"
+  }
+}

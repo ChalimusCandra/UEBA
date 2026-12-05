@@ -1,0 +1,164 @@
+"""
+TAHAP 0 - Dynamic Rules Registry & Credential Scrubber (v3.0 Foundation).
+Memuat dan melakukan hot-reload aturan operasional, klasifikasi dampak fitur (Windows & Linux),
+kamus MITRE ATT&CK kontekstual lintas OS, serta penyensoran kredensial pada command line.
+"""
+
+import hashlib
+import json
+import re
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+SYSTEM_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_RULES_PATH = SYSTEM_ROOT / "config" / "ueba_rules.json"
+
+
+class UEBARulesRegistry:
+    """Thread-safe dynamic registry untuk config/ueba_rules.json dengan dukungan hot-reload."""
+
+    def __init__(self, rules_path: Path = DEFAULT_RULES_PATH):
+        self.rules_path = Path(rules_path)
+        self._lock = threading.RLock()
+        self._data: Dict[str, Any] = {}
+        self._compiled_scrubber: List[Tuple[str, re.Pattern, str]] = []
+        self.loaded_at_utc: Optional[str] = None
+        self.rules_sha256: Optional[str] = None
+        self.reload_count: int = 0
+        self.loaded: bool = False
+
+    def _validate_structure(self, raw: Dict[str, Any]) -> None:
+        required_top = {"version", "operational_policies", "feature_impact_tiers", "mitre_rules", "credential_scrubber"}
+        missing = required_top - set(raw.keys())
+        if missing:
+            raise ValueError(f"Struktur ueba_rules.json tidak lengkap; kunci hilang: {sorted(missing)}")
+        for os_key in ("windows", "linux"):
+            if os_key not in raw["feature_impact_tiers"]:
+                raise ValueError(f"feature_impact_tiers wajib memiliki konfigurasi '{os_key}'.")
+            if os_key not in raw["mitre_rules"] or not isinstance(raw["mitre_rules"][os_key], list):
+                raise ValueError(f"mitre_rules wajib memiliki daftar aturan untuk '{os_key}'.")
+
+    def _compile_scrubber(self, scrubber_cfg: Dict[str, Any]) -> List[Tuple[str, re.Pattern, str]]:
+        compiled: List[Tuple[str, re.Pattern, str]] = []
+        if not scrubber_cfg.get("enabled", True):
+            return compiled
+        for item in scrubber_cfg.get("patterns", []):
+            name = str(item.get("name", "unnamed"))
+            pat = re.compile(str(item["regex"]))
+            repl = str(item.get("replacement", "[REDACTED]"))
+            compiled.append((name, pat, repl))
+        return compiled
+
+    def load(self, force: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            if self.loaded and not force:
+                return self.get_metadata()
+            if not self.rules_path.exists():
+                raise FileNotFoundError(f"Berkas aturan tidak ditemukan: {self.rules_path}")
+
+            raw_bytes = self.rules_path.read_bytes()
+            parsed = json.loads(raw_bytes.decode("utf-8"))
+            self._validate_structure(parsed)
+            compiled = self._compile_scrubber(parsed.get("credential_scrubber", {}))
+
+            self._data = parsed
+            self._compiled_scrubber = compiled
+            self.rules_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+            self.loaded_at_utc = datetime.now(timezone.utc).isoformat()
+            if force and self.loaded:
+                self.reload_count += 1
+            self.loaded = True
+            return self.get_metadata()
+
+    def reload(self) -> Dict[str, Any]:
+        return self.load(force=True)
+
+    def ensure_loaded(self) -> None:
+        if not self.loaded:
+            self.load(force=False)
+
+    def get_snapshot(self) -> Dict[str, Any]:
+        self.ensure_loaded()
+        with self._lock:
+            return json.loads(json.dumps(self._data))
+
+    def get_metadata(self) -> Dict[str, Any]:
+        self.ensure_loaded()
+        with self._lock:
+            mitre_cfg = self._data.get("mitre_rules", {})
+            return {
+                "version": self._data.get("version", "unknown"),
+                "rules_path": str(self.rules_path.relative_to(SYSTEM_ROOT)).replace("\\", "/"),
+                "rules_sha256": self.rules_sha256,
+                "loaded_at_utc": self.loaded_at_utc,
+                "reload_count": self.reload_count,
+                "counts": {
+                    "windows_mitre_rules": len(mitre_cfg.get("windows", [])),
+                    "linux_mitre_rules": len(mitre_cfg.get("linux", [])),
+                    "scrubber_patterns": len(self._compiled_scrubber),
+                },
+            }
+
+    def get_policies(self) -> Dict[str, Any]:
+        self.ensure_loaded()
+        with self._lock:
+            return dict(self._data.get("operational_policies", {}))
+
+    def get_os_feature_tiers(self, os_type: str = "windows") -> Dict[str, Any]:
+        self.ensure_loaded()
+        os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
+        with self._lock:
+            tiers = self._data["feature_impact_tiers"][os_key]
+            return {
+                "high_impact": set(tiers.get("high_impact", [])),
+                "contextual_amplifier": set(tiers.get("contextual_amplifier", [])),
+                "low_impact": set(tiers.get("low_impact", [])),
+                "categories": dict(tiers.get("categories", {})),
+            }
+
+    def get_mitre_rules(self, os_type: str = "windows") -> List[Dict[str, Any]]:
+        self.ensure_loaded()
+        os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
+        with self._lock:
+            return list(self._data.get("mitre_rules", {}).get(os_key, []))
+
+    def scrub_command_line(self, command_line: str) -> Tuple[str, bool]:
+        """Menyensor token/password/API key dan memotong panjang maksimum baris perintah."""
+        self.ensure_loaded()
+        text = str(command_line or "")
+        redacted = False
+        with self._lock:
+            max_len = int(self._data.get("operational_policies", {}).get("max_command_line_length", 500))
+            patterns = list(self._compiled_scrubber)
+
+        for _, pat, repl in patterns:
+            new_text, n_subs = pat.subn(repl, text)
+            if n_subs > 0:
+                redacted = True
+                text = new_text
+
+        if len(text) > max_len:
+            text = text[:max_len] + "...[TRUNCATED]"
+        return text, redacted
+
+    def scrub_forensic_evidence(self, forensic_dict: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], bool]:
+        """Menyensor seluruh sample_command_lines di dalam objek forensic_evidence."""
+        fe = dict(forensic_dict or {})
+        raw_cmds = fe.get("sample_command_lines") or []
+        clean_cmds: List[str] = []
+        any_redacted = False
+        for cmd in raw_cmds:
+            scrubbed, was_redacted = self.scrub_command_line(str(cmd))
+            clean_cmds.append(scrubbed)
+            if was_redacted:
+                any_redacted = True
+        fe["sample_command_lines"] = clean_cmds
+        fe["triggered_wazuh_rules"] = [str(r) for r in (fe.get("triggered_wazuh_rules") or [])]
+        if any_redacted:
+            fe["credentials_redacted"] = True
+        return fe, any_redacted
+
+
+rules_registry = UEBARulesRegistry()
