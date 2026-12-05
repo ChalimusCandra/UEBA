@@ -4,7 +4,7 @@ Auto-Recalculation Rasio, Registrasi Agent, dan Scoped Reset.
 """
 
 from typing import Any, Dict, List, Literal, Optional, Union
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class WindowsFeaturesInput(BaseModel):
@@ -253,3 +253,67 @@ class EvaluateResponse(BaseModel):
     baseline_lifecycle: Dict[str, Any] = Field(default_factory=dict)
     forensic_evidence: ForensicEvidence
     integrations: Dict[str, Any]
+
+
+# ==============================================================================
+# TAHAP 6.3: Skema Pengaturan Sistem, Service API Key & Day-2 Observability
+# ==============================================================================
+
+
+class OperationalPoliciesUpdateRequest(BaseModel):
+    benign_guard_max_score: Optional[float] = Field(default=None, ge=10.0, le=95.0)
+    high_impact_z_threshold: Optional[float] = Field(default=None, ge=1.0, le=10.0)
+    low_volume_event_threshold: Optional[int] = Field(default=None, ge=1, le=500)
+    business_hours_range: Optional[List[float]] = Field(default=None, min_length=2, max_length=2)
+    failed_count_brute_force_threshold: Optional[int] = Field(default=None, ge=1, le=100)
+    max_command_line_length: Optional[int] = Field(default=None, ge=50, le=10000)
+
+
+class ConnectivitySettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    WAZUH_API_URL: Optional[str] = Field(default=None, max_length=256)
+    WAZUH_API_USER: Optional[str] = Field(default=None, max_length=64)
+    WAZUH_VERIFY_SSL: Optional[bool] = Field(default=None)
+    WAZUH_MANAGER_TAILSCALE_IP: Optional[str] = Field(default=None, max_length=128)
+    WAZUH_MANAGER_PUBLIC_HOST: Optional[str] = Field(default=None, max_length=128)
+    TELEGRAM_CHAT_ID: Optional[str] = Field(default=None, max_length=64)
+    PUBLIC_API_BASE_URL: Optional[str] = Field(default=None, max_length=256)
+
+
+class UiPreferencesUpdateRequest(BaseModel):
+    auto_refresh_ms: Optional[int] = Field(default=None, ge=5000, le=300000)
+    live_sync_interval_ms: Optional[int] = Field(default=None, ge=10000, le=300000)
+    show_seed_events: Optional[bool] = Field(default=None)
+
+
+class RotateEnvSecretsRequest(BaseModel):
+    updates: Dict[str, str] = Field(..., min_length=1)
+
+
+class ServiceApiKeyCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    scope: Literal["host_metrics_only", "collector_ingest"] = Field(default="host_metrics_only")
+
+
+class HostMetricsPayload(BaseModel):
+    host_name: str = Field(..., min_length=1, max_length=80)
+    host_role: Literal["wazuh_manager", "ueba_backend", "monitored_vm", "endpoint"] = Field(default="monitored_vm")
+    agent_id: Optional[str] = Field(default=None, max_length=80)
+    os_family: str = Field(default="linux", max_length=32)
+    cpu_percent: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    cpu_cores: Optional[int] = Field(default=None, ge=1, le=512)
+    ram_used_mb: Optional[float] = Field(default=None, ge=0.0)
+    ram_total_mb: Optional[float] = Field(default=None, ge=0.0)
+    ram_percent: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    swap_used_mb: Optional[float] = Field(default=None, ge=0.0)
+    swap_total_mb: Optional[float] = Field(default=None, ge=0.0)
+    swap_percent: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    disk_used_gb: Optional[float] = Field(default=None, ge=0.0)
+    disk_total_gb: Optional[float] = Field(default=None, ge=0.0)
+    disk_percent: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    archives_size_mb: Optional[float] = Field(default=None, ge=0.0)
+    alerts_size_mb: Optional[float] = Field(default=None, ge=0.0)
+    db_size_mb: Optional[float] = Field(default=None, ge=0.0)
+    uptime_sec: Optional[int] = Field(default=None, ge=0)
+    load_avg_1m: Optional[float] = Field(default=None, ge=0.0)
+    extra: Dict[str, Any] = Field(default_factory=dict)

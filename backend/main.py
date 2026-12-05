@@ -16,6 +16,7 @@ import io
 import json
 import os
 import sys
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -41,23 +42,33 @@ from backend.baseline_lifecycle import (
 from backend.database import (
     BASELINE_CSV,
     DB_PATH,
+    create_service_api_key,
     ensure_seeded,
     fetch_agent_baseline_progress,
     fetch_agents,
+    fetch_audit_logs,
     fetch_auth_user,
+    fetch_host_metrics_history,
+    fetch_latest_host_metrics,
     fetch_recent_alerts,
     fetch_timeline,
     fetch_triage_summary,
     fetch_user_history,
     fetch_users_profiles,
     insert_alert_record,
+    insert_audit_log,
+    list_service_api_keys,
     reset_to_baseline,
+    revoke_service_api_key,
+    rotate_service_api_key,
     save_evaluation_record,
+    save_host_metrics_snapshot,
     touch_auth_user_login,
     triage_alert_record,
     triage_evaluation_record,
     update_alert_preview,
     upsert_agent,
+    upsert_preferences,
 )
 from backend.deploy_generator import (
     OFFICIAL_WAZUH_PACKAGES,
@@ -72,22 +83,44 @@ from backend.mitre_mapper import map_forensic_to_mitre
 from backend.rules_registry import rules_registry
 from backend.schemas import (
     AgentRegisterRequest,
+    ConnectivitySettingsUpdateRequest,
     DeployTokenRequest,
     EvaluateRequest,
     EvaluateResponse,
     ForensicEvidence,
+    HostMetricsPayload,
     LoginRequest,
+    OperationalPoliciesUpdateRequest,
+    RotateEnvSecretsRequest,
+    ServiceApiKeyCreateRequest,
     SystemResetRequest,
     TelegramTestRequest,
     TriageUpdateRequest,
+    UiPreferencesUpdateRequest,
 )
 from backend.security import (
     bearer_scheme,
     get_app_env,
+    is_system_reset_allowed,
     verify_api_key,
     verify_deploy_key,
     verify_jwt_session,
+    verify_metrics_ingest,
     verify_soc_read,
+    verify_telemetry_ingest,
+)
+from backend.system_settings_service import (
+    CONNECTIVITY_ENV_ALLOWLIST,
+    ENV_FILE_PATH,
+    SECRET_ENV_ALLOWLIST,
+    build_settings_overview,
+    collect_local_host_metrics,
+    evaluate_resource_alerts,
+    get_env_key_inventory,
+    is_public_read_only_locked,
+    update_env_vars,
+    update_operational_policies,
+    validate_connectivity_updates,
 )
 from backend.telegram_service import (
     TelegramTwoWayBot,
@@ -100,6 +133,7 @@ from backend.wazuh_connector import wazuh_connector
 
 load_dotenv(SYSTEM_ROOT / ".env", override=False)
 
+APP_STARTED_AT = time.time()
 engine = UEBAInferenceEngine()
 telegram_bot = TelegramTwoWayBot(api_base_url="http://127.0.0.1:8000")
 
@@ -512,7 +546,7 @@ def get_deploy_script_authenticated(
 # OS-AWARE POLYMORPHIC DETECTION ENDPOINT
 # =============================================================================
 
-@app.post("/api/v1/detect/evaluate", response_model=EvaluateResponse, dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/detect/evaluate", response_model=EvaluateResponse, dependencies=[Depends(verify_telemetry_ingest)])
 def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTasks):
     if not engine.loaded:
         engine.load()
@@ -968,8 +1002,27 @@ th,td{{border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top}
     )
 
 
-@app.post("/api/v1/system/reset", dependencies=[Depends(verify_api_key)])
-def reset_system_database(payload: Optional[SystemResetRequest] = None):
+def _actor_label(raw_actor: Optional[str]) -> str:
+    text = str(raw_actor or "").strip()
+    if text.startswith("jwt:"):
+        return text.split(":", 1)[1] or "soc_analyst"
+    if text.startswith("svc:"):
+        return text
+    if not text:
+        return "system"
+    return "master_api_key"
+
+
+@app.post("/api/v1/system/reset")
+def reset_system_database(
+    payload: Optional[SystemResetRequest] = None,
+    raw_actor: str = Depends(verify_api_key),
+):
+    if not is_system_reset_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Operasi reset sistem dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false atau APP_ENV=public).",
+        )
     if not engine.loaded:
         engine.load()
     req = payload if isinstance(payload, SystemResetRequest) else SystemResetRequest()
@@ -982,8 +1035,333 @@ def reset_system_database(payload: Optional[SystemResetRequest] = None):
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="SYSTEM_RESET",
+        target=req.agent_id or "global_baseline",
+        summary=f"Reset basis data selesai (scope={req.scope}).",
+        details={"scope": req.scope, "agent_id": req.agent_id},
+        db_path=DB_PATH,
+    )
     return {
         "status": "success",
         "message": f"Operasi reset basis data (scope={req.scope}) berhasil diselesaikan.",
         **summary,
+    }
+
+
+# =============================================================================
+# TAHAP 6.3: MANAJEMEN PENGATURAN SISTEM, API KEY AMAN & DAY-2 OBSERVABILITY
+# =============================================================================
+
+
+@app.get("/api/v1/system/settings", dependencies=[Depends(verify_soc_read)])
+def get_system_settings(audit_limit: int = Query(default=25, ge=1, le=100)):
+    logs = fetch_audit_logs(limit=audit_limit, db_path=DB_PATH)
+    return build_settings_overview(env_path=ENV_FILE_PATH, db_path=DB_PATH, audit_logs=logs)
+
+
+@app.patch("/api/v1/system/settings/policies")
+def patch_operational_policies(
+    payload: OperationalPoliciesUpdateRequest,
+    raw_actor: str = Depends(verify_api_key),
+):
+    if is_public_read_only_locked():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden (Read-Only Locked): Perubahan operational policies dinonaktifkan saat APP_ENV=public.",
+        )
+    updates = {k: v for k, v in payload.model_dump(exclude_none=True).items()}
+    if not updates:
+        raise HTTPException(status_code=422, detail="Tidak ada parameter operational_policies yang dikirim.")
+    try:
+        updated_policies = update_operational_policies(updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="UPDATE_POLICIES",
+        target="config/ueba_rules.json",
+        summary=f"Memperbarui kebijakan deteksi ({', '.join(sorted(updates.keys()))}) + hot-reload.",
+        details={"fields": sorted(updates.keys()), "operational_policies": updated_policies},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": "Kebijakan operasional berhasil diperbarui dan di-hot-reload tanpa restart server.",
+        "operational_policies": updated_policies,
+        "rules_metadata": rules_registry.get_metadata(),
+    }
+
+
+@app.patch("/api/v1/system/settings/connectivity")
+def patch_connectivity_settings(
+    payload: ConnectivitySettingsUpdateRequest,
+    raw_actor: str = Depends(verify_api_key),
+):
+    if is_public_read_only_locked():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden (Read-Only Locked): Perubahan konektivitas .env dinonaktifkan saat APP_ENV=public.",
+        )
+    raw_dict = payload.model_dump(exclude_none=True)
+    if not raw_dict:
+        raise HTTPException(status_code=422, detail="Tidak ada parameter konektivitas yang dikirim.")
+    try:
+        validated = validate_connectivity_updates(raw_dict)
+        changed = update_env_vars(validated, allowed_keys=CONNECTIVITY_ENV_ALLOWLIST, env_path=ENV_FILE_PATH)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="UPDATE_CONNECTIVITY",
+        target=".env",
+        summary=f"Memperbarui parameter konektivitas: {', '.join(changed)}.",
+        details={"updated_keys": changed},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"Konfigurasi konektivitas ({', '.join(changed)}) berhasil disimpan dan diterapkan.",
+        "updated_keys": changed,
+        "connectivity": build_settings_overview(env_path=ENV_FILE_PATH, db_path=DB_PATH)["connectivity"],
+    }
+
+
+@app.patch("/api/v1/system/settings/preferences")
+def patch_ui_preferences(
+    payload: UiPreferencesUpdateRequest,
+    raw_actor: str = Depends(verify_api_key),
+):
+    if is_public_read_only_locked():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden (Read-Only Locked): Perubahan preferensi UI dinonaktifkan saat APP_ENV=public.",
+        )
+    updates = payload.model_dump(exclude_none=True)
+    if not updates:
+        raise HTTPException(status_code=422, detail="Tidak ada preferensi UI yang dikirim.")
+    actor = _actor_label(raw_actor)
+    prefs = upsert_preferences(updates, updated_by=actor, db_path=DB_PATH)
+    insert_audit_log(
+        actor=actor,
+        action="UPDATE_UI_PREFS",
+        target="system_preferences",
+        summary=f"Memperbarui preferensi dashboard: {', '.join(sorted(updates.keys()))}.",
+        details=prefs,
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": "Preferensi tampilan dashboard berhasil disimpan.",
+        "ui_preferences": prefs,
+    }
+
+
+@app.post("/api/v1/integrations/wazuh/test")
+def test_wazuh_integration(raw_actor: str = Depends(verify_api_key)):
+    result = wazuh_connector.test_connection()
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="TEST_WAZUH_API",
+        target=str(result.get("wazuh_api_url") or "wazuh"),
+        summary=str(result.get("detail") or "Uji koneksi Wazuh API"),
+        details={"connected": bool(result.get("connected")), "latency_ms": result.get("latency_ms")},
+        db_path=DB_PATH,
+    )
+    return result
+
+
+@app.get("/api/v1/system/api-keys", dependencies=[Depends(verify_soc_read)])
+def get_system_api_keys_inventory():
+    """Zero-Plaintext Inventory: Mengembalikan masked fingerprint .env & daftar service keys tanpa secret mentah."""
+    return {
+        "status": "ok",
+        "app_env": get_app_env(),
+        "read_only_locked": is_public_read_only_locked(),
+        "environment_keys": get_env_key_inventory(env_path=ENV_FILE_PATH),
+        "service_keys": list_service_api_keys(db_path=DB_PATH),
+    }
+
+
+@app.post("/api/v1/system/api-keys/rotate-env")
+def rotate_environment_secrets(
+    payload: RotateEnvSecretsRequest,
+    raw_actor: str = Depends(verify_api_key),
+):
+    if is_public_read_only_locked():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden (Read-Only Locked): Rotasi secret .env lewat web dinonaktifkan saat APP_ENV=public.",
+        )
+    non_empty = {k: str(v).strip() for k, v in payload.updates.items() if str(v or "").strip()}
+    if not non_empty:
+        raise HTTPException(status_code=422, detail="Minimal satu secret baru non-kosong harus diisi.")
+    for k, val in non_empty.items():
+        if len(val) < 8:
+            raise HTTPException(status_code=422, detail=f"Secret '{k}' minimal harus 8 karakter.")
+    try:
+        changed = update_env_vars(non_empty, allowed_keys=SECRET_ENV_ALLOWLIST, env_path=ENV_FILE_PATH)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    actor = _actor_label(raw_actor)
+    # ZERO-PLAINTEXT POLICY: Audit log hanya mencatat nama variabel yang dirotasi, TIDAK pernah nilai secret
+    insert_audit_log(
+        actor=actor,
+        action="ROTATE_ENV_SECRET",
+        target=".env",
+        summary=f"Rotasi write-only secret untuk: {', '.join(changed)}.",
+        details={"rotated_env_vars": changed},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"Secret {', '.join(changed)} berhasil dirotasi secara aman.",
+        "rotated_keys": changed,
+        "environment_keys": get_env_key_inventory(env_path=ENV_FILE_PATH),
+    }
+
+
+@app.post("/api/v1/system/service-keys")
+def create_internal_service_key(
+    payload: ServiceApiKeyCreateRequest,
+    raw_actor: str = Depends(verify_api_key),
+):
+    actor = _actor_label(raw_actor)
+    try:
+        created = create_service_api_key(
+            name=payload.name,
+            scope=payload.scope,
+            created_by=actor,
+            db_path=DB_PATH,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    rec = created["record"]
+    insert_audit_log(
+        actor=actor,
+        action="CREATE_SERVICE_KEY",
+        target=rec["key_id"],
+        summary=f"Membuat Service Key '{rec['name']}' (scope={rec['scope']}, prefix={rec['masked_key']}).",
+        details={"key_id": rec["key_id"], "scope": rec["scope"]},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": "Service API Key dibuat. Salin kunci sekarang — tidak akan ditampilkan ulang.",
+        "plaintext_key": created["plaintext_key"],
+        "record": rec,
+    }
+
+
+@app.post("/api/v1/system/service-keys/{key_id}/rotate")
+def rotate_internal_service_key(
+    key_id: str,
+    raw_actor: str = Depends(verify_api_key),
+):
+    actor = _actor_label(raw_actor)
+    rotated = rotate_service_api_key(key_id=key_id, actor=actor, db_path=DB_PATH)
+    if rotated is None:
+        raise HTTPException(status_code=404, detail=f"Service Key '{key_id}' tidak ditemukan.")
+    rec = rotated["record"]
+    insert_audit_log(
+        actor=actor,
+        action="ROTATE_SERVICE_KEY",
+        target=rec["key_id"],
+        summary=f"Rotasi Service Key '{rec['name']}' (lama={key_id} dicabut -> baru={rec['key_id']}).",
+        details={"revoked_key_id": key_id, "new_key_id": rec["key_id"], "scope": rec["scope"]},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": "Service API Key berhasil dirotasi. Kunci lama dicabut otomatis.",
+        "plaintext_key": rotated["plaintext_key"],
+        "revoked_key_id": key_id,
+        "record": rec,
+    }
+
+
+@app.post("/api/v1/system/service-keys/{key_id}/revoke")
+def revoke_internal_service_key(
+    key_id: str,
+    raw_actor: str = Depends(verify_api_key),
+):
+    actor = _actor_label(raw_actor)
+    revoked = revoke_service_api_key(key_id=key_id, db_path=DB_PATH)
+    if revoked is None:
+        raise HTTPException(status_code=404, detail=f"Service Key '{key_id}' tidak ditemukan.")
+    insert_audit_log(
+        actor=actor,
+        action="REVOKE_SERVICE_KEY",
+        target=key_id,
+        summary=f"Mencabut Service Key '{revoked['name']}' ({revoked['masked_key']}).",
+        details={"key_id": key_id, "scope": revoked["scope"]},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"Service Key '{revoked['name']}' telah dicabut.",
+        "record": revoked,
+    }
+
+
+@app.post("/api/v1/system/host-metrics")
+def ingest_host_metrics_heartbeat(
+    payload: HostMetricsPayload,
+    raw_actor: str = Depends(verify_metrics_ingest),
+):
+    """Layer-2 Observability: Menerima heartbeat metrik resource VM setiap 60 detik."""
+    data = payload.model_dump()
+    data["reported_by"] = _actor_label(raw_actor)
+    saved = save_host_metrics_snapshot(data, db_path=DB_PATH)
+    return {
+        "status": "success",
+        "message": f"Heartbeat resource dari '{saved['host_name']}' tercatat.",
+        "snapshot": saved,
+    }
+
+
+@app.get("/api/v1/system/resources", dependencies=[Depends(verify_soc_read)])
+def get_system_resources_observability(
+    host_name: Optional[str] = Query(default=None),
+    history_limit: int = Query(default=36, ge=5, le=120),
+):
+    """Menggabungkan Layer-1 (psutil + Wazuh Syscollector/Manager) & Layer-2 (Heartbeat 60s)."""
+    local_backend = collect_local_host_metrics(APP_STARTED_AT, db_path=DB_PATH)
+    wazuh_obs = wazuh_connector.fetch_observability_snapshot()
+    heartbeats = fetch_latest_host_metrics(db_path=DB_PATH)
+    alerts = evaluate_resource_alerts(local_backend, heartbeats)
+
+    selected_host = host_name
+    if not selected_host and heartbeats:
+        selected_host = str(heartbeats[0].get("host_name") or "")
+    history = fetch_host_metrics_history(
+        host_name=selected_host or None,
+        limit=history_limit,
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "ok",
+        "layer_1": {
+            "local_backend": local_backend,
+            "wazuh_observability": wazuh_obs,
+        },
+        "layer_2": {
+            "heartbeats": heartbeats,
+            "selected_history_host": selected_host or None,
+            "history": history,
+        },
+        "alerts": alerts,
     }

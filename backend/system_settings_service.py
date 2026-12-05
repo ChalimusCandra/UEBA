@@ -1,0 +1,571 @@
+"""
+Service Layer TAHAP 6.3:
+1. Manajemen Pengaturan Sistem (Operational Policies Hot-Reload & Non-Secret Connectivity .env)
+2. Inventaris & Rotasi Kunci API Aman (Zero-Plaintext Policy & SHA-256 Fingerprinting)
+3. Monitor Transparansi Resource VM Layer-1 (psutil Backend) & Evaluator Ambang Batas Day-2
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import socket
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
+
+import psutil
+from dotenv import dotenv_values
+
+from backend.auth_service import DEFAULT_LAB_JWT_SECRET, get_jwt_secret
+from backend.database import DB_PATH, SYSTEM_ROOT, get_all_preferences
+from backend.rules_registry import DEFAULT_RULES_PATH, rules_registry
+from backend.security import (
+    DEFAULT_LAB_API_KEY,
+    DEFAULT_LAB_DEPLOY_KEY,
+    get_app_env,
+    is_system_reset_allowed,
+)
+
+ENV_FILE_PATH = SYSTEM_ROOT / ".env"
+_ENV_WRITE_LOCK = threading.Lock()
+_RULES_WRITE_LOCK = threading.Lock()
+
+# Parameter .env non-secret yang aman dikonfigurasi dari UI
+CONNECTIVITY_ENV_ALLOWLIST = (
+    "WAZUH_API_URL",
+    "WAZUH_API_USER",
+    "WAZUH_VERIFY_SSL",
+    "WAZUH_MANAGER_TAILSCALE_IP",
+    "WAZUH_MANAGER_PUBLIC_HOST",
+    "TELEGRAM_CHAT_ID",
+    "PUBLIC_API_BASE_URL",
+)
+
+# Secret .env yang boleh dirotasi secara write-only
+SECRET_ENV_ALLOWLIST = (
+    "UEBA_API_KEY",
+    "UEBA_DEPLOY_KEY",
+    "WAZUH_API_PASS",
+    "TELEGRAM_BOT_TOKEN",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+)
+
+# Parameter kritis yang selalu dikunci di sisi server
+LOCKED_ENV_KEYS = frozenset(
+    {
+        "APP_ENV",
+        "ALLOW_SYSTEM_RESET",
+        "UEBA_JWT_SECRET",
+        "REQUIRE_AUTH_ON_READ",
+        "UEBA_DB_PATH",
+        "SYSTEM_ROOT",
+    }
+)
+
+ENV_KEY_DEFINITIONS = [
+    {
+        "env_var": "UEBA_API_KEY",
+        "label": "UEBA Master API Key",
+        "scope": "SOC Admin, Triage & Collector Master",
+        "mutable_via_ui": True,
+        "default_lab_value": DEFAULT_LAB_API_KEY,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "UEBA_DEPLOY_KEY",
+        "label": "Deploy Portal Agent Key",
+        "scope": "Deploy Portal & Agent Installer",
+        "mutable_via_ui": True,
+        "default_lab_value": DEFAULT_LAB_DEPLOY_KEY,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "WAZUH_API_PASS",
+        "label": "Wazuh Manager API Password",
+        "scope": "Autentikasi JWT Wazuh REST API (:55000)",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "TELEGRAM_BOT_TOKEN",
+        "label": "Telegram Bot Token",
+        "scope": "Pengiriman Notifikasi Insiden SOC",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "OPENAI_API_KEY",
+        "label": "OpenAI API Key (Opsional)",
+        "scope": "AI Alert Summarization Fallback",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "GEMINI_API_KEY",
+        "label": "Gemini API Key (Opsional)",
+        "scope": "AI Alert Summarization Engine",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "UEBA_JWT_SECRET",
+        "label": "JWT Signing Secret",
+        "scope": "Penandatanganan Token Sesi Web SOC (Server-Locked)",
+        "mutable_via_ui": False,
+        "default_lab_value": DEFAULT_LAB_JWT_SECRET,
+        "show_fingerprint_only": True,
+    },
+]
+
+
+def is_public_read_only_locked() -> bool:
+    """Saat APP_ENV=public, perubahan aturan, konektivitas & secret .env dikunci read-only."""
+    return get_app_env() == "public"
+
+
+def mask_secret(value: Optional[str]) -> str:
+    """Menyamarkan secret agar TIDAK pernah terkirim dalam bentuk plaintext pada endpoint GET."""
+    raw = str(value or "").strip()
+    if not raw or raw.startswith("YOUR_"):
+        return "Belum dikonfigurasi"
+    if len(raw) <= 6:
+        return "•••••"
+    if len(raw) < 12:
+        return f"{raw[:2]}•••••{raw[-2:]}"
+    return f"{raw[:5]}•••••{raw[-4:]}"
+
+
+def sha256_fingerprint(value: Optional[str]) -> str:
+    """Menghasilkan fingerprint SHA-256 pendek tanpa menyingkap isi secret."""
+    raw = str(value or "").strip()
+    if not raw or raw.startswith("YOUR_"):
+        return "unconfigured"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return f"sha256:{digest[:12]}"
+
+
+def _read_effective_env_map(env_path: Path = ENV_FILE_PATH) -> Dict[str, str]:
+    file_vals: Dict[str, str] = {}
+    if env_path.exists():
+        raw_vals = dotenv_values(env_path)
+        for k, v in raw_vals.items():
+            if k and v is not None:
+                file_vals[str(k)] = str(v)
+
+    merged: Dict[str, str] = {}
+    all_keys = (
+        set(file_vals.keys())
+        | set(CONNECTIVITY_ENV_ALLOWLIST)
+        | set(SECRET_ENV_ALLOWLIST)
+        | set(LOCKED_ENV_KEYS)
+    )
+    for key in all_keys:
+        # Prioritaskan os.environ agar unit test monkeypatch & perubahan in-memory langsung terlihat
+        env_v = os.getenv(key)
+        if env_v is not None and str(env_v).strip() != "":
+            merged[key] = str(env_v).strip()
+        elif key in file_vals:
+            merged[key] = str(file_vals[key]).strip()
+    return merged
+
+
+def _sanitize_env_value(value: Any) -> str:
+    text = str(value if value is not None else "").strip()
+    if any(ch in text for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Nilai konfigurasi tidak boleh mengandung karakter baris baru atau null byte.")
+    return text
+
+
+def _format_env_line(key: str, value: str) -> str:
+    # Bungkus tanda kutip ganda hanya jika mengandung spasi atau '#'
+    if any(c in value for c in (" ", "\t", "#")):
+        escaped = value.replace('"', '\\"')
+        return f'{key}="{escaped}"'
+    return f"{key}={value}"
+
+
+def update_env_vars(
+    updates: Dict[str, str],
+    allowed_keys: tuple[str, ...],
+    env_path: Path = ENV_FILE_PATH,
+) -> List[str]:
+    """
+    Memperbarui variabel .env yang tervalidasi secara atomik serta menyinkronkan os.environ.
+    Menolak keras seluruh kunci dalam LOCKED_ENV_KEYS atau di luar allowed_keys.
+    """
+    if not isinstance(updates, dict):
+        return []
+
+    clean_updates: Dict[str, str] = {}
+    for key, val in updates.items():
+        if val is None:
+            continue
+        k = str(key).strip()
+        if k in LOCKED_ENV_KEYS:
+            raise PermissionError(f"Parameter '{k}' dikunci di sisi server dan tidak dapat diubah via web.")
+        if k not in allowed_keys:
+            raise ValueError(f"Parameter '{k}' tidak termasuk dalam daftar yang diizinkan.")
+        clean_updates[k] = _sanitize_env_value(val)
+
+    if not clean_updates:
+        return []
+
+    with _ENV_WRITE_LOCK:
+        existing_lines: List[str] = []
+        if env_path.exists():
+            existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+
+        updated_keys = set()
+        new_lines: List[str] = []
+        for line in existing_lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                new_lines.append(line)
+                continue
+            lhs, _ = stripped.split("=", 1)
+            lhs_clean = lhs.strip()
+            if lhs_clean in clean_updates:
+                new_lines.append(_format_env_line(lhs_clean, clean_updates[lhs_clean]))
+                updated_keys.add(lhs_clean)
+            else:
+                new_lines.append(line)
+
+        for k, v in clean_updates.items():
+            if k not in updated_keys:
+                new_lines.append(_format_env_line(k, v))
+
+        env_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = "\n".join(new_lines) + "\n"
+        tmp_path = env_path.with_name(f"{env_path.name}.tmp")
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, env_path)
+
+        for k, v in clean_updates.items():
+            os.environ[k] = v
+
+    return sorted(clean_updates.keys())
+
+
+def validate_connectivity_updates(raw: Dict[str, Any]) -> Dict[str, str]:
+    validated: Dict[str, str] = {}
+    for key in CONNECTIVITY_ENV_ALLOWLIST:
+        if key not in raw or raw[key] is None:
+            continue
+        val = _sanitize_env_value(raw[key])
+        if key in {"WAZUH_API_URL", "PUBLIC_API_BASE_URL"} and val:
+            parsed = urlparse(val)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError(f"{key} harus berupa URL http:// atau https:// yang valid.")
+        elif key == "WAZUH_VERIFY_SSL":
+            lowered = val.lower()
+            if lowered not in {"true", "false", "1", "0", "yes", "no"}:
+                raise ValueError("WAZUH_VERIFY_SSL harus bernilai true atau false.")
+            val = "true" if lowered in {"true", "1", "yes"} else "false"
+        validated[key] = val
+    return validated
+
+
+def get_connectivity_settings(env_path: Path = ENV_FILE_PATH) -> Dict[str, Any]:
+    env_map = _read_effective_env_map(env_path)
+    verify_raw = env_map.get("WAZUH_VERIFY_SSL", "false").lower()
+    return {
+        "WAZUH_API_URL": env_map.get("WAZUH_API_URL", ""),
+        "WAZUH_API_USER": env_map.get("WAZUH_API_USER", "wazuh-wui"),
+        "WAZUH_VERIFY_SSL": verify_raw in {"1", "true", "yes", "on"},
+        "WAZUH_MANAGER_TAILSCALE_IP": env_map.get("WAZUH_MANAGER_TAILSCALE_IP", ""),
+        "WAZUH_MANAGER_PUBLIC_HOST": env_map.get("WAZUH_MANAGER_PUBLIC_HOST", ""),
+        "TELEGRAM_CHAT_ID": env_map.get("TELEGRAM_CHAT_ID", ""),
+        "PUBLIC_API_BASE_URL": env_map.get("PUBLIC_API_BASE_URL", ""),
+    }
+
+
+def get_env_key_inventory(env_path: Path = ENV_FILE_PATH) -> List[Dict[str, Any]]:
+    """Inventaris secret .env dengan kebijakan Zero-Plaintext (hanya fingerprint & masked preview)."""
+    env_map = _read_effective_env_map(env_path)
+    items: List[Dict[str, Any]] = []
+    for meta in ENV_KEY_DEFINITIONS:
+        env_var = meta["env_var"]
+        raw_val = env_map.get(env_var, "")
+        default_val = meta["default_lab_value"]
+
+        if env_var == "UEBA_JWT_SECRET" and not raw_val:
+            effective_for_check = get_jwt_secret() if get_app_env() != "public" else ""
+        elif not raw_val and default_val and get_app_env() != "public":
+            effective_for_check = default_val
+        else:
+            effective_for_check = raw_val
+
+        is_configured = bool(effective_for_check and not effective_for_check.startswith("YOUR_"))
+        is_default_lab = bool(default_val and is_configured and effective_for_check == default_val)
+
+        if not is_configured:
+            status_label = "unconfigured"
+            masked = "Belum dikonfigurasi"
+            fp = "unconfigured"
+        elif meta["show_fingerprint_only"]:
+            status_label = "default_lab_warning" if is_default_lab else "active"
+            fp = sha256_fingerprint(effective_for_check)
+            masked = fp
+        else:
+            status_label = "default_lab_warning" if is_default_lab else "active"
+            masked = mask_secret(effective_for_check)
+            fp = sha256_fingerprint(effective_for_check)
+
+        items.append(
+            {
+                "env_var": env_var,
+                "label": meta["label"],
+                "scope": meta["scope"],
+                "status": status_label,
+                "is_configured": is_configured,
+                "is_default_lab": is_default_lab,
+                "mutable_via_ui": bool(meta["mutable_via_ui"]) and not is_public_read_only_locked(),
+                "masked_value": masked,
+                "fingerprint": fp,
+            }
+        )
+    return items
+
+
+def update_operational_policies(
+    updates: Dict[str, Any],
+    rules_path: Path = DEFAULT_RULES_PATH,
+) -> Dict[str, Any]:
+    """
+    Memvalidasi dan memperbarui operational_policies di config/ueba_rules.json,
+    lalu memanggil rules_registry.reload() agar berlaku real-time tanpa restart server.
+    """
+    with _RULES_WRITE_LOCK:
+        raw_text = rules_path.read_text(encoding="utf-8")
+        doc = json.loads(raw_text)
+        policies = dict(doc.get("operational_policies", {}))
+
+        if "benign_guard_max_score" in updates and updates["benign_guard_max_score"] is not None:
+            v = float(updates["benign_guard_max_score"])
+            if not (10.0 <= v <= 95.0):
+                raise ValueError("benign_guard_max_score harus di antara 10.0 dan 95.0.")
+            policies["benign_guard_max_score"] = round(v, 2)
+
+        if "high_impact_z_threshold" in updates and updates["high_impact_z_threshold"] is not None:
+            v = float(updates["high_impact_z_threshold"])
+            if not (1.0 <= v <= 10.0):
+                raise ValueError("high_impact_z_threshold harus di antara 1.0 dan 10.0.")
+            policies["high_impact_z_threshold"] = round(v, 2)
+
+        if "low_volume_event_threshold" in updates and updates["low_volume_event_threshold"] is not None:
+            v_int = int(updates["low_volume_event_threshold"])
+            if not (1 <= v_int <= 500):
+                raise ValueError("low_volume_event_threshold harus di antara 1 dan 500.")
+            policies["low_volume_event_threshold"] = v_int
+
+        if "failed_count_brute_force_threshold" in updates and updates["failed_count_brute_force_threshold"] is not None:
+            v_int = int(updates["failed_count_brute_force_threshold"])
+            if not (1 <= v_int <= 100):
+                raise ValueError("failed_count_brute_force_threshold harus di antara 1 dan 100.")
+            policies["failed_count_brute_force_threshold"] = v_int
+
+        if "max_command_line_length" in updates and updates["max_command_line_length"] is not None:
+            v_int = int(updates["max_command_line_length"])
+            if not (50 <= v_int <= 10000):
+                raise ValueError("max_command_line_length harus di antara 50 dan 10000.")
+            policies["max_command_line_length"] = v_int
+
+        if "business_hours_range" in updates and updates["business_hours_range"] is not None:
+            rng = updates["business_hours_range"]
+            if not isinstance(rng, (list, tuple)) or len(rng) != 2:
+                raise ValueError("business_hours_range harus berupa tepat 2 angka [jam_mulai, jam_selesai].")
+            start_h = float(rng[0])
+            end_h = float(rng[1])
+            if not (0.0 <= start_h < end_h <= 24.0):
+                raise ValueError("Rentang jam kerja tidak valid (wajib 0.0 <= jam_mulai < jam_selesai <= 24.0).")
+            policies["business_hours_range"] = [round(start_h, 2), round(end_h, 2)]
+
+        doc["operational_policies"] = policies
+        tmp_rules = rules_path.with_name(f"{rules_path.name}.tmp")
+        tmp_rules.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_rules, rules_path)
+
+        if rules_path.resolve() == DEFAULT_RULES_PATH.resolve():
+            rules_registry.reload()
+
+    return policies
+
+
+def build_settings_overview(
+    env_path: Path = ENV_FILE_PATH,
+    db_path: Path = DB_PATH,
+    audit_logs: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    rules_meta = rules_registry.get_metadata()
+    policies = rules_registry.get_policies()
+    return {
+        "status": "ok",
+        "app_env": get_app_env(),
+        "read_only_locked": is_public_read_only_locked(),
+        "allow_system_reset": is_system_reset_allowed(),
+        "locked_server_fields": sorted(LOCKED_ENV_KEYS),
+        "operational_policies": policies,
+        "rules_metadata": rules_meta,
+        "connectivity": get_connectivity_settings(env_path),
+        "ui_preferences": get_all_preferences(db_path),
+        "audit_logs": audit_logs if audit_logs is not None else [],
+    }
+
+
+def collect_local_host_metrics(
+    app_started_at: float,
+    db_path: Path = DB_PATH,
+) -> Dict[str, Any]:
+    """Layer-1 Observability: Metrik host backend FastAPI menggunakan psutil (zero-agent overhead)."""
+    cpu_pct = round(float(psutil.cpu_percent(interval=0.05)), 2)
+    cpu_cores = int(psutil.cpu_count(logical=True) or 1)
+    vm = psutil.virtual_memory()
+    try:
+        swap = psutil.swap_memory()
+        swap_used_mb = round(swap.used / (1024 * 1024), 1)
+        swap_total_mb = round(swap.total / (1024 * 1024), 1)
+        swap_pct = round(float(swap.percent), 1)
+    except Exception:
+        swap_used_mb, swap_total_mb, swap_pct = 0.0, 0.0, 0.0
+
+    disk_target = str(SYSTEM_ROOT.anchor or "/")
+    disk = psutil.disk_usage(disk_target)
+    disk_used_gb = round(disk.used / (1024 ** 3), 2)
+    disk_total_gb = round(disk.total / (1024 ** 3), 2)
+    disk_pct = round(float(disk.percent), 1)
+
+    db_size_mb = round(db_path.stat().st_size / (1024 * 1024), 2) if db_path.exists() else 0.0
+    uptime_sec = int(max(0, time.time() - float(app_started_at)))
+
+    load_1m: Optional[float] = None
+    if hasattr(os, "getloadavg"):
+        try:
+            load_1m = round(float(os.getloadavg()[0]), 2)
+        except OSError:
+            load_1m = None
+
+    return {
+        "host_name": socket.gethostname(),
+        "os_family": platform.system().lower(),
+        "platform_release": f"{platform.system()} {platform.release()}",
+        "python_version": platform.python_version(),
+        "cpu_percent": cpu_pct,
+        "cpu_cores": cpu_cores,
+        "ram_used_mb": round(vm.used / (1024 * 1024), 1),
+        "ram_total_mb": round(vm.total / (1024 * 1024), 1),
+        "ram_percent": round(float(vm.percent), 1),
+        "swap_used_mb": swap_used_mb,
+        "swap_total_mb": swap_total_mb,
+        "swap_percent": swap_pct,
+        "disk_used_gb": disk_used_gb,
+        "disk_total_gb": disk_total_gb,
+        "disk_percent": disk_pct,
+        "db_size_mb": db_size_mb,
+        "uptime_sec": uptime_sec,
+        "load_avg_1m": load_1m,
+        "collected_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+    }
+
+
+def _parse_iso_age_seconds(iso_text: Optional[str]) -> Optional[int]:
+    if not iso_text:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(iso_text).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+    except Exception:
+        return None
+
+
+def evaluate_resource_alerts(
+    local_backend: Dict[str, Any],
+    heartbeats: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Menilai kondisi kesehatan kapasitas VM untuk peringatan Day-2 Observability."""
+    alerts: List[Dict[str, Any]] = []
+
+    def _check_node(node: Dict[str, Any], host_label: str, check_staleness: bool = False) -> None:
+        ram_pct = node.get("ram_percent")
+        if isinstance(ram_pct, (int, float)) and ram_pct >= 85.0:
+            alerts.append(
+                {
+                    "level": "CRITICAL" if ram_pct >= 93.0 else "WARNING",
+                    "host_name": host_label,
+                    "metric": "ram_percent",
+                    "value": ram_pct,
+                    "threshold": 85.0,
+                    "message": f"Pemakaian RAM pada {host_label} mencapai {ram_pct:.1f}% (>= 85%).",
+                }
+            )
+        swap_pct = node.get("swap_percent")
+        if isinstance(swap_pct, (int, float)) and swap_pct >= 60.0:
+            alerts.append(
+                {
+                    "level": "WARNING",
+                    "host_name": host_label,
+                    "metric": "swap_percent",
+                    "value": swap_pct,
+                    "threshold": 60.0,
+                    "message": f"Penggunaan Swap pada {host_label} mencapai {swap_pct:.1f}% (>= 60%).",
+                }
+            )
+        disk_pct = node.get("disk_percent")
+        if isinstance(disk_pct, (int, float)) and disk_pct >= 85.0:
+            alerts.append(
+                {
+                    "level": "CRITICAL" if disk_pct >= 92.0 else "WARNING",
+                    "host_name": host_label,
+                    "metric": "disk_percent",
+                    "value": disk_pct,
+                    "threshold": 85.0,
+                    "message": f"Kapasitas Disk pada {host_label} mencapai {disk_pct:.1f}% (>= 85%).",
+                }
+            )
+        arch_mb = node.get("archives_size_mb")
+        if isinstance(arch_mb, (int, float)) and arch_mb >= 2048.0:
+            alerts.append(
+                {
+                    "level": "WARNING",
+                    "host_name": host_label,
+                    "metric": "archives_size_mb",
+                    "value": arch_mb,
+                    "threshold": 2048.0,
+                    "message": f"File log Wazuh archives.json pada {host_label} berukuran {arch_mb:.1f} MB (>= 2048 MB).",
+                }
+            )
+        if check_staleness:
+            age_s = _parse_iso_age_seconds(node.get("reported_at"))
+            if age_s is not None and age_s > 180:
+                alerts.append(
+                    {
+                        "level": "WARNING",
+                        "host_name": host_label,
+                        "metric": "heartbeat_stale_sec",
+                        "value": age_s,
+                        "threshold": 180,
+                        "message": f"Heartbeat host {host_label} terakhir masuk {age_s} detik lalu (> 180 detik).",
+                    }
+                )
+
+    if local_backend:
+        _check_node(local_backend, f"{local_backend.get('host_name', 'UEBA Backend')} (Backend)", check_staleness=False)
+
+    for hb in heartbeats:
+        hb["age_seconds"] = _parse_iso_age_seconds(hb.get("reported_at"))
+        hb["is_stale"] = bool(hb["age_seconds"] is not None and hb["age_seconds"] > 180)
+        _check_node(hb, str(hb.get("host_name", "unknown")), check_staleness=True)
+
+    return alerts

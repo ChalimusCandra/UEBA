@@ -180,7 +180,10 @@ const VIEW_LABELS = {
   fleet: "Armada Agent",
   events: "Riwayat Event",
   simulator: "Simulator Payload",
-  benchmark: "Benchmark Model"
+  benchmark: "Benchmark Model",
+  settings: "Pengaturan Sistem",
+  apikeys: "Manajemen API Key",
+  resources: "Monitor Resource VM"
 };
 
 const VIEW_META = {
@@ -208,6 +211,21 @@ const VIEW_META = {
     heading: "Benchmark & Evaluasi Model",
     subtitle: "Perbandingan kinerja pada 47 jendela uji unseen serta simulasi sensitivitas ambang batas.",
     showFilterBar: false
+  },
+  settings: {
+    heading: "Pengaturan Sistem & Kebijakan",
+    subtitle: "Kelola aturan deteksi operasional (hot-reload), konektivitas Wazuh non-secret, dan preferensi dashboard.",
+    showFilterBar: false
+  },
+  apikeys: {
+    heading: "Manajemen API Key Aman",
+    subtitle: "Kebijakan Zero-Plaintext untuk secret lingkungan (.env) dan Service API Key internal least-privilege.",
+    showFilterBar: false
+  },
+  resources: {
+    heading: "Monitor Transparansi Resource VM",
+    subtitle: "Observability Day-2 terpadu: metrik backend psutil, Syscollector Wazuh (:55000), dan heartbeat host 60 detik.",
+    showFilterBar: false
   }
 };
 
@@ -217,6 +235,7 @@ let timelineChartInstance = null;
 let severityChartInstance = null;
 let comparisonChartInstance = null;
 let baselineChartInstance = null;
+let resourceTrendChartInstance = null;
 
 let currentTimelineItems = [];
 let currentFleetAgents = [];
@@ -232,7 +251,12 @@ let perWindowTestPredictions = [];
 let activeTriageQuickFilter = "ALL";
 let fleetSyncInFlight = false;
 let lastWazuhLiveSyncAt = 0;
-const WAZUH_AUTO_SYNC_INTERVAL_MS = 10000;
+let liveSyncIntervalMs = 30000;
+let runtimeUiPrefs = {
+  auto_refresh_ms: 15000,
+  live_sync_interval_ms: 30000,
+  show_seed_events: true
+};
 
 function resolveTriageStatus(item) {
   if (!item) return "AUTO_CLEARED";
@@ -495,6 +519,11 @@ function getBaseFilteredItems() {
   const rawQuery = document.getElementById("event-search")?.value || "";
   return currentTimelineItems.filter(it => {
     const itAgent = it.agent_id || it.host_assigned || "WIN-SIM-VM01";
+    if (!runtimeUiPrefs.show_seed_events && agentFilter === "ALL") {
+      if (itAgent === "WIN-SIM-VM01" || String(it.evaluation_id || "").startsWith("SEED-")) {
+        return false;
+      }
+    }
     if (agentFilter !== "ALL" && itAgent !== agentFilter) return false;
     if (userFilter !== "ALL" && it.user_id !== userFilter) return false;
     return matchesSearchQuery(it, rawQuery);
@@ -534,7 +563,17 @@ function syncSeverityChip() {
 // ============================================================================
 // 1. NAVIGASI SIDENAV, HEADER KONTEKSTUAL & FLYOUT (RINGKASAN vs JSON)
 // ============================================================================
+const SISTEM_VIEWS = new Set(["settings", "apikeys", "resources"]);
+
+function closeSistemDropdown() {
+  const menu = document.getElementById("sistem-dropdown-menu");
+  const btn = document.getElementById("btn-nav-sistem");
+  if (menu) menu.classList.add("hidden");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
 function switchView(viewName) {
+  closeSistemDropdown();
   document.querySelectorAll(".view").forEach(sec => sec.classList.add("hidden"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
@@ -544,6 +583,16 @@ function switchView(viewName) {
   });
   document.querySelectorAll(".tab[data-view]").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
+  });
+
+  const isSistem = SISTEM_VIEWS.has(viewName);
+  const sistemBtn = document.getElementById("btn-nav-sistem");
+  if (sistemBtn) sistemBtn.classList.toggle("active", isSistem);
+  const subnav = document.getElementById("sistem-subnav");
+  if (subnav) subnav.classList.toggle("hidden", !isSistem);
+  document.querySelectorAll(".sistem-subtab[data-view]").forEach(btn => {
+    const active = btn.getAttribute("data-view") === viewName;
+    btn.classList.toggle("btn-primary", active);
   });
 
   const crumb = document.getElementById("crumb-current");
@@ -574,6 +623,12 @@ function switchView(viewName) {
         renderComparisonChart(cachedComparisonOverall);
       }
     });
+  } else if (viewName === "settings") {
+    loadSystemSettings();
+  } else if (viewName === "apikeys") {
+    loadApiKeysInventory();
+  } else if (viewName === "resources") {
+    loadSystemResources();
   }
 }
 
@@ -594,6 +649,23 @@ function initNavigation() {
   document.querySelectorAll("[data-view]").forEach(btn => {
     btn.addEventListener("click", () => switchView(btn.getAttribute("data-view")));
   });
+
+  const sistemBtn = document.getElementById("btn-nav-sistem");
+  const sistemMenu = document.getElementById("sistem-dropdown-menu");
+  if (sistemBtn && sistemMenu) {
+    sistemBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      const willOpen = sistemMenu.classList.contains("hidden");
+      sistemMenu.classList.toggle("hidden", !willOpen);
+      sistemBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.addEventListener("click", e => {
+      const wrapper = document.getElementById("sistem-nav-wrapper");
+      if (wrapper && !wrapper.contains(e.target)) {
+        closeSistemDropdown();
+      }
+    });
+  }
 
   const sidenav = document.getElementById("sidenav");
   const toggleBtn = document.getElementById("btn-toggle-nav");
@@ -1719,8 +1791,12 @@ async function refreshAll() {
   if (!benchmarkLoaded) tasks.push(fetchModelsComparison());
   const fleetView = document.getElementById("view-fleet");
   const isFleetVisible = fleetView && !fleetView.classList.contains("hidden");
-  if (isFleetVisible && !fleetSyncInFlight && (Date.now() - lastWazuhLiveSyncAt) >= WAZUH_AUTO_SYNC_INTERVAL_MS) {
+  if (isFleetVisible && !fleetSyncInFlight && (Date.now() - lastWazuhLiveSyncAt) >= liveSyncIntervalMs) {
     tasks.push(fetchAgentFleet(true, { silent: true }));
+  }
+  const resView = document.getElementById("view-resources");
+  if (resView && !resView.classList.contains("hidden") && (Date.now() - lastResourcesFetchAt) >= liveSyncIntervalMs) {
+    tasks.push(loadSystemResources(true));
   }
   await Promise.all(tasks);
 }
@@ -2725,13 +2801,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   const pollCheckbox = document.getElementById("toggle-poll");
-  const setupPolling = () => {
+  setupPollingFn = () => {
     if (pollTimer) clearInterval(pollTimer);
-    if (pollCheckbox.checked && getAuthToken()) {
-      pollTimer = setInterval(refreshAll, 3000);
+    if (pollCheckbox && pollCheckbox.checked && getAuthToken()) {
+      const intervalMs = Math.max(5000, Number(runtimeUiPrefs.auto_refresh_ms || 15000));
+      pollTimer = setInterval(refreshAll, intervalMs);
     }
   };
-  pollCheckbox.addEventListener("change", setupPolling);
+  pollCheckbox?.addEventListener("change", setupPollingFn);
+
+  bindSettingsHandlers();
+  bindApiKeyHandlers();
+  bindResourcesHandlers();
 
   // Form Login SOC Dashboard
   const loginForm = document.getElementById("soc-login-form");
@@ -2761,8 +2842,9 @@ document.addEventListener("DOMContentLoaded", async () => {
         document.getElementById("soc-login-pass").value = "";
         hideSocLoginOverlay(data.user);
         showToast(`Selamat datang, ${data.user.display_name || data.user.username}.`, "success");
+        await syncRuntimeSettingsSilent();
         await Promise.all([refreshAll(), fetchModelsComparison(), fetchAgentFleet(true, { silent: true })]);
-        setupPolling();
+        setupPollingFn();
       } catch (err) {
         if (errEl) {
           errEl.textContent = err.message;
@@ -2780,7 +2862,797 @@ document.addEventListener("DOMContentLoaded", async () => {
   await fetchHealth();
   const hasSession = await restoreSocSession();
   if (hasSession) {
+    await syncRuntimeSettingsSilent();
     await Promise.all([refreshAll(), fetchModelsComparison(), fetchAgentFleet(true, { silent: true })]);
-    setupPolling();
+    setupPollingFn();
   }
 });
+
+// ============================================================================
+// 10. MODUL SISTEM 6.3: PENGATURAN SISTEM, API KEY AMAN & RESOURCE VM
+// ============================================================================
+let setupPollingFn = () => {};
+let lastResourcesFetchAt = 0;
+let pendingSvcKeyAction = null;
+
+function applyRuntimePreferences(prefs) {
+  if (!prefs || typeof prefs !== "object") return;
+  runtimeUiPrefs = {
+    auto_refresh_ms: Number(prefs.auto_refresh_ms || 15000),
+    live_sync_interval_ms: Number(prefs.live_sync_interval_ms || 30000),
+    show_seed_events: prefs.show_seed_events !== false
+  };
+  liveSyncIntervalMs = Math.max(10000, runtimeUiPrefs.live_sync_interval_ms);
+  const pollLabel = document.getElementById("toggle-poll-label");
+  if (pollLabel) {
+    const secs = Math.round(runtimeUiPrefs.auto_refresh_ms / 1000);
+    pollLabel.textContent = `Auto-refresh ${secs} dtk`;
+  }
+  setupPollingFn();
+}
+
+async function syncRuntimeSettingsSilent() {
+  try {
+    const res = await apiFetch(`${API_BASE}/system/settings?audit_limit=5`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.ui_preferences) applyRuntimePreferences(data.ui_preferences);
+    const resetBtn = document.getElementById("btn-reset-db");
+    if (resetBtn && data.allow_system_reset === false) {
+      resetBtn.disabled = true;
+      resetBtn.title = "Dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false / APP_ENV=public)";
+    }
+  } catch {
+    // Non-fatal saat startup
+  }
+}
+
+async function loadSystemSettings() {
+  try {
+    const res = await apiFetch(`${API_BASE}/system/settings?audit_limit=25`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+    const locked = Boolean(data.read_only_locked);
+    const appEnv = String(data.app_env || "lab").toUpperCase();
+    const envBadge = document.getElementById("settings-app-env-badge");
+    if (envBadge) {
+      envBadge.textContent = appEnv;
+      envBadge.className = appEnv === "PUBLIC" ? "sev sev-notice" : "sev sev-normal";
+    }
+    const lockBadge = document.getElementById("settings-lock-badge");
+    if (lockBadge) lockBadge.classList.toggle("hidden", !locked);
+
+    const resetBadge = document.getElementById("settings-reset-badge");
+    if (resetBadge) {
+      resetBadge.textContent = data.allow_system_reset ? "Reset: Diizinkan" : "Reset: Terkunci";
+      resetBadge.className = data.allow_system_reset
+        ? "sev border-slate-200 bg-white text-slate-700"
+        : "sev sev-warning";
+    }
+    const resetBtn = document.getElementById("btn-reset-db");
+    if (resetBtn) resetBtn.disabled = data.allow_system_reset === false;
+
+    const rulesBadge = document.getElementById("settings-rules-version");
+    if (rulesBadge && data.rules_metadata) {
+      rulesBadge.textContent = `v${data.rules_metadata.version || "3.0"} · Hot-Reload Ready`;
+    }
+
+    const pol = data.operational_policies || {};
+    const bh = Array.isArray(pol.business_hours_range) ? pol.business_hours_range : [8.0, 17.5];
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el && v !== undefined && v !== null) el.value = String(v);
+    };
+    setVal("set-bh-start", bh[0]);
+    setVal("set-bh-end", bh[1]);
+    setVal("set-high-z", pol.high_impact_z_threshold ?? 3.0);
+    setVal("set-benign-max", pol.benign_guard_max_score ?? 55.0);
+    setVal("set-bf-thresh", pol.failed_count_brute_force_threshold ?? 3);
+    setVal("set-low-vol", pol.low_volume_event_threshold ?? 10);
+    setVal("set-max-cmd", pol.max_command_line_length ?? 500);
+
+    const conn = data.connectivity || {};
+    setVal("set-wazuh-url", conn.WAZUH_API_URL || "");
+    setVal("set-wazuh-user", conn.WAZUH_API_USER || "");
+    setVal("set-wazuh-ssl", conn.WAZUH_VERIFY_SSL ? "true" : "false");
+    setVal("set-wazuh-ts", conn.WAZUH_MANAGER_TAILSCALE_IP || "");
+    setVal("set-wazuh-pub", conn.WAZUH_MANAGER_PUBLIC_HOST || "");
+    setVal("set-tg-chat", conn.TELEGRAM_CHAT_ID || "");
+    setVal("set-pub-api", conn.PUBLIC_API_BASE_URL || "");
+
+    const prefs = data.ui_preferences || {};
+    applyRuntimePreferences(prefs);
+    setVal("set-pref-refresh", prefs.auto_refresh_ms || 15000);
+    setVal("set-pref-livesync", prefs.live_sync_interval_ms || 30000);
+    const seedChk = document.getElementById("set-pref-seed");
+    if (seedChk) seedChk.checked = prefs.show_seed_events !== false;
+
+    ["btn-save-policies", "btn-save-connectivity", "btn-save-prefs"].forEach(id => {
+      const b = document.getElementById(id);
+      if (b) {
+        b.disabled = locked;
+        b.title = locked ? "Terkunci (Read-Only) saat APP_ENV=public" : "";
+      }
+    });
+
+    renderSettingsAuditLogs(data.audit_logs || []);
+  } catch (err) {
+    showToast(`Gagal memuat Pengaturan Sistem: ${err.message}`, "error");
+  }
+}
+
+function renderSettingsAuditLogs(logs) {
+  const tbody = document.getElementById("tbody-settings-audit");
+  if (!tbody) return;
+  if (!logs || logs.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-8">Belum ada riwayat perubahan pengaturan.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = logs.map(item => `
+    <tr>
+      <td class="mono text-xs text-slate-500 whitespace-nowrap">${escapeHtml(formatCompactTime(item.created_at) || item.created_at || "-")}</td>
+      <td class="mono text-xs font-medium text-slate-800">${escapeHtml(item.actor || "-")}</td>
+      <td><span class="sev border-slate-200 bg-slate-50 text-slate-700">${escapeHtml(item.action || "-")}</span></td>
+      <td class="mono text-xs text-slate-600">${escapeHtml(item.target || "-")}</td>
+      <td class="text-xs text-slate-700">${escapeHtml(item.summary || "-")}</td>
+    </tr>
+  `).join("");
+}
+
+function bindSettingsHandlers() {
+  document.getElementById("btn-reload-settings")?.addEventListener("click", () => {
+    loadSystemSettings();
+    showToast("Konfigurasi sistem disegarkan.", "info");
+  });
+
+  document.getElementById("form-settings-policies")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = document.getElementById("btn-save-policies");
+    if (btn) btn.disabled = true;
+    try {
+      const payload = {
+        business_hours_range: [
+          parseFloat(document.getElementById("set-bh-start")?.value || "8"),
+          parseFloat(document.getElementById("set-bh-end")?.value || "17.5")
+        ],
+        high_impact_z_threshold: parseFloat(document.getElementById("set-high-z")?.value || "3.0"),
+        benign_guard_max_score: parseFloat(document.getElementById("set-benign-max")?.value || "55.0"),
+        failed_count_brute_force_threshold: parseInt(document.getElementById("set-bf-thresh")?.value || "3", 10),
+        low_volume_event_threshold: parseInt(document.getElementById("set-low-vol")?.value || "10", 10),
+        max_command_line_length: parseInt(document.getElementById("set-max-cmd")?.value || "500", 10)
+      };
+      const res = await apiFetch(`${API_BASE}/system/settings/policies`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast(data.message || "Kebijakan berhasil disimpan dan di-hot-reload.", "success");
+      await loadSystemSettings();
+    } catch (err) {
+      showToast(`Gagal menyimpan kebijakan: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("form-settings-connectivity")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = document.getElementById("btn-save-connectivity");
+    if (btn) btn.disabled = true;
+    try {
+      const payload = {
+        WAZUH_API_URL: (document.getElementById("set-wazuh-url")?.value || "").trim(),
+        WAZUH_API_USER: (document.getElementById("set-wazuh-user")?.value || "").trim(),
+        WAZUH_VERIFY_SSL: document.getElementById("set-wazuh-ssl")?.value === "true",
+        WAZUH_MANAGER_TAILSCALE_IP: (document.getElementById("set-wazuh-ts")?.value || "").trim(),
+        WAZUH_MANAGER_PUBLIC_HOST: (document.getElementById("set-wazuh-pub")?.value || "").trim(),
+        TELEGRAM_CHAT_ID: (document.getElementById("set-tg-chat")?.value || "").trim(),
+        PUBLIC_API_BASE_URL: (document.getElementById("set-pub-api")?.value || "").trim()
+      };
+      const res = await apiFetch(`${API_BASE}/system/settings/connectivity`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      showToast(data.message || "Konfigurasi konektivitas diperbarui.", "success");
+      await loadSystemSettings();
+    } catch (err) {
+      showToast(`Gagal menyimpan konektivitas: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-test-wazuh")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-test-wazuh");
+    const box = document.getElementById("wazuh-test-result");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Menguji Koneksi...";
+    }
+    try {
+      const res = await apiFetch(`${API_BASE}/integrations/wazuh/test`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (box) {
+        box.classList.remove("hidden", "bg-emerald-50", "border-emerald-200", "text-emerald-800", "bg-red-50", "border-red-200", "text-red-800");
+        if (data.connected) {
+          box.classList.add("bg-emerald-50", "border-emerald-200", "text-emerald-800");
+        } else {
+          box.classList.add("bg-red-50", "border-red-200", "text-red-800");
+        }
+        box.textContent = data.detail || (data.connected ? "Terhubung." : "Koneksi gagal.");
+      }
+      await loadSystemSettings();
+    } catch (err) {
+      showToast(`Uji koneksi Wazuh gagal: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Uji Koneksi Wazuh API";
+      }
+    }
+  });
+
+  document.getElementById("form-settings-prefs")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = document.getElementById("btn-save-prefs");
+    if (btn) btn.disabled = true;
+    try {
+      const payload = {
+        auto_refresh_ms: parseInt(document.getElementById("set-pref-refresh")?.value || "15000", 10),
+        live_sync_interval_ms: parseInt(document.getElementById("set-pref-livesync")?.value || "30000", 10),
+        show_seed_events: Boolean(document.getElementById("set-pref-seed")?.checked)
+      };
+      const res = await apiFetch(`${API_BASE}/system/settings/preferences`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (data.ui_preferences) {
+        applyRuntimePreferences(data.ui_preferences);
+        applyAllFiltersAndRedraw(true);
+      }
+      showToast(data.message || "Preferensi dashboard diterapkan.", "success");
+      await loadSystemSettings();
+    } catch (err) {
+      showToast(`Gagal menyimpan preferensi: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+async function loadApiKeysInventory() {
+  try {
+    const res = await apiFetch(`${API_BASE}/system/api-keys`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    renderEnvKeysTable(data.environment_keys || [], Boolean(data.read_only_locked));
+    renderServiceKeysTable(data.service_keys || []);
+  } catch (err) {
+    showToast(`Gagal memuat inventaris API Key: ${err.message}`, "error");
+  }
+}
+
+function renderEnvKeysTable(items, readOnlyLocked) {
+  const tbody = document.getElementById("tbody-env-keys");
+  if (!tbody) return;
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-8">Tidak ada data inventaris kunci.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = items.map(item => {
+    let badgeHtml = `<span class="sev sev-normal">AKTIF</span>`;
+    if (item.status === "default_lab_warning") {
+      badgeHtml = `<span class="sev sev-warning">DEFAULT LAB (GANTI DI PRODUKSI)</span>`;
+    } else if (item.status === "unconfigured") {
+      badgeHtml = `<span class="sev border-slate-200 bg-slate-100 text-slate-500">BELUM DIATUR</span>`;
+    }
+    const actionHtml = item.mutable_via_ui && !readOnlyLocked
+      ? `<button type="button" class="btn btn-sm btn-open-rotate-env" data-env="${escapeHtml(item.env_var)}" data-label="${escapeHtml(item.label)}">Rotasi Secret</button>`
+      : `<span class="text-xs text-slate-400 mono">Terkunci Server</span>`;
+    return `
+      <tr>
+        <td class="mono font-semibold text-slate-900">${escapeHtml(item.env_var)}<div class="text-[11.5px] font-sans font-normal text-slate-500">${escapeHtml(item.label)}</div></td>
+        <td class="text-xs text-slate-600">${escapeHtml(item.scope)}</td>
+        <td class="mono text-xs text-slate-700">${escapeHtml(item.masked_value)}</td>
+        <td>${badgeHtml}</td>
+        <td class="text-right">${actionHtml}</td>
+      </tr>
+    `;
+  }).join("");
+
+  tbody.querySelectorAll(".btn-open-rotate-env").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openRotateEnvModal(btn.getAttribute("data-env"), btn.getAttribute("data-label"));
+    });
+  });
+}
+
+function renderServiceKeysTable(items) {
+  const tbody = document.getElementById("tbody-service-keys");
+  if (!tbody) return;
+  if (!items.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-slate-500 py-8">Belum ada Service API Key internal. Gunakan formulir di atas untuk membuat kunci khusus monitoring/collector.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = items.map(k => {
+    const statusBadge = k.is_active
+      ? `<span class="sev sev-normal">AKTIF</span>`
+      : `<span class="sev border-slate-200 bg-slate-100 text-slate-500">DICABUT</span>`;
+    const scopeCls = k.scope === "host_metrics_only"
+      ? "sev border-blue-200 bg-blue-50 text-blue-700"
+      : "sev border-indigo-200 bg-indigo-50 text-indigo-700";
+    const lastUsed = k.last_used_at ? formatCompactTime(k.last_used_at) || k.last_used_at : "Belum dipakai";
+    const btns = k.is_active
+      ? `<div class="inline-flex gap-2">
+           <button type="button" class="btn btn-sm btn-svckey-rotate" data-id="${escapeHtml(k.key_id)}" data-name="${escapeHtml(k.name)}">Rotasi</button>
+           <button type="button" class="btn btn-sm btn-danger-empty btn-svckey-revoke" data-id="${escapeHtml(k.key_id)}" data-name="${escapeHtml(k.name)}">Cabut</button>
+         </div>`
+      : `<span class="text-xs text-slate-400 mono">Nonaktif</span>`;
+    return `
+      <tr>
+        <td class="font-semibold text-slate-900">${escapeHtml(k.name)}<div class="text-[11px] mono font-normal text-slate-400">oleh ${escapeHtml(k.created_by)}</div></td>
+        <td><span class="${scopeCls}">${escapeHtml(k.scope)}</span></td>
+        <td class="mono text-xs text-slate-700">${escapeHtml(k.masked_key)}</td>
+        <td class="mono text-xs text-slate-500">${escapeHtml(lastUsed)}</td>
+        <td>${statusBadge}</td>
+        <td class="text-right">${btns}</td>
+      </tr>
+    `;
+  }).join("");
+
+  tbody.querySelectorAll(".btn-svckey-rotate").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openServiceKeyConfirmModal("rotate", btn.getAttribute("data-id"), btn.getAttribute("data-name"));
+    });
+  });
+  tbody.querySelectorAll(".btn-svckey-revoke").forEach(btn => {
+    btn.addEventListener("click", () => {
+      openServiceKeyConfirmModal("revoke", btn.getAttribute("data-id"), btn.getAttribute("data-name"));
+    });
+  });
+}
+
+function openShowOnceModal(plaintextKey, record) {
+  const modal = document.getElementById("modal-show-once");
+  const input = document.getElementById("show-once-plaintext");
+  const meta = document.getElementById("show-once-meta");
+  if (input) input.value = plaintextKey || "";
+  if (meta && record) {
+    meta.textContent = `${record.name} · scope=${record.scope}`;
+  }
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  }
+}
+
+function closeShowOnceModal() {
+  const modal = document.getElementById("modal-show-once");
+  const input = document.getElementById("show-once-plaintext");
+  if (input) input.value = "";
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+}
+
+function openRotateEnvModal(envVar, label) {
+  const modal = document.getElementById("modal-rotate-env");
+  document.getElementById("rotate-env-var").value = envVar || "";
+  document.getElementById("rotate-env-label").textContent = `${envVar} (${label || ""})`;
+  document.getElementById("rotate-env-value").value = "";
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  }
+}
+
+function closeRotateEnvModal() {
+  const modal = document.getElementById("modal-rotate-env");
+  const valInput = document.getElementById("rotate-env-value");
+  if (valInput) valInput.value = "";
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+}
+
+function openServiceKeyConfirmModal(action, keyId, keyName) {
+  pendingSvcKeyAction = { action, keyId, keyName };
+  const modal = document.getElementById("modal-confirm-svckey");
+  const titleEl = document.getElementById("svckey-confirm-title");
+  const bodyEl = document.getElementById("svckey-confirm-body");
+  const execBtn = document.getElementById("btn-exec-svckey");
+  if (action === "rotate") {
+    if (titleEl) titleEl.textContent = "Rotasi Service API Key";
+    if (bodyEl) bodyEl.innerHTML = `Kunci lama untuk <strong>${escapeHtml(keyName)}</strong> akan langsung dicabut dan diganti kunci baru (<em>Show-Once</em>). Skrip VM pemakai kunci lama perlu diperbarui.`;
+    if (execBtn) execBtn.textContent = "Ya, Rotasi Kunci";
+  } else {
+    if (titleEl) titleEl.textContent = "Cabut Service API Key";
+    if (bodyEl) bodyEl.innerHTML = `Cabut akses Service API Key <strong>${escapeHtml(keyName)}</strong> sekarang? Setiap permintaan menggunakan kunci ini akan langsung ditolak.`;
+    if (execBtn) execBtn.textContent = "Ya, Cabut Kunci";
+  }
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  }
+}
+
+function closeServiceKeyConfirmModal() {
+  pendingSvcKeyAction = null;
+  const modal = document.getElementById("modal-confirm-svckey");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+}
+
+function bindApiKeyHandlers() {
+  document.getElementById("btn-refresh-apikeys")?.addEventListener("click", loadApiKeysInventory);
+  document.getElementById("btn-close-show-once")?.addEventListener("click", closeShowOnceModal);
+  document.getElementById("btn-close-show-once-x")?.addEventListener("click", closeShowOnceModal);
+  document.getElementById("btn-cancel-rotate-env")?.addEventListener("click", closeRotateEnvModal);
+  document.getElementById("btn-cancel-rotate-env-x")?.addEventListener("click", closeRotateEnvModal);
+  document.getElementById("btn-cancel-svckey")?.addEventListener("click", closeServiceKeyConfirmModal);
+  document.getElementById("btn-cancel-svckey-x")?.addEventListener("click", closeServiceKeyConfirmModal);
+
+  document.getElementById("btn-copy-show-once")?.addEventListener("click", async () => {
+    const val = document.getElementById("show-once-plaintext")?.value || "";
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      showToast("Service API Key disalin ke clipboard.", "success");
+    } catch {
+      showToast("Pilih teks dan salin manual (Ctrl+C).", "info");
+    }
+  });
+
+  document.getElementById("form-create-svckey")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const nameInput = document.getElementById("svckey-name");
+    const scopeSel = document.getElementById("svckey-scope");
+    const btn = document.getElementById("btn-create-svckey");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch(`${API_BASE}/system/service-keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: (nameInput?.value || "").trim(),
+          scope: scopeSel?.value || "host_metrics_only"
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (nameInput) nameInput.value = "";
+      openShowOnceModal(data.plaintext_key, data.record);
+      await loadApiKeysInventory();
+    } catch (err) {
+      showToast(`Gagal membuat Service Key: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("form-rotate-env")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    const envVar = document.getElementById("rotate-env-var")?.value || "";
+    const newVal = document.getElementById("rotate-env-value")?.value || "";
+    const btn = document.getElementById("btn-submit-rotate-env");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiFetch(`${API_BASE}/system/api-keys/rotate-env`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ updates: { [envVar]: newVal } })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      closeRotateEnvModal();
+      showToast(data.message || `Secret ${envVar} dirotasi.`, "success");
+      await loadApiKeysInventory();
+    } catch (err) {
+      showToast(`Rotasi secret gagal: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-exec-svckey")?.addEventListener("click", async () => {
+    if (!pendingSvcKeyAction) return;
+    const { action, keyId } = pendingSvcKeyAction;
+    const btn = document.getElementById("btn-exec-svckey");
+    if (btn) btn.disabled = true;
+    try {
+      const endpoint = action === "rotate"
+        ? `${API_BASE}/system/service-keys/${encodeURIComponent(keyId)}/rotate`
+        : `${API_BASE}/system/service-keys/${encodeURIComponent(keyId)}/revoke`;
+      const res = await apiFetch(endpoint, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      closeServiceKeyConfirmModal();
+      if (action === "rotate" && data.plaintext_key) {
+        openShowOnceModal(data.plaintext_key, data.record);
+      } else {
+        showToast(data.message || "Service Key diperbarui.", "success");
+      }
+      await loadApiKeysInventory();
+    } catch (err) {
+      showToast(`Operasi gagal: ${err.message}`, "error");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+function formatDurationSeconds(totalSec) {
+  const sec = Number(totalSec);
+  if (!Number.isFinite(sec) || sec < 0) return "--";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}h ${h}j ${m}m`;
+  if (h > 0) return `${h}j ${m}m`;
+  return `${m}m ${Math.floor(sec % 60)}d`;
+}
+
+async function loadSystemResources(silent = false) {
+  try {
+    lastResourcesFetchAt = Date.now();
+    const selHost = document.getElementById("res-history-host")?.value || "";
+    const qs = selHost ? `?host_name=${encodeURIComponent(selHost)}&history_limit=36` : "?history_limit=36";
+    const res = await apiFetch(`${API_BASE}/system/resources${qs}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+    const updatedEl = document.getElementById("resources-last-updated");
+    if (updatedEl) {
+      updatedEl.textContent = `Terakhir dimuat: ${new Date().toLocaleTimeString("id-ID")}`;
+    }
+
+    renderResourceAlerts(data.alerts || []);
+    const l1 = data.layer_1 || {};
+    renderLocalBackendMetrics(l1.local_backend || {});
+    renderWazuhObservability(l1.wazuh_observability || {});
+    const l2 = data.layer_2 || {};
+    renderHeartbeatHosts(l2.heartbeats || [], l2.selected_history_host);
+    renderResourceTrendChart(l2.history || [], l2.selected_history_host);
+  } catch (err) {
+    if (!silent) showToast(`Gagal memuat metrik resource: ${err.message}`, "error");
+  }
+}
+
+function renderResourceAlerts(alerts) {
+  const box = document.getElementById("resources-alerts-box");
+  if (!box) return;
+  if (!alerts.length) {
+    box.innerHTML = `
+      <div class="panel p-4 bg-emerald-50/70 border-emerald-200 flex items-center gap-3 text-xs text-emerald-800">
+        <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"></span>
+        <span><strong>Kapasitas Sehat:</strong> Seluruh metrik RAM, Swap, Disk, dan ukuran log Wazuh berada di bawah ambang peringatan Day-2.</span>
+      </div>
+    `;
+    return;
+  }
+  box.innerHTML = alerts.map(a => {
+    const isCrit = a.level === "CRITICAL";
+    const cls = isCrit ? "bg-red-50 border-red-200 text-red-800" : "bg-amber-50 border-amber-200 text-amber-800";
+    const dot = isCrit ? "bg-red-500" : "bg-amber-500";
+    return `
+      <div class="panel p-4 ${cls} flex items-center justify-between gap-3 text-xs">
+        <div class="flex items-center gap-3">
+          <span class="w-2.5 h-2.5 rounded-full ${dot} shrink-0"></span>
+          <span><strong>${escapeHtml(a.level)}</strong> · ${escapeHtml(a.message)}</span>
+        </div>
+        <span class="mono font-semibold shrink-0">${escapeHtml(String(a.value))} (batas ${escapeHtml(String(a.threshold))})</span>
+      </div>
+    `;
+  }).join("");
+}
+
+function renderLocalBackendMetrics(m) {
+  document.getElementById("res-local-host-label").textContent = `${m.host_name || "backend"} · ${m.platform_release || "--"} · Python ${m.python_version || ""}`;
+  document.getElementById("res-local-cpu").textContent = m.cpu_percent !== undefined ? `${Number(m.cpu_percent).toFixed(1)}%` : "--%";
+  const loadTxt = m.load_avg_1m !== null && m.load_avg_1m !== undefined ? ` · load ${m.load_avg_1m}` : "";
+  document.getElementById("res-local-cpu-sub").textContent = `${m.cpu_cores || "--"} vCPU / Core${loadTxt}`;
+
+  document.getElementById("res-local-ram").textContent = m.ram_percent !== undefined ? `${Number(m.ram_percent).toFixed(1)}%` : "--%";
+  document.getElementById("res-local-ram-sub").textContent = `${Math.round(m.ram_used_mb || 0)} / ${Math.round(m.ram_total_mb || 0)} MB (Swap ${Number(m.swap_percent || 0).toFixed(0)}%)`;
+
+  document.getElementById("res-local-disk").textContent = m.disk_percent !== undefined ? `${Number(m.disk_percent).toFixed(1)}%` : "--%";
+  document.getElementById("res-local-disk-sub").textContent = `${Number(m.disk_used_gb || 0).toFixed(1)} / ${Number(m.disk_total_gb || 0).toFixed(1)} GB`;
+
+  document.getElementById("res-local-db").textContent = `${Number(m.db_size_mb || 0).toFixed(2)} MB`;
+  document.getElementById("res-local-uptime").textContent = `Uptime proses: ${formatDurationSeconds(m.uptime_sec)}`;
+}
+
+function renderWazuhObservability(obs) {
+  const metaEl = document.getElementById("res-wazuh-meta");
+  const badgeEl = document.getElementById("res-wazuh-badge");
+  const daemonsEl = document.getElementById("res-wazuh-daemons");
+  const tbody = document.getElementById("tbody-syscollector");
+
+  const mgr = obs.manager || {};
+  if (obs.connected) {
+    if (metaEl) metaEl.textContent = `${mgr.version || "Wazuh Manager"} · ${mgr.running_daemons || 0}/${mgr.total_daemons || 0} daemon aktif`;
+    if (badgeEl) {
+      badgeEl.textContent = "TERHUBUNG";
+      badgeEl.className = "sev sev-normal";
+    }
+    const entries = Object.entries(mgr.daemons || {});
+    if (daemonsEl) {
+      daemonsEl.innerHTML = entries.length
+        ? entries.map(([dName, dState]) => {
+            const ok = String(dState).toLowerCase() === "running";
+            const cls = ok ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-red-50 border-red-200 text-red-700";
+            return `<span class="mono text-[11px] px-2.5 py-1 rounded-lg border ${cls}">${escapeHtml(dName)}: ${escapeHtml(String(dState))}</span>`;
+          }).join("")
+        : `<span class="text-xs text-slate-500">Tidak ada info daemon.</span>`;
+    }
+  } else {
+    if (metaEl) metaEl.textContent = obs.detail || "Wazuh REST API offline / belum dikonfigurasi";
+    if (badgeEl) {
+      badgeEl.textContent = "OFFLINE";
+      badgeEl.className = "sev border-slate-200 bg-slate-100 text-slate-500";
+    }
+    if (daemonsEl) daemonsEl.innerHTML = `<span class="text-xs text-slate-500">${escapeHtml(obs.detail || "Wazuh Manager tidak terjangkau.")}</span>`;
+  }
+
+  if (!tbody) return;
+  const agents = obs.syscollector_agents || [];
+  if (!agents.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-8">${escapeHtml(obs.connected ? "Belum ada data Syscollector agent." : "Wazuh API offline — inventaris Syscollector tidak tersedia.")}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = agents.map(ag => {
+    const isOnline = ag.wazuh_status === "active";
+    const statusPill = isOnline
+      ? `<span class="sev sev-normal">ON</span>`
+      : `<span class="sev border-slate-200 bg-slate-100 text-slate-500">OFF</span>`;
+    const cpuTxt = ag.cpu_cores ? `${ag.cpu_cores} Core${ag.cpu_name ? ` · ${escapeHtml(ag.cpu_name)}` : ""}` : "--";
+    const ramTxt = ag.ram_total_mb
+      ? `${Math.round(ag.ram_used_mb || 0)} / ${Math.round(ag.ram_total_mb)} MB (${Number(ag.ram_percent || 0).toFixed(0)}%)`
+      : (ag.syscollector_available ? "--" : "Belum tersinkron");
+    return `
+      <tr>
+        <td>
+          <div class="font-semibold text-slate-900">${escapeHtml(ag.agent_name)}</div>
+          <div class="mono text-[11px] text-slate-500">ID ${escapeHtml(ag.wazuh_numeric_id)} · ${escapeHtml(ag.ip_address)}</div>
+        </td>
+        <td>${statusPill}</td>
+        <td><div class="flex items-center gap-2">${osBadgeHtml(ag.os_family)}<span class="text-xs text-slate-600">${escapeHtml(ag.os_label || "")}</span></div></td>
+        <td class="text-xs text-slate-700">${cpuTxt}</td>
+        <td class="mono text-xs text-slate-700">${escapeHtml(ramTxt)}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+function renderHeartbeatHosts(hosts, selectedHost) {
+  const grid = document.getElementById("heartbeat-hosts-grid");
+  const sel = document.getElementById("res-history-host");
+  if (sel) {
+    const curVal = sel.value;
+    sel.innerHTML = `<option value="">Otomatis (${escapeHtml(hosts[0]?.host_name || "-")})</option>` +
+      hosts.map(h => `<option value="${escapeHtml(h.host_name)}">${escapeHtml(h.host_name)} (${escapeHtml(h.host_role)})</option>`).join("");
+    if (curVal && hosts.some(h => h.host_name === curVal)) sel.value = curVal;
+    else if (selectedHost) sel.value = selectedHost;
+  }
+  if (!grid) return;
+  if (!hosts.length) {
+    grid.innerHTML = `
+      <div class="panel p-6 text-sm text-slate-500 md:col-span-2 xl:col-span-3 text-center">
+        Belum ada laporan heartbeat eksternal (<span class="mono">POST /api/v1/system/host-metrics</span>). Klik <strong>Panduan Heartbeat (60 dtk)</strong> di kanan atas untuk mengaktifkan monitor pada VPS Wazuh / VM endpoint.
+      </div>
+    `;
+    return;
+  }
+
+  const barRow = (label, pct, detail) => {
+    const num = Number(pct ?? 0);
+    const barCls = num >= 85 ? "bg-red-500" : num >= 65 ? "bg-amber-500" : "bg-blue-500";
+    return `
+      <div class="space-y-1">
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-slate-600 font-medium">${label}</span>
+          <span class="mono text-slate-800">${pct !== null && pct !== undefined ? `${num.toFixed(1)}%` : "--"} ${detail ? `<span class="text-slate-400">(${escapeHtml(detail)})</span>` : ""}</span>
+        </div>
+        <div class="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div class="h-full rounded-full ${barCls}" style="width: ${Math.min(100, Math.max(0, num))}%"></div>
+        </div>
+      </div>
+    `;
+  };
+
+  grid.innerHTML = hosts.map(h => {
+    const ageLabel = h.age_seconds !== null && h.age_seconds !== undefined ? `${h.age_seconds} dtk lalu` : "--";
+    const statusBadge = h.is_stale
+      ? `<span class="sev sev-warning">STALE (${ageLabel})</span>`
+      : `<span class="sev sev-normal">ONLINE · ${ageLabel}</span>`;
+    const logsMeta = (h.archives_size_mb !== null && h.archives_size_mb !== undefined) || (h.alerts_size_mb !== null && h.alerts_size_mb !== undefined)
+      ? `<div class="pt-3 border-t border-slate-100 flex flex-wrap justify-between gap-2 text-[11.5px] text-slate-500 mono">
+           <span>archives.json: ${h.archives_size_mb ?? "-"} MB</span>
+           <span>alerts.json: ${h.alerts_size_mb ?? "-"} MB</span>
+         </div>`
+      : "";
+    return `
+      <div class="panel p-6 space-y-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <div class="text-base font-bold text-slate-900 mono">${escapeHtml(h.host_name)}</div>
+            <div class="text-xs text-slate-500">${escapeHtml(h.host_role)} · uptime ${formatDurationSeconds(h.uptime_sec)}</div>
+          </div>
+          ${statusBadge}
+        </div>
+        <div class="space-y-3">
+          ${barRow("CPU", h.cpu_percent, h.cpu_cores ? `${h.cpu_cores} core` : "")}
+          ${barRow("RAM", h.ram_percent, h.ram_total_mb ? `${Math.round(h.ram_used_mb || 0)}/${Math.round(h.ram_total_mb)} MB` : "")}
+          ${barRow("Swap", h.swap_percent, h.swap_total_mb ? `${Math.round(h.swap_used_mb || 0)}/${Math.round(h.swap_total_mb)} MB` : "")}
+          ${barRow("Disk (/)", h.disk_percent, h.disk_total_gb ? `${Number(h.disk_used_gb || 0).toFixed(1)}/${Number(h.disk_total_gb).toFixed(1)} GB` : "")}
+        </div>
+        ${logsMeta}
+      </div>
+    `;
+  }).join("");
+}
+
+function renderResourceTrendChart(history, hostName) {
+  const canvas = document.getElementById("resourceTrendChart");
+  if (!canvas || typeof Chart === "undefined") return;
+  const labels = history.map(r => formatCompactTime(r.reported_at) || r.reported_at || "");
+  const cpuPts = history.map(r => r.cpu_percent);
+  const ramPts = history.map(r => r.ram_percent);
+  const diskPts = history.map(r => r.disk_percent);
+
+  if (resourceTrendChartInstance) {
+    resourceTrendChartInstance.data.labels = labels;
+    resourceTrendChartInstance.data.datasets[0].data = cpuPts;
+    resourceTrendChartInstance.data.datasets[1].data = ramPts;
+    resourceTrendChartInstance.data.datasets[2].data = diskPts;
+    resourceTrendChartInstance.update("none");
+    return;
+  }
+
+  resourceTrendChartInstance = new Chart(canvas.getContext("2d"), {
+    type: "line",
+    data: {
+      labels,
+      datasets: [
+        { label: `CPU % (${hostName || "Host"})`, data: cpuPts, borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,0.08)", tension: 0.25, pointRadius: 2.5 },
+        { label: "RAM %", data: ramPts, borderColor: "#4f46e5", backgroundColor: "rgba(79,70,229,0.08)", tension: 0.25, pointRadius: 2.5 },
+        { label: "Disk %", data: diskPts, borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.06)", tension: 0.25, pointRadius: 2.5 }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: { labels: { color: "#475569", font: { size: 12 } } }
+      },
+      scales: {
+        x: { ticks: { color: "#64748b", font: { size: 11 } }, grid: { color: "#f1f5f9" } },
+        y: { min: 0, max: 100, ticks: { color: "#64748b", font: { size: 11 } }, grid: { color: "#e2e8f0" } }
+      }
+    }
+  });
+}
+
+function bindResourcesHandlers() {
+  document.getElementById("btn-refresh-resources")?.addEventListener("click", () => loadSystemResources(false));
+  document.getElementById("res-history-host")?.addEventListener("change", () => loadSystemResources(false));
+  document.getElementById("btn-toggle-hb-guide")?.addEventListener("click", () => {
+    document.getElementById("heartbeat-guide-card")?.classList.toggle("hidden");
+  });
+}
+

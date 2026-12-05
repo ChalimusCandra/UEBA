@@ -15,6 +15,7 @@ from fastapi import HTTPException, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from backend.auth_service import is_read_auth_required, jwt_manager
+from backend.database import verify_service_api_key
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LAB_API_KEY = "ueba-soc-2026-secret"
@@ -28,6 +29,21 @@ bearer_scheme = HTTPBearer(auto_error=False)
 def get_app_env() -> str:
     load_dotenv(SYSTEM_ROOT / ".env", override=False)
     return os.getenv("APP_ENV", "lab").strip().lower()
+
+
+def is_system_reset_allowed() -> bool:
+    """
+    Mengontrol apakah operasi reset/purge database diizinkan via API:
+    - Jika ALLOW_SYSTEM_RESET diset eksplisit ('true'/'false'), nilai tersebut diprioritaskan.
+    - Default pada mode 'lab': True; default pada mode 'public': False.
+    """
+    load_dotenv(SYSTEM_ROOT / ".env", override=False)
+    raw = os.getenv("ALLOW_SYSTEM_RESET", "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return get_app_env() != "public"
 
 
 def get_expected_api_key() -> str:
@@ -122,8 +138,21 @@ def verify_api_key(
             )
         return f"jwt:{jwt_payload.get('sub')}"
 
-    expected = get_expected_api_key()
     clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if clean_key.startswith("ueba_svc_"):
+        svc = verify_service_api_key(clean_key)
+        if svc is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Service API Key scope '{svc['scope']}' tidak memiliki hak akses administrasi/triage SOC.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Service API Key tidak valid atau sudah dicabut.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    expected = get_expected_api_key()
     if not clean_key or not hmac.compare_digest(clean_key, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -154,10 +183,23 @@ def verify_soc_read(
     if not is_read_auth_required():
         return None
 
-    expected = get_expected_api_key()
     clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if clean_key.startswith("ueba_svc_"):
+        svc = verify_service_api_key(clean_key)
+        if svc is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Service API Key scope '{svc['scope']}' tidak memiliki izin membaca data forensik SOC.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Service API Key tidak valid atau telah dicabut.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    expected = get_expected_api_key()
     if clean_key and hmac.compare_digest(clean_key, expected):
-        return clean_key
+        return "master_api_key"
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -193,3 +235,71 @@ def verify_deploy_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return clean_key
+
+
+def _authorize_master_or_service(
+    api_key: Optional[str],
+    bearer: Optional[HTTPAuthorizationCredentials],
+    allowed_scopes: tuple[str, ...],
+    endpoint_label: str,
+) -> str:
+    jwt_payload = _extract_jwt_payload(bearer)
+    if jwt_payload is not None:
+        if jwt_payload.get("role") != "soc_analyst":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Peran akun tidak diizinkan mengakses {endpoint_label}.",
+            )
+        return f"jwt:{jwt_payload.get('sub')}"
+
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if clean_key.startswith("ueba_svc_"):
+        svc = verify_service_api_key(clean_key)
+        if svc is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Unauthorized: Service API Key tidak valid atau telah dicabut.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if svc["scope"] not in allowed_scopes:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Service API Key scope '{svc['scope']}' tidak memiliki izin untuk {endpoint_label}.",
+            )
+        return f"svc:{svc['name']}:{svc['scope']}"
+
+    expected = get_expected_api_key()
+    if clean_key and hmac.compare_digest(clean_key, expected):
+        return "master_api_key"
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail=f"Unauthorized: JWT soc_analyst, UEBA_API_KEY, atau Service Key sah diperlukan untuk {endpoint_label}.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def verify_telemetry_ingest(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> str:
+    """Guard /api/v1/detect/evaluate: menerima JWT soc_analyst, master UEBA_API_KEY, atau service key collector_ingest."""
+    return _authorize_master_or_service(
+        api_key=api_key,
+        bearer=bearer,
+        allowed_scopes=("collector_ingest",),
+        endpoint_label="POST /api/v1/detect/evaluate",
+    )
+
+
+def verify_metrics_ingest(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> str:
+    """Guard /api/v1/system/host-metrics: menerima JWT soc_analyst, master UEBA_API_KEY, atau service key host_metrics_only / collector_ingest."""
+    return _authorize_master_or_service(
+        api_key=api_key,
+        bearer=bearer,
+        allowed_scopes=("host_metrics_only", "collector_ingest"),
+        endpoint_label="POST /api/v1/system/host-metrics",
+    )

@@ -7,9 +7,12 @@ TAHAP 1 (v3.0): Lapisan Persistensi SQLite Multi-Agent (5 Tabel Relasional)
 5. incident_alerts           (log notifikasi Telegram/Web + kolom ai_explanation_text & triage)
 """
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import threading
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -415,6 +418,68 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 created_at TEXT NOT NULL,
                 last_login_at TEXT DEFAULT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS system_preferences (
+                pref_key TEXT PRIMARY KEY,
+                pref_value TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT 'system',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS service_api_keys (
+                key_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                key_prefix TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT DEFAULT NULL,
+                revoked_at TEXT DEFAULT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS system_audit_logs (
+                audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS host_metrics_snapshots (
+                snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                host_name TEXT NOT NULL,
+                host_role TEXT NOT NULL DEFAULT 'monitored_vm',
+                agent_id TEXT DEFAULT NULL,
+                os_family TEXT NOT NULL DEFAULT 'linux',
+                cpu_percent REAL DEFAULT NULL,
+                cpu_cores INTEGER DEFAULT NULL,
+                ram_used_mb REAL DEFAULT NULL,
+                ram_total_mb REAL DEFAULT NULL,
+                ram_percent REAL DEFAULT NULL,
+                swap_used_mb REAL DEFAULT NULL,
+                swap_total_mb REAL DEFAULT NULL,
+                swap_percent REAL DEFAULT NULL,
+                disk_used_gb REAL DEFAULT NULL,
+                disk_total_gb REAL DEFAULT NULL,
+                disk_percent REAL DEFAULT NULL,
+                archives_size_mb REAL DEFAULT NULL,
+                alerts_size_mb REAL DEFAULT NULL,
+                db_size_mb REAL DEFAULT NULL,
+                uptime_sec INTEGER DEFAULT NULL,
+                load_avg_1m REAL DEFAULT NULL,
+                extra_json TEXT NOT NULL DEFAULT '{}',
+                reported_by TEXT NOT NULL DEFAULT 'heartbeat',
+                reported_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_host_metrics_host_id
+                ON host_metrics_snapshots (host_name, snapshot_id DESC);
+            CREATE INDEX IF NOT EXISTS idx_system_audit_created
+                ON system_audit_logs (audit_id DESC);
             """
         )
 
@@ -477,6 +542,20 @@ def init_db(db_path: Path = DB_PATH) -> None:
                     acc["display_name"],
                     now_iso,
                 ),
+            )
+
+        default_prefs = (
+            ("auto_refresh_ms", "15000"),
+            ("live_sync_interval_ms", "30000"),
+            ("show_seed_events", "true"),
+        )
+        for p_key, p_val in default_prefs:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
+                VALUES (?, ?, 'system', ?)
+                """,
+                (p_key, p_val, now_iso),
             )
 
         # Pastikan seluruh baris memiliki triage_status valid: >= 65.0 wajib UNREVIEWED, < 65.0 NORMAL berstatus AUTO_CLEARED
@@ -740,6 +819,20 @@ def reset_to_baseline(
                     acc["display_name"],
                     now_iso,
                 ),
+            )
+
+        default_prefs = (
+            ("auto_refresh_ms", "15000"),
+            ("live_sync_interval_ms", "30000"),
+            ("show_seed_events", "true"),
+        )
+        for p_key, p_val in default_prefs:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
+                VALUES (?, ?, 'system', ?)
+                """,
+                (p_key, p_val, now_iso),
             )
 
         for aid, uid, prof, host, os_t, bstat in DEFAULT_USERS:
@@ -1462,3 +1555,478 @@ def fetch_recent_alerts(limit: int = 20, agent_id: Optional[str] = None, db_path
         )
         out.append(d)
     return out
+
+
+# ==============================================================================
+# TAHAP 6.3: Preferensi Sistem, Service API Key (Hash-Only), Audit Log & Metrics
+# ==============================================================================
+
+ALLOWED_SERVICE_KEY_SCOPES = ("host_metrics_only", "collector_ingest")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _mask_prefix(prefix: str) -> str:
+    clean = str(prefix or "").strip()
+    if len(clean) <= 6:
+        return f"{clean}•••••"
+    return f"{clean[:10]}•••••{clean[-2:]}"
+
+
+def insert_audit_log(
+    actor: str,
+    action: str,
+    target: str,
+    summary: str,
+    details: Optional[Dict[str, Any]] = None,
+    db_path: Optional[Path] = None,
+) -> int:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    now_iso = _utc_now_iso()
+    clean_details = details if isinstance(details, dict) else {}
+    with _db_lock, get_connection(target_db) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO system_audit_logs (actor, action, target, summary, details_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(actor or "system")[:80],
+                str(action or "UPDATE")[:64],
+                str(target or "system")[:128],
+                str(summary or "")[:500],
+                json.dumps(clean_details, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def fetch_audit_logs(limit: int = 30, db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    safe_limit = max(1, min(int(limit or 30), 200))
+    with _db_lock, get_connection(target_db) as conn:
+        rows = conn.execute(
+            """
+            SELECT audit_id, actor, action, target, summary, details_json, created_at
+            FROM system_audit_logs
+            ORDER BY audit_id DESC
+            LIMIT ?
+            """,
+            (safe_limit,),
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        raw_det = d.pop("details_json", "{}")
+        try:
+            d["details"] = json.loads(raw_det) if raw_det else {}
+        except Exception:
+            d["details"] = {}
+        out.append(d)
+    return out
+
+
+def get_all_preferences(db_path: Optional[Path] = None) -> Dict[str, Any]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    with _db_lock, get_connection(target_db) as conn:
+        rows = conn.execute(
+            "SELECT pref_key, pref_value, updated_by, updated_at FROM system_preferences"
+        ).fetchall()
+    raw_map = {str(r["pref_key"]): str(r["pref_value"]) for r in rows}
+
+    def _as_int(key: str, default: int, min_v: int, max_v: int) -> int:
+        try:
+            val = int(str(raw_map.get(key, default)).strip())
+            return max(min_v, min(max_v, val))
+        except Exception:
+            return default
+
+    show_seed_raw = str(raw_map.get("show_seed_events", "true")).strip().lower()
+    return {
+        "auto_refresh_ms": _as_int("auto_refresh_ms", 15000, 5000, 300000),
+        "live_sync_interval_ms": _as_int("live_sync_interval_ms", 30000, 10000, 300000),
+        "show_seed_events": show_seed_raw in {"1", "true", "yes", "on"},
+    }
+
+
+def upsert_preferences(
+    updates: Dict[str, Any],
+    updated_by: str = "soc_analyst",
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    now_iso = _utc_now_iso()
+    allowed = {"auto_refresh_ms", "live_sync_interval_ms", "show_seed_events"}
+    normalized_items: List[tuple] = []
+    for k, v in (updates or {}).items():
+        if k not in allowed or v is None:
+            continue
+        if k in {"auto_refresh_ms", "live_sync_interval_ms"}:
+            val_int = int(v)
+            if k == "auto_refresh_ms":
+                val_int = max(5000, min(300000, val_int))
+            else:
+                val_int = max(10000, min(300000, val_int))
+            normalized_items.append((k, str(val_int)))
+        elif k == "show_seed_events":
+            normalized_items.append((k, "true" if bool(v) else "false"))
+
+    if normalized_items:
+        with _db_lock, get_connection(target_db) as conn:
+            for k, str_v in normalized_items:
+                conn.execute(
+                    """
+                    INSERT INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(pref_key) DO UPDATE SET
+                        pref_value = excluded.pref_value,
+                        updated_by = excluded.updated_by,
+                        updated_at = excluded.updated_at
+                    """,
+                    (k, str_v, str(updated_by or "soc_analyst"), now_iso),
+                )
+            conn.commit()
+    return get_all_preferences(target_db)
+
+
+def create_service_api_key(
+    name: str,
+    scope: str,
+    created_by: str,
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_scope = str(scope or "").strip()
+    if clean_scope not in ALLOWED_SERVICE_KEY_SCOPES:
+        raise ValueError(f"Scope Service Key tidak valid: {clean_scope}")
+    clean_name = str(name or "").strip()[:80]
+    if not clean_name:
+        raise ValueError("Nama Service Key wajib diisi.")
+
+    raw_key = f"ueba_svc_{secrets.token_urlsafe(24)}"
+    key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+    key_prefix = raw_key[:14]
+    key_id = f"svckey-{uuid.uuid4().hex[:10]}"
+    now_iso = _utc_now_iso()
+
+    with _db_lock, get_connection(target_db) as conn:
+        conn.execute(
+            """
+            INSERT INTO service_api_keys (
+                key_id, name, scope, key_prefix, key_hash, is_active, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (key_id, clean_name, clean_scope, key_prefix, key_hash, str(created_by or "soc_analyst"), now_iso),
+        )
+        conn.commit()
+
+    return {
+        "plaintext_key": raw_key,
+        "record": {
+            "key_id": key_id,
+            "name": clean_name,
+            "scope": clean_scope,
+            "key_prefix": key_prefix,
+            "masked_key": _mask_prefix(key_prefix),
+            "is_active": True,
+            "created_by": str(created_by or "soc_analyst"),
+            "created_at": now_iso,
+            "last_used_at": None,
+            "revoked_at": None,
+        },
+    }
+
+
+def list_service_api_keys(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    with _db_lock, get_connection(target_db) as conn:
+        rows = conn.execute(
+            """
+            SELECT key_id, name, scope, key_prefix, is_active, created_by, created_at, last_used_at, revoked_at
+            FROM service_api_keys
+            ORDER BY is_active DESC, created_at DESC
+            """
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "key_id": str(r["key_id"]),
+                "name": str(r["name"]),
+                "scope": str(r["scope"]),
+                "key_prefix": str(r["key_prefix"]),
+                "masked_key": _mask_prefix(str(r["key_prefix"])),
+                "is_active": bool(r["is_active"]),
+                "created_by": str(r["created_by"]),
+                "created_at": str(r["created_at"]),
+                "last_used_at": r["last_used_at"],
+                "revoked_at": r["revoked_at"],
+            }
+        )
+    return out
+
+
+def verify_service_api_key(raw_key: str, db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_raw = str(raw_key or "").strip()
+    if not clean_raw or not clean_raw.startswith("ueba_svc_"):
+        return None
+    digest = hashlib.sha256(clean_raw.encode("utf-8")).hexdigest()
+    now_iso = _utc_now_iso()
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute(
+            """
+            SELECT key_id, name, scope, key_prefix, key_hash, is_active, created_by, created_at
+            FROM service_api_keys
+            WHERE key_hash = ?
+            LIMIT 1
+            """,
+            (digest,),
+        ).fetchone()
+        if row is None or not bool(row["is_active"]):
+            return None
+        conn.execute(
+            "UPDATE service_api_keys SET last_used_at = ? WHERE key_id = ?",
+            (now_iso, str(row["key_id"])),
+        )
+        conn.commit()
+    return {
+        "key_id": str(row["key_id"]),
+        "name": str(row["name"]),
+        "scope": str(row["scope"]),
+        "key_prefix": str(row["key_prefix"]),
+        "created_by": str(row["created_by"]),
+    }
+
+
+def rotate_service_api_key(key_id: str, actor: str, db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_id = str(key_id or "").strip()
+    now_iso = _utc_now_iso()
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute(
+            "SELECT key_id, name, scope, is_active FROM service_api_keys WHERE key_id = ?",
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            "UPDATE service_api_keys SET is_active = 0, revoked_at = COALESCE(revoked_at, ?) WHERE key_id = ?",
+            (now_iso, clean_id),
+        )
+        conn.commit()
+    created = create_service_api_key(
+        name=str(row["name"]),
+        scope=str(row["scope"]),
+        created_by=actor,
+        db_path=target_db,
+    )
+    created["revoked_key_id"] = clean_id
+    return created
+
+
+def revoke_service_api_key(key_id: str, db_path: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_id = str(key_id or "").strip()
+    now_iso = _utc_now_iso()
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute(
+            "SELECT key_id, name, scope, key_prefix, is_active, created_by, created_at, last_used_at, revoked_at FROM service_api_keys WHERE key_id = ?",
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if bool(row["is_active"]):
+            conn.execute(
+                "UPDATE service_api_keys SET is_active = 0, revoked_at = ? WHERE key_id = ?",
+                (now_iso, clean_id),
+            )
+            conn.commit()
+            revoked_at = now_iso
+        else:
+            revoked_at = row["revoked_at"] or now_iso
+    return {
+        "key_id": str(row["key_id"]),
+        "name": str(row["name"]),
+        "scope": str(row["scope"]),
+        "key_prefix": str(row["key_prefix"]),
+        "masked_key": _mask_prefix(str(row["key_prefix"])),
+        "is_active": False,
+        "created_by": str(row["created_by"]),
+        "created_at": str(row["created_at"]),
+        "last_used_at": row["last_used_at"],
+        "revoked_at": revoked_at,
+    }
+
+
+def save_host_metrics_snapshot(payload: Dict[str, Any], db_path: Optional[Path] = None) -> Dict[str, Any]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    now_iso = _utc_now_iso()
+    host_name = str(payload.get("host_name") or "").strip()[:80]
+    if not host_name:
+        raise ValueError("host_name wajib diisi.")
+    host_role = str(payload.get("host_role") or "monitored_vm").strip()[:40]
+    agent_id = str(payload.get("agent_id")).strip()[:80] if payload.get("agent_id") else None
+    os_family = str(payload.get("os_family") or "linux").strip().lower()[:32]
+    reported_by = str(payload.get("reported_by") or "heartbeat").strip()[:80]
+    extra = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+
+    def _opt_float(val: Any) -> Optional[float]:
+        if val is None or val == "":
+            return None
+        return round(float(val), 2)
+
+    def _opt_int(val: Any) -> Optional[int]:
+        if val is None or val == "":
+            return None
+        return int(val)
+
+    with _db_lock, get_connection(target_db) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO host_metrics_snapshots (
+                host_name, host_role, agent_id, os_family,
+                cpu_percent, cpu_cores,
+                ram_used_mb, ram_total_mb, ram_percent,
+                swap_used_mb, swap_total_mb, swap_percent,
+                disk_used_gb, disk_total_gb, disk_percent,
+                archives_size_mb, alerts_size_mb, db_size_mb,
+                uptime_sec, load_avg_1m, extra_json, reported_by, reported_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                host_name,
+                host_role,
+                agent_id,
+                os_family,
+                _opt_float(payload.get("cpu_percent")),
+                _opt_int(payload.get("cpu_cores")),
+                _opt_float(payload.get("ram_used_mb")),
+                _opt_float(payload.get("ram_total_mb")),
+                _opt_float(payload.get("ram_percent")),
+                _opt_float(payload.get("swap_used_mb")),
+                _opt_float(payload.get("swap_total_mb")),
+                _opt_float(payload.get("swap_percent")),
+                _opt_float(payload.get("disk_used_gb")),
+                _opt_float(payload.get("disk_total_gb")),
+                _opt_float(payload.get("disk_percent")),
+                _opt_float(payload.get("archives_size_mb")),
+                _opt_float(payload.get("alerts_size_mb")),
+                _opt_float(payload.get("db_size_mb")),
+                _opt_int(payload.get("uptime_sec")),
+                _opt_float(payload.get("load_avg_1m")),
+                json.dumps(extra, ensure_ascii=False),
+                reported_by,
+                now_iso,
+            ),
+        )
+        snapshot_id = int(cur.lastrowid)
+        # Retensi ringan: simpan maksimal 500 snapshot terakhir per host agar SQLite tetap kecil
+        conn.execute(
+            """
+            DELETE FROM host_metrics_snapshots
+            WHERE host_name = ?
+              AND snapshot_id NOT IN (
+                  SELECT snapshot_id FROM host_metrics_snapshots
+                  WHERE host_name = ?
+                  ORDER BY snapshot_id DESC
+                  LIMIT 500
+              )
+            """,
+            (host_name, host_name),
+        )
+        conn.commit()
+
+    return {
+        "snapshot_id": snapshot_id,
+        "host_name": host_name,
+        "host_role": host_role,
+        "agent_id": agent_id,
+        "os_family": os_family,
+        "cpu_percent": _opt_float(payload.get("cpu_percent")),
+        "ram_percent": _opt_float(payload.get("ram_percent")),
+        "swap_percent": _opt_float(payload.get("swap_percent")),
+        "disk_percent": _opt_float(payload.get("disk_percent")),
+        "archives_size_mb": _opt_float(payload.get("archives_size_mb")),
+        "alerts_size_mb": _opt_float(payload.get("alerts_size_mb")),
+        "reported_by": reported_by,
+        "reported_at": now_iso,
+    }
+
+
+def fetch_latest_host_metrics(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    with _db_lock, get_connection(target_db) as conn:
+        rows = conn.execute(
+            """
+            SELECT h.*
+            FROM host_metrics_snapshots h
+            INNER JOIN (
+                SELECT host_name, MAX(snapshot_id) AS max_id
+                FROM host_metrics_snapshots
+                GROUP BY host_name
+            ) latest ON h.snapshot_id = latest.max_id
+            ORDER BY h.host_role ASC, h.host_name ASC
+            """
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        raw_ex = d.pop("extra_json", "{}")
+        try:
+            d["extra"] = json.loads(raw_ex) if raw_ex else {}
+        except Exception:
+            d["extra"] = {}
+        out.append(d)
+    return out
+
+
+def fetch_host_metrics_history(
+    host_name: Optional[str] = None,
+    limit: int = 36,
+    db_path: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    safe_limit = max(1, min(int(limit or 36), 240))
+    with _db_lock, get_connection(target_db) as conn:
+        if host_name and host_name.strip():
+            rows = conn.execute(
+                """
+                SELECT snapshot_id, host_name, host_role, cpu_percent, ram_percent, swap_percent,
+                       disk_percent, archives_size_mb, alerts_size_mb, load_avg_1m, reported_at
+                FROM host_metrics_snapshots
+                WHERE host_name = ?
+                ORDER BY snapshot_id DESC
+                LIMIT ?
+                """,
+                (host_name.strip(), safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT snapshot_id, host_name, host_role, cpu_percent, ram_percent, swap_percent,
+                       disk_percent, archives_size_mb, alerts_size_mb, load_avg_1m, reported_at
+                FROM host_metrics_snapshots
+                ORDER BY snapshot_id DESC
+                LIMIT ?
+                """,
+                (safe_limit,),
+            ).fetchall()
+    return [dict(r) for r in reversed(rows)]
+

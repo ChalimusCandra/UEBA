@@ -199,5 +199,199 @@ class WazuhAPIConnector:
                 "detail": f"Gagal menghubungi Wazuh API ({url}): {exc.__class__.__name__} ({err_msg}). Fallback ke SQLite.",
             }
 
+    def test_connection(self) -> Dict[str, Any]:
+        """Menguji autentikasi JWT langsung ke Wazuh Server REST API (:55000) secara real-time."""
+        url, user, _, _ = self._get_config()
+        if not self.is_configured():
+            return {
+                "connected": False,
+                "wazuh_api_url": url,
+                "wazuh_api_user": user,
+                "latency_ms": None,
+                "manager_version": None,
+                "running_daemons": 0,
+                "detail": "WAZUH_API_PASS belum dikonfigurasi di .env.",
+            }
+
+        t0 = time.perf_counter()
+        try:
+            self._obtain_jwt(force_refresh=True)
+            status_payload = self._request_json("GET", "/manager/status")
+            status_items = status_payload.get("data", {}).get("affected_items", [])
+            daemons = status_items[0] if status_items and isinstance(status_items[0], dict) else {}
+            running_cnt = sum(1 for v in daemons.values() if str(v).lower() == "running")
+
+            manager_version = None
+            try:
+                info_payload = self._request_json("GET", "/manager/info")
+                info_items = info_payload.get("data", {}).get("affected_items", [])
+                if info_items and isinstance(info_items[0], dict):
+                    manager_version = info_items[0].get("version")
+            except Exception:
+                manager_version = None
+
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            return {
+                "connected": True,
+                "wazuh_api_url": url,
+                "wazuh_api_user": user,
+                "latency_ms": elapsed_ms,
+                "manager_version": manager_version,
+                "running_daemons": running_cnt,
+                "daemons": daemons,
+                "detail": f"Terhubung ke Wazuh Manager {manager_version or ''} ({elapsed_ms} ms, {running_cnt} daemon aktif).".strip(),
+            }
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            err_msg = str(exc).strip().replace("\n", " ")[:160]
+            return {
+                "connected": False,
+                "wazuh_api_url": url,
+                "wazuh_api_user": user,
+                "latency_ms": elapsed_ms,
+                "manager_version": None,
+                "running_daemons": 0,
+                "detail": f"Gagal terhubung ke {url}: {exc.__class__.__name__} ({err_msg})",
+            }
+
+    def fetch_observability_snapshot(self, max_agents: int = 25) -> Dict[str, Any]:
+        """
+        Layer-1 Observability (Zero Extra Agent Installation):
+        Mengambil status daemon Wazuh Manager + spesifikasi hardware/OS Syscollector
+        per agent langsung dari Wazuh REST API (:55000).
+        """
+        url, _, _, _ = self._get_config()
+        if not self.is_configured():
+            return {
+                "configured": False,
+                "connected": False,
+                "wazuh_api_url": url,
+                "manager": {},
+                "syscollector_agents": [],
+                "detail": "WAZUH_API_PASS belum dikonfigurasi; data Layer-1 Wazuh tidak tersedia.",
+            }
+
+        try:
+            status_payload = self._request_json("GET", "/manager/status")
+            status_items = status_payload.get("data", {}).get("affected_items", [])
+            daemons = status_items[0] if status_items and isinstance(status_items[0], dict) else {}
+
+            info: Dict[str, Any] = {}
+            try:
+                info_payload = self._request_json("GET", "/manager/info")
+                info_items = info_payload.get("data", {}).get("affected_items", [])
+                if info_items and isinstance(info_items[0], dict):
+                    info = info_items[0]
+            except Exception:
+                info = {}
+
+            agents_payload = self._request_json("GET", "/agents", params={"limit": 500})
+            raw_agents = agents_payload.get("data", {}).get("affected_items", [])
+            syscollector_agents: List[Dict[str, Any]] = []
+
+            for ag in raw_agents:
+                num_id = str(ag.get("id", "")).strip()
+                if not num_id or num_id == "000":
+                    continue
+                if len(syscollector_agents) >= max_agents:
+                    break
+
+                ag_name = str(ag.get("name") or num_id).strip()
+                ag_status = str(ag.get("status") or "disconnected").lower()
+                ag_ip = str(ag.get("ip") or ag.get("registerIP") or "127.0.0.1")
+                groups = ag.get("group") or []
+                os_family = self._normalize_os(ag.get("os") or {}, groups=groups if isinstance(groups, list) else [])
+
+                hw: Dict[str, Any] = {}
+                sys_os: Dict[str, Any] = {}
+                try:
+                    hw_res = self._request_json("GET", f"/syscollector/{num_id}/hardware")
+                    hw_items = hw_res.get("data", {}).get("affected_items", [])
+                    if hw_items and isinstance(hw_items[0], dict):
+                        hw = hw_items[0]
+                except Exception:
+                    hw = {}
+
+                try:
+                    os_res = self._request_json("GET", f"/syscollector/{num_id}/os")
+                    os_items = os_res.get("data", {}).get("affected_items", [])
+                    if os_items and isinstance(os_items[0], dict):
+                        sys_os = os_items[0]
+                except Exception:
+                    sys_os = {}
+
+                cpu_obj = hw.get("cpu") if isinstance(hw.get("cpu"), dict) else {}
+                ram_obj = hw.get("ram") if isinstance(hw.get("ram"), dict) else {}
+                ram_total_kb = ram_obj.get("total")
+                ram_free_kb = ram_obj.get("free")
+                ram_usage_pct = ram_obj.get("usage")
+                ram_total_mb = round(float(ram_total_kb) / 1024.0, 1) if isinstance(ram_total_kb, (int, float)) else None
+                ram_free_mb = round(float(ram_free_kb) / 1024.0, 1) if isinstance(ram_free_kb, (int, float)) else None
+                ram_used_mb = (
+                    round(ram_total_mb - ram_free_mb, 1)
+                    if ram_total_mb is not None and ram_free_mb is not None
+                    else None
+                )
+                if ram_usage_pct is None and ram_total_mb and ram_used_mb is not None and ram_total_mb > 0:
+                    ram_usage_pct = round((ram_used_mb / ram_total_mb) * 100.0, 1)
+
+                os_raw = ag.get("os") if isinstance(ag.get("os"), dict) else {}
+                os_label = " ".join(
+                    p
+                    for p in [
+                        str(sys_os.get("os", {}).get("name") if isinstance(sys_os.get("os"), dict) else os_raw.get("name") or "").strip(),
+                        str(sys_os.get("os", {}).get("version") if isinstance(sys_os.get("os"), dict) else os_raw.get("version") or "").strip(),
+                    ]
+                    if p
+                ).strip() or os_family.upper()
+
+                syscollector_agents.append(
+                    {
+                        "wazuh_numeric_id": num_id,
+                        "agent_name": ag_name,
+                        "ip_address": ag_ip,
+                        "wazuh_status": ag_status,
+                        "os_family": os_family,
+                        "os_label": os_label,
+                        "architecture": sys_os.get("architecture") or os_raw.get("arch"),
+                        "cpu_name": cpu_obj.get("name"),
+                        "cpu_cores": cpu_obj.get("cores"),
+                        "cpu_mhz": cpu_obj.get("mhz"),
+                        "ram_total_mb": ram_total_mb,
+                        "ram_free_mb": ram_free_mb,
+                        "ram_used_mb": ram_used_mb,
+                        "ram_percent": float(ram_usage_pct) if isinstance(ram_usage_pct, (int, float)) else None,
+                        "board_serial": hw.get("board_serial"),
+                        "syscollector_scan_time": (hw.get("scan") or {}).get("time") if isinstance(hw.get("scan"), dict) else None,
+                        "syscollector_available": bool(hw or sys_os),
+                    }
+                )
+
+            return {
+                "configured": True,
+                "connected": True,
+                "wazuh_api_url": url,
+                "manager": {
+                    "version": info.get("version"),
+                    "type": info.get("type"),
+                    "max_agents": info.get("max_agents"),
+                    "daemons": daemons,
+                    "running_daemons": sum(1 for v in daemons.values() if str(v).lower() == "running"),
+                    "total_daemons": len(daemons),
+                },
+                "syscollector_agents": syscollector_agents,
+                "detail": f"Observability Wazuh API aktif ({len(syscollector_agents)} endpoint Syscollector).",
+            }
+        except Exception as exc:
+            err_msg = str(exc).strip().replace("\n", " ")[:150]
+            return {
+                "configured": True,
+                "connected": False,
+                "wazuh_api_url": url,
+                "manager": {},
+                "syscollector_agents": [],
+                "detail": f"Gagal mengambil metrik Wazuh API ({url}): {exc.__class__.__name__} ({err_msg})",
+            }
+
 
 wazuh_connector = WazuhAPIConnector()

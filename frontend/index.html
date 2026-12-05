@@ -454,9 +454,9 @@
     </div>
 
     <!-- Baris 2: Menu Navigasi Horizontal -->
-    <div class="border-t border-slate-100 bg-white">
-      <nav class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex items-center justify-between gap-4 overflow-x-auto topnav-scroll" aria-label="Navigasi Utama">
-        <div class="flex items-center gap-1.5">
+    <div class="border-t border-slate-100 bg-white relative">
+      <nav class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex flex-wrap items-center justify-between gap-4" aria-label="Navigasi Utama">
+        <div class="flex flex-wrap items-center gap-1.5">
           <button class="nav-link active" data-view="dashboard">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
             <span>Dashboard</span>
@@ -477,6 +477,28 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
             <span>Benchmark Model</span>
           </button>
+
+          <div id="sistem-nav-wrapper" class="relative">
+            <button id="btn-nav-sistem" type="button" class="nav-link" aria-haspopup="true" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>Sistem</span>
+              <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <div id="sistem-dropdown-menu" class="hidden absolute left-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-xl p-2 z-50">
+              <button type="button" data-view="settings" class="sistem-menu-item w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-50 transition flex flex-col gap-0.5 cursor-pointer">
+                <span class="text-[13.5px] font-semibold text-slate-900">Pengaturan Sistem</span>
+                <span class="text-[11.5px] text-slate-500">Kebijakan rules hot-reload &amp; koneksi .env</span>
+              </button>
+              <button type="button" data-view="apikeys" class="sistem-menu-item w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-50 transition flex flex-col gap-0.5 cursor-pointer">
+                <span class="text-[13.5px] font-semibold text-slate-900">Manajemen API Key</span>
+                <span class="text-[11.5px] text-slate-500">Zero-plaintext secret &amp; Service Key least-privilege</span>
+              </button>
+              <button type="button" data-view="resources" class="sistem-menu-item w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-50 transition flex flex-col gap-0.5 cursor-pointer">
+                <span class="text-[13.5px] font-semibold text-slate-900">Monitor Resource VM</span>
+                <span class="text-[11.5px] text-slate-500">CPU, RAM, Disk, Syscollector &amp; Heartbeat 60 dtk</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         <a id="nav-deploy-portal" href="http://127.0.0.1:3001" target="_blank" rel="noopener" class="nav-link shrink-0 border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700">
@@ -532,7 +554,7 @@
             </select>
             <label class="field flex items-center gap-2.5 cursor-pointer select-none text-slate-600">
               <input id="toggle-poll" type="checkbox" class="accent-blue-600 rounded" checked />
-              <span>Auto-refresh 3 dtk</span>
+              <span id="toggle-poll-label">Auto-refresh 15 dtk</span>
             </label>
             <button id="btn-refresh" class="btn btn-primary">Muat Ulang</button>
           </div>
@@ -543,6 +565,13 @@
               <span class="text-blue-700 font-bold">×</span>
             </button>
           </div>
+        </div>
+
+        <!-- SUB-NAVIGASI MODUL SISTEM (Tampil hanya saat tab Sistem aktif) -->
+        <div id="sistem-subnav" class="hidden flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+          <button type="button" data-view="settings" class="btn btn-sm sistem-subtab">Pengaturan Sistem</button>
+          <button type="button" data-view="apikeys" class="btn btn-sm sistem-subtab">Manajemen API Key</button>
+          <button type="button" data-view="resources" class="btn btn-sm sistem-subtab">Monitor Resource VM</button>
         </div>
 
         <!-- VIEW: DASHBOARD -->
@@ -1140,6 +1169,374 @@
           </div>
         </section>
 
+        <!-- VIEW 6: PENGATURAN SISTEM (6.3.1) -->
+        <section id="view-settings" class="view hidden space-y-8">
+          <div id="settings-env-banner" class="panel p-5 flex flex-wrap items-center justify-between gap-4 bg-slate-50/70">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <span class="text-sm font-bold text-slate-900">Mode Lingkungan Server:</span>
+                <span id="settings-app-env-badge" class="sev sev-normal">LAB</span>
+                <span id="settings-lock-badge" class="hidden sev sev-warning">READ-ONLY LOCKED</span>
+                <span id="settings-reset-badge" class="sev border-slate-200 bg-white text-slate-700">Reset: Diizinkan</span>
+              </div>
+              <p class="text-xs text-slate-500">
+                Parameter sensitif server (<span class="mono">APP_ENV</span>, <span class="mono">ALLOW_SYSTEM_RESET</span>, <span class="mono">UEBA_JWT_SECRET</span>, path DB) dikunci permanen dan hanya dapat diubah langsung melalui berkas sistem di server.
+              </p>
+            </div>
+            <button id="btn-reload-settings" type="button" class="btn btn-sm">Muat Ulang Konfigurasi</button>
+          </div>
+
+          <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
+            <!-- Kebijakan Operasional & Deteksi -->
+            <div class="panel p-7 space-y-5">
+              <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 class="panel-title">Kebijakan Operasional &amp; Deteksi</h2>
+                  <p class="panel-sub mt-0.5">Memperbarui <span class="mono">config/ueba_rules.json</span> dengan hot-reload seketika tanpa restart backend.</p>
+                </div>
+                <span id="settings-rules-version" class="sev border-blue-200 bg-blue-50 text-blue-700">--</span>
+              </div>
+              <form id="form-settings-policies" class="space-y-4">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">Jam Kerja Mulai (0–23.5)</span>
+                    <input id="set-bh-start" type="number" step="0.5" min="0" max="23.5" required class="field w-full mt-1.5 mono" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">Jam Kerja Selesai (0.5–24)</span>
+                    <input id="set-bh-end" type="number" step="0.5" min="0.5" max="24" required class="field w-full mt-1.5 mono" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">High-Impact Z-Threshold</span>
+                    <input id="set-high-z" type="number" step="0.1" min="1" max="10" required class="field w-full mt-1.5 mono" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">Benign Guard Max Score</span>
+                    <input id="set-benign-max" type="number" step="0.5" min="10" max="95" required class="field w-full mt-1.5 mono" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">Brute-Force Failed Threshold</span>
+                    <input id="set-bf-thresh" type="number" step="1" min="1" max="100" required class="field w-full mt-1.5 mono" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">Low-Volume Event Threshold</span>
+                    <input id="set-low-vol" type="number" step="1" min="1" max="500" required class="field w-full mt-1.5 mono" />
+                  </label>
+                </div>
+                <label class="block">
+                  <span class="text-xs font-semibold text-slate-700">Panjang Maksimal Command Line (Scrubber/Audit)</span>
+                  <input id="set-max-cmd" type="number" step="10" min="50" max="10000" required class="field w-full mt-1.5 mono" />
+                </label>
+                <div class="pt-2 flex justify-end">
+                  <button id="btn-save-policies" type="submit" class="btn btn-primary">Simpan &amp; Hot-Reload Kebijakan</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- Konektivitas Wazuh & Endpoint Non-Secret -->
+            <div class="panel p-7 space-y-5">
+              <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 class="panel-title">Konektivitas Wazuh &amp; Endpoint (.env Non-Secret)</h2>
+                  <p class="panel-sub mt-0.5">Nilai password/token disimpan terpisah pada menu <strong class="text-slate-700">Manajemen API Key</strong>.</p>
+                </div>
+                <button id="btn-test-wazuh" type="button" class="btn btn-sm">Uji Koneksi Wazuh API</button>
+              </div>
+              <div id="wazuh-test-result" class="hidden p-3.5 rounded-xl text-xs border"></div>
+              <form id="form-settings-connectivity" class="space-y-4">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label class="block sm:col-span-2">
+                    <span class="text-xs font-semibold text-slate-700">WAZUH_API_URL</span>
+                    <input id="set-wazuh-url" type="text" class="field w-full mt-1.5 mono" placeholder="https://100.x.x.x:55000" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">WAZUH_API_USER</span>
+                    <input id="set-wazuh-user" type="text" class="field w-full mt-1.5 mono" placeholder="wazuh-wui" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">WAZUH_VERIFY_SSL</span>
+                    <select id="set-wazuh-ssl" class="field w-full mt-1.5 mono">
+                      <option value="false">false (Self-Signed Lab)</option>
+                      <option value="true">true (Verifikasi Sertifikat Ketat)</option>
+                    </select>
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">WAZUH_MANAGER_TAILSCALE_IP</span>
+                    <input id="set-wazuh-ts" type="text" class="field w-full mt-1.5 mono" placeholder="100.x.x.x" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">WAZUH_MANAGER_PUBLIC_HOST</span>
+                    <input id="set-wazuh-pub" type="text" class="field w-full mt-1.5 mono" placeholder="siem.domain.com" />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">TELEGRAM_CHAT_ID</span>
+                    <input id="set-tg-chat" type="text" class="field w-full mt-1.5 mono" placeholder="-100..." />
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">PUBLIC_API_BASE_URL</span>
+                    <input id="set-pub-api" type="text" class="field w-full mt-1.5 mono" placeholder="https://ueba.domain.com" />
+                  </label>
+                </div>
+                <div class="pt-2 flex justify-end">
+                  <button id="btn-save-connectivity" type="submit" class="btn btn-primary">Simpan Konektivitas</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Preferensi Tampilan Dashboard -->
+          <div class="panel p-7">
+            <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
+              <div>
+                <h2 class="panel-title">Preferensi Dashboard SOC</h2>
+                <p class="panel-sub mt-0.5">Mengatur interval pembaruan polling otomatis dan tampilan baris simulasi baseline di dashboard.</p>
+              </div>
+            </div>
+            <form id="form-settings-prefs" class="grid grid-cols-1 md:grid-cols-3 gap-5 items-end">
+              <label class="block">
+                <span class="text-xs font-semibold text-slate-700">Interval Auto-Refresh Telemetri</span>
+                <select id="set-pref-refresh" class="field w-full mt-1.5 mono">
+                  <option value="5000">5 detik</option>
+                  <option value="10000">10 detik</option>
+                  <option value="15000">15 detik (Rekomendasi)</option>
+                  <option value="30000">30 detik</option>
+                  <option value="60000">60 detik</option>
+                </select>
+              </label>
+              <label class="block">
+                <span class="text-xs font-semibold text-slate-700">Interval Sinkronisasi Live Wazuh</span>
+                <select id="set-pref-livesync" class="field w-full mt-1.5 mono">
+                  <option value="10000">10 detik</option>
+                  <option value="30000">30 detik (Hemat VM)</option>
+                  <option value="60000">60 detik</option>
+                  <option value="120000">120 detik</option>
+                </select>
+              </label>
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <label class="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer select-none">
+                  <input id="set-pref-seed" type="checkbox" class="accent-blue-600 rounded w-4 h-4" checked />
+                  <span>Tampilkan event baseline simulasi</span>
+                </label>
+                <button id="btn-save-prefs" type="submit" class="btn btn-primary">Simpan Preferensi</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Audit Trail Perubahan Pengaturan -->
+          <div class="panel overflow-hidden">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Riwayat Audit Perubahan Sistem</div>
+                <div class="panel-sub mt-0.5">Setiap perubahan aturan, konektivitas, maupun rotasi kunci dicatat tanpa menyimpan plaintext rahasia.</div>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="tbl">
+                <thead>
+                  <tr><th>Waktu (UTC)</th><th>Aktor</th><th>Aksi</th><th>Target</th><th>Ringkasan</th></tr>
+                </thead>
+                <tbody id="tbody-settings-audit">
+                  <tr><td colspan="5" class="text-center text-slate-500 py-8">Memuat riwayat audit sistem...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 7: MANAJEMEN API KEY AMAN (6.3.2) -->
+        <section id="view-apikeys" class="view hidden space-y-8">
+          <div class="panel p-5 bg-blue-50/50 border-blue-200 flex flex-wrap items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="text-sm font-bold text-slate-900">Kebijakan Zero-Plaintext Secret</div>
+              <p class="text-xs text-slate-600 leading-relaxed max-w-3xl">
+                Server tidak pernah mengirimkan nilai plaintext API key atau token lewat endpoint <span class="mono">GET</span>. Kunci lingkungan (.env) hanya menampilkan fingerprint tersamar dan dirotasi secara <em>write-only</em>, sedangkan <strong>Service API Key</strong> internal hanya menyimpan hash SHA-256 dan hanya ditampilkan sekali saat pembuatan (<em>Show-Once</em>).
+              </p>
+            </div>
+            <button id="btn-refresh-apikeys" type="button" class="btn btn-sm bg-white">Segarkan Inventaris</button>
+          </div>
+
+          <!-- Inventaris Environment Keys -->
+          <div class="panel overflow-hidden">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Inventaris Kunci Integrasi &amp; Secret (.env)</div>
+                <div class="panel-sub mt-0.5">Status konfigurasi, fingerprint SHA-256, dan rotasi write-only tanpa membocorkan kunci lama.</div>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="tbl">
+                <thead>
+                  <tr><th>Variabel</th><th>Cakupan Hak Akses</th><th>Nilai Tersamar / Fingerprint</th><th>Status</th><th class="text-right">Aksi</th></tr>
+                </thead>
+                <tbody id="tbody-env-keys">
+                  <tr><td colspan="5" class="text-center text-slate-500 py-8">Memuat inventaris secret...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Service API Keys (Internal Least-Privilege) -->
+          <div class="panel overflow-hidden">
+            <div class="panel-head">
+              <div>
+                <div class="panel-title">Service API Keys Internal (Least-Privilege)</div>
+                <div class="panel-sub mt-0.5">Buat kunci terbatas untuk skrip monitoring VM (<span class="mono">host_metrics_only</span>) atau collector log tanpa memaparkan kunci master admin.</div>
+              </div>
+            </div>
+            <div class="p-6 border-b border-slate-100 bg-slate-50/50">
+              <form id="form-create-svckey" class="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                <label class="block">
+                  <span class="text-xs font-semibold text-slate-700">Nama Klien / VM</span>
+                  <input id="svckey-name" type="text" required minlength="2" maxlength="80" class="field w-full mt-1.5" placeholder="mis. vps-wazuh-heartbeat" />
+                </label>
+                <label class="block">
+                  <span class="text-xs font-semibold text-slate-700">Scope Izin Minimal</span>
+                  <select id="svckey-scope" class="field w-full mt-1.5">
+                    <option value="host_metrics_only">host_metrics_only — Hanya /system/host-metrics (60s)</option>
+                    <option value="collector_ingest">collector_ingest — /detect/evaluate &amp; /host-metrics</option>
+                  </select>
+                </label>
+                <div>
+                  <button id="btn-create-svckey" type="submit" class="btn btn-primary w-full">Generate Service Key (Show-Once)</button>
+                </div>
+              </form>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="tbl">
+                <thead>
+                  <tr><th>Nama</th><th>Scope</th><th>Prefix Tersamar</th><th>Terakhir Dipakai</th><th>Status</th><th class="text-right">Aksi</th></tr>
+                </thead>
+                <tbody id="tbody-service-keys">
+                  <tr><td colspan="6" class="text-center text-slate-500 py-8">Memuat daftar service keys...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 8: MONITOR TRANSPARANSI RESOURCE VM (6.3.3 DAY-2 OBSERVABILITY) -->
+        <section id="view-resources" class="view hidden space-y-8">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div class="text-xs text-slate-500 flex items-center gap-3">
+              <span id="resources-last-updated" class="mono">Terakhir dimuat: --</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2.5">
+              <button id="btn-toggle-hb-guide" type="button" class="btn btn-sm">Panduan Heartbeat (60 dtk)</button>
+              <button id="btn-refresh-resources" type="button" class="btn btn-primary btn-sm">Segarkan Metrik</button>
+            </div>
+          </div>
+
+          <div id="heartbeat-guide-card" class="hidden panel p-6 bg-slate-50 space-y-3 text-xs text-slate-700 leading-relaxed">
+            <div class="flex items-center justify-between">
+              <span class="text-sm font-bold text-slate-900">Cara Mengaktifkan Layer-2 Heartbeat (60 Detik)</span>
+              <span class="sev border-blue-200 bg-blue-50 text-blue-700">Zero Python Dependency</span>
+            </div>
+            <p>Salin skrip <span class="mono font-semibold">infra/monitoring/ueba_host_heartbeat.sh</span> ke VPS Wazuh Manager atau VM Linux (<span class="mono">LIN-AZURE-01</span>), lalu atur <span class="mono">/etc/ueba-heartbeat.env</span> memakai Service API Key ber-scope <span class="mono">host_metrics_only</span> dari menu <strong>Manajemen API Key</strong>:</p>
+            <pre class="mono text-[11.5px] bg-white border border-slate-200 rounded-xl p-4 overflow-x-auto text-slate-800">UEBA_API_BASE="https://ueba-api-anda"
+UEBA_METRICS_API_KEY="ueba_svc_KUNCI_DARI_SHOW_ONCE"
+UEBA_HOST_ROLE="wazuh_manager"
+# Cron setiap 60 detik:
+* * * * * /usr/local/bin/ueba_host_heartbeat.sh</pre>
+          </div>
+
+          <!-- Peringatan Kapasitas Day-2 -->
+          <div id="resources-alerts-box" class="space-y-2.5"></div>
+
+          <!-- Layer 1A: Backend FastAPI Host (psutil) -->
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Layer 1A · Node Backend UEBA (<span class="mono">psutil</span> Real-Time)</h2>
+              <span id="res-local-host-label" class="mono text-xs text-slate-500">--</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              <div class="kpi-card">
+                <div class="kpi-accent bg-blue-500"></div>
+                <div class="stat-label">Pemakaian CPU Backend</div>
+                <div id="res-local-cpu" class="stat-value mt-2 text-slate-900">--%</div>
+                <div id="res-local-cpu-sub" class="stat-hint">Cores: --</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-accent bg-indigo-500"></div>
+                <div class="stat-label">Pemakaian RAM Backend</div>
+                <div id="res-local-ram" class="stat-value mt-2 text-slate-900">--%</div>
+                <div id="res-local-ram-sub" class="stat-hint">-- / -- MB</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-accent bg-emerald-500"></div>
+                <div class="stat-label">Kapasitas Disk Backend</div>
+                <div id="res-local-disk" class="stat-value mt-2 text-slate-900">--%</div>
+                <div id="res-local-disk-sub" class="stat-hint">-- / -- GB</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-accent bg-slate-500"></div>
+                <div class="stat-label">Database SQLite &amp; Uptime</div>
+                <div id="res-local-db" class="stat-value mt-2 text-slate-900">-- MB</div>
+                <div id="res-local-uptime" class="stat-hint">Uptime: --</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Layer 1B: Wazuh Manager Status & Syscollector -->
+          <div class="grid grid-cols-1 xl:grid-cols-3 gap-6">
+            <div class="panel p-6 space-y-4">
+              <div class="flex items-start justify-between gap-3">
+                <div>
+                  <div class="panel-title">Daemon Wazuh Manager</div>
+                  <div id="res-wazuh-meta" class="panel-sub mt-0.5">--</div>
+                </div>
+                <span id="res-wazuh-badge" class="sev border-slate-200 bg-slate-100 text-slate-600">--</span>
+              </div>
+              <div id="res-wazuh-daemons" class="flex flex-wrap gap-2">
+                <span class="text-xs text-slate-500">Memuat status daemon Wazuh...</span>
+              </div>
+            </div>
+
+            <div class="panel overflow-hidden xl:col-span-2">
+              <div class="panel-head">
+                <div>
+                  <div class="panel-title">Layer 1B · Inventaris Hardware Syscollector (<span class="mono">:55000</span>)</div>
+                  <div class="panel-sub mt-0.5">Metrik spesifikasi CPU, RAM, dan OS dari endpoint nyata tanpa memasang skrip tambahan.</div>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead>
+                    <tr><th>Endpoint</th><th>Status</th><th>Sistem Operasi</th><th>CPU / Cores</th><th>RAM Terpakai</th></tr>
+                  </thead>
+                  <tbody id="tbody-syscollector">
+                    <tr><td colspan="5" class="text-center text-slate-500 py-8">Memuat inventaris Syscollector...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Layer 2: Host Heartbeats & Tren Chart -->
+          <div class="space-y-4">
+            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Layer 2 · Host Heartbeat Ringan (60 Detik) &amp; Ukuran Log Wazuh</h2>
+            <div id="heartbeat-hosts-grid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              <div class="panel p-6 text-sm text-slate-500 md:col-span-2 xl:col-span-3 text-center">
+                Belum ada laporan heartbeat eksternal (<span class="mono">POST /api/v1/system/host-metrics</span>). Gunakan panduan di atas untuk menghubungkan VPS Wazuh / VM Linux.
+              </div>
+            </div>
+
+            <div class="panel p-6 space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <div class="panel-title">Tren Pemakaian Resource Historis</div>
+                  <div class="panel-sub mt-0.5">Grafik CPU %, RAM %, dan Disk % berdasarkan snapshot heartbeat tersimpan.</div>
+                </div>
+                <select id="res-history-host" class="field min-w-[200px] mono">
+                  <option value="">Otomatis (Host Pertama)</option>
+                </select>
+              </div>
+              <div class="h-[240px]">
+                <canvas id="resourceTrendChart"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
+
       <!-- FOOTER REFERENSI RINGKAS -->
       <footer class="pt-6 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
         <div class="flex flex-wrap items-center gap-4">
@@ -1312,10 +1709,77 @@
     </div>
   </div>
 
+  <!-- MODAL SHOW-ONCE SERVICE API KEY -->
+  <div id="modal-show-once" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-lg shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Service API Key Baru Dibuat (Show-Once)</div>
+          <div id="show-once-meta" class="panel-sub mt-0.5">--</div>
+        </div>
+        <button id="btn-close-show-once-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+      </div>
+      <div class="p-6 space-y-4 text-sm text-slate-600">
+        <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 leading-relaxed">
+          Salin dan simpan kunci ini sekarang. Server hanya menyimpan hash <strong>SHA-256</strong> sehingga kunci plaintext tidak akan pernah dapat ditampilkan kembali setelah jendela ini ditutup.
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="show-once-plaintext" type="text" readonly class="field w-full mono text-xs bg-slate-50 select-all" />
+          <button id="btn-copy-show-once" type="button" class="btn btn-primary shrink-0">Salin</button>
+        </div>
+      </div>
+      <div class="px-6 py-4 border-t border-slate-200 flex justify-end">
+        <button id="btn-close-show-once" type="button" class="btn">Saya Sudah Menyalinnya</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ROTASI WRITE-ONLY ENV SECRET -->
+  <div id="modal-rotate-env" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-md shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Rotasi Secret (.env Write-Only)</div>
+          <div id="rotate-env-label" class="panel-sub mono mt-0.5">--</div>
+        </div>
+        <button id="btn-cancel-rotate-env-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+      </div>
+      <form id="form-rotate-env" class="p-6 space-y-4">
+        <input id="rotate-env-var" type="hidden" />
+        <p class="text-xs text-slate-500 leading-relaxed">
+          Masukkan nilai secret pengganti yang kuat (minimal 8 karakter). Secret lama tidak pernah ditampilkan dan akan langsung diganti pada <span class="mono">.env</span> serta memori backend.
+        </p>
+        <label class="block">
+          <span class="text-xs font-semibold text-slate-700">Secret Baru</span>
+          <input id="rotate-env-value" type="password" required minlength="8" autocomplete="new-password" class="field w-full mt-1.5 mono" placeholder="Masukkan kunci baru..." />
+        </label>
+        <div class="pt-2 flex justify-end gap-2.5">
+          <button id="btn-cancel-rotate-env" type="button" class="btn">Batal</button>
+          <button id="btn-submit-rotate-env" type="submit" class="btn btn-primary">Simpan Secret Baru</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL KONFIRMASI SERVICE KEY ACTION (ROTATE / REVOKE TANPA BROWSER CONFIRM) -->
+  <div id="modal-confirm-svckey" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-md shadow-2xl">
+      <div class="panel-head">
+        <div id="svckey-confirm-title" class="panel-title text-slate-900">Konfirmasi Aksi Service Key</div>
+        <button id="btn-cancel-svckey-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+      </div>
+      <div id="svckey-confirm-body" class="p-6 text-sm text-slate-600 leading-relaxed">--</div>
+      <div class="px-6 py-4 border-t border-slate-200 flex justify-end gap-2.5">
+        <button id="btn-cancel-svckey" type="button" class="btn">Batal</button>
+        <button id="btn-exec-svckey" type="button" class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold">Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- TOAST CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.4.2-os-logos"></script>
+  <script src="./app.js?v=3.5.0-sysadmin"></script>
 </body>
 </html>
