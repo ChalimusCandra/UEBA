@@ -62,10 +62,10 @@
     .nav-link {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 9px 14px;
+      gap: 6px;
+      padding: 8px 12px;
       border-radius: 10px;
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 500;
       color: var(--text-secondary);
       white-space: nowrap;
@@ -454,9 +454,9 @@
     </div>
 
     <!-- Baris 2: Menu Navigasi Horizontal -->
-    <div class="border-t border-slate-100 bg-white relative">
-      <nav class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex flex-wrap items-center justify-between gap-4" aria-label="Navigasi Utama">
-        <div class="flex flex-wrap items-center gap-1.5">
+    <div class="border-t border-slate-100 bg-white">
+      <nav class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex flex-wrap items-center justify-between gap-3" aria-label="Navigasi Utama">
+        <div class="flex flex-wrap items-center gap-1">
           <button class="nav-link active" data-view="dashboard">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
             <span>Dashboard</span>
@@ -478,27 +478,20 @@
             <span>Benchmark Model</span>
           </button>
 
-          <div id="sistem-nav-wrapper" class="relative">
-            <button id="btn-nav-sistem" type="button" class="nav-link" aria-haspopup="true" aria-expanded="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-              <span>Sistem</span>
-              <svg class="w-3.5 h-3.5 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-            <div id="sistem-dropdown-menu" class="hidden absolute left-0 mt-2 w-72 rounded-2xl bg-white border border-slate-200 shadow-xl p-2 z-50">
-              <button type="button" data-view="settings" class="sistem-menu-item w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-50 transition flex flex-col gap-0.5 cursor-pointer">
-                <span class="text-[13.5px] font-semibold text-slate-900">Pengaturan Sistem</span>
-                <span class="text-[11.5px] text-slate-500">Kebijakan rules hot-reload &amp; koneksi .env</span>
-              </button>
-              <button type="button" data-view="apikeys" class="sistem-menu-item w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-50 transition flex flex-col gap-0.5 cursor-pointer">
-                <span class="text-[13.5px] font-semibold text-slate-900">Manajemen API Key</span>
-                <span class="text-[11.5px] text-slate-500">Zero-plaintext secret &amp; Service Key least-privilege</span>
-              </button>
-              <button type="button" data-view="resources" class="sistem-menu-item w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-slate-50 transition flex flex-col gap-0.5 cursor-pointer">
-                <span class="text-[13.5px] font-semibold text-slate-900">Monitor Resource VM</span>
-                <span class="text-[11.5px] text-slate-500">CPU, RAM, Disk, Syscollector &amp; Heartbeat 60 dtk</span>
-              </button>
-            </div>
-          </div>
+          <span class="hidden sm:inline-block h-5 w-px bg-slate-200 mx-1" aria-hidden="true"></span>
+
+          <button class="nav-link" data-view="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Pengaturan</span>
+          </button>
+          <button class="nav-link" data-view="apikeys">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <span>API Key</span>
+          </button>
+          <button class="nav-link" data-view="resources">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span>Resource VM</span>
+          </button>
         </div>
 
         <a id="nav-deploy-portal" href="http://127.0.0.1:3001" target="_blank" rel="noopener" class="nav-link shrink-0 border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700">
@@ -565,13 +558,6 @@
               <span class="text-blue-700 font-bold">×</span>
             </button>
           </div>
-        </div>
-
-        <!-- SUB-NAVIGASI MODUL SISTEM (Tampil hanya saat tab Sistem aktif) -->
-        <div id="sistem-subnav" class="hidden flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-          <button type="button" data-view="settings" class="btn btn-sm sistem-subtab">Pengaturan Sistem</button>
-          <button type="button" data-view="apikeys" class="btn btn-sm sistem-subtab">Manajemen API Key</button>
-          <button type="button" data-view="resources" class="btn btn-sm sistem-subtab">Monitor Resource VM</button>
         </div>
 
         <!-- VIEW: DASHBOARD -->
@@ -1780,6 +1766,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.5.0-sysadmin"></script>
+  <script src="./app.js?v=3.5.1-headbar"></script>
 </body>
 </html>

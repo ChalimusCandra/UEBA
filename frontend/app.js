@@ -561,19 +561,9 @@ function syncSeverityChip() {
 }
 
 // ============================================================================
-// 1. NAVIGASI SIDENAV, HEADER KONTEKSTUAL & FLYOUT (RINGKASAN vs JSON)
+// 1. NAVIGASI HEAD BAR, HEADER KONTEKSTUAL & FLYOUT (RINGKASAN vs JSON)
 // ============================================================================
-const SISTEM_VIEWS = new Set(["settings", "apikeys", "resources"]);
-
-function closeSistemDropdown() {
-  const menu = document.getElementById("sistem-dropdown-menu");
-  const btn = document.getElementById("btn-nav-sistem");
-  if (menu) menu.classList.add("hidden");
-  if (btn) btn.setAttribute("aria-expanded", "false");
-}
-
 function switchView(viewName) {
-  closeSistemDropdown();
   document.querySelectorAll(".view").forEach(sec => sec.classList.add("hidden"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
@@ -583,16 +573,6 @@ function switchView(viewName) {
   });
   document.querySelectorAll(".tab[data-view]").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
-  });
-
-  const isSistem = SISTEM_VIEWS.has(viewName);
-  const sistemBtn = document.getElementById("btn-nav-sistem");
-  if (sistemBtn) sistemBtn.classList.toggle("active", isSistem);
-  const subnav = document.getElementById("sistem-subnav");
-  if (subnav) subnav.classList.toggle("hidden", !isSistem);
-  document.querySelectorAll(".sistem-subtab[data-view]").forEach(btn => {
-    const active = btn.getAttribute("data-view") === viewName;
-    btn.classList.toggle("btn-primary", active);
   });
 
   const crumb = document.getElementById("crumb-current");
@@ -649,23 +629,6 @@ function initNavigation() {
   document.querySelectorAll("[data-view]").forEach(btn => {
     btn.addEventListener("click", () => switchView(btn.getAttribute("data-view")));
   });
-
-  const sistemBtn = document.getElementById("btn-nav-sistem");
-  const sistemMenu = document.getElementById("sistem-dropdown-menu");
-  if (sistemBtn && sistemMenu) {
-    sistemBtn.addEventListener("click", e => {
-      e.stopPropagation();
-      const willOpen = sistemMenu.classList.contains("hidden");
-      sistemMenu.classList.toggle("hidden", !willOpen);
-      sistemBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-    });
-    document.addEventListener("click", e => {
-      const wrapper = document.getElementById("sistem-nav-wrapper");
-      if (wrapper && !wrapper.contains(e.target)) {
-        closeSistemDropdown();
-      }
-    });
-  }
 
   const sidenav = document.getElementById("sidenav");
   const toggleBtn = document.getElementById("btn-toggle-nav");
@@ -2907,11 +2870,18 @@ async function syncRuntimeSettingsSilent() {
   }
 }
 
+function formatSystemEndpointError(res, data) {
+  if (res && res.status === 404) {
+    return `Endpoint Bagian 6.3 belum aktif di server backend (${API_BASE}). Pull pembaruan terbaru & restart uvicorn di server backend.`;
+  }
+  return (data && data.detail) || `HTTP ${res?.status || "?"}`;
+}
+
 async function loadSystemSettings() {
   try {
     const res = await apiFetch(`${API_BASE}/system/settings?audit_limit=25`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(formatSystemEndpointError(res, data));
 
     const locked = Boolean(data.read_only_locked);
     const appEnv = String(data.app_env || "lab").toUpperCase();
@@ -3134,7 +3104,7 @@ async function loadApiKeysInventory() {
   try {
     const res = await apiFetch(`${API_BASE}/system/api-keys`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(formatSystemEndpointError(res, data));
     renderEnvKeysTable(data.environment_keys || [], Boolean(data.read_only_locked));
     renderServiceKeysTable(data.service_keys || []);
   } catch (err) {
@@ -3413,7 +3383,7 @@ async function loadSystemResources(silent = false) {
     const qs = selHost ? `?host_name=${encodeURIComponent(selHost)}&history_limit=36` : "?history_limit=36";
     const res = await apiFetch(`${API_BASE}/system/resources${qs}`);
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    if (!res.ok) throw new Error(formatSystemEndpointError(res, data));
 
     const updatedEl = document.getElementById("resources-last-updated");
     if (updatedEl) {
