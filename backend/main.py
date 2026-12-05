@@ -16,6 +16,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -136,6 +137,46 @@ load_dotenv(SYSTEM_ROOT / ".env", override=False)
 APP_STARTED_AT = time.time()
 engine = UEBAInferenceEngine()
 telegram_bot = TelegramTwoWayBot(api_base_url="http://127.0.0.1:8000")
+_local_metrics_stop = threading.Event()
+
+
+def _record_local_host_snapshot(metrics: Optional[Dict[str, Any]] = None) -> None:
+    try:
+        m = metrics or collect_local_host_metrics(APP_STARTED_AT, db_path=DB_PATH)
+        save_host_metrics_snapshot(
+            {
+                "host_name": m.get("host_name") or "ueba-backend",
+                "host_role": m.get("host_role") or "ueba_backend",
+                "os_family": m.get("os_family") or "linux",
+                "cpu_percent": m.get("cpu_percent"),
+                "cpu_cores": m.get("cpu_cores"),
+                "ram_used_mb": m.get("ram_used_mb"),
+                "ram_total_mb": m.get("ram_total_mb"),
+                "ram_percent": m.get("ram_percent"),
+                "swap_used_mb": m.get("swap_used_mb"),
+                "swap_total_mb": m.get("swap_total_mb"),
+                "swap_percent": m.get("swap_percent"),
+                "disk_used_gb": m.get("disk_used_gb"),
+                "disk_total_gb": m.get("disk_total_gb"),
+                "disk_percent": m.get("disk_percent"),
+                "archives_size_mb": m.get("archives_size_mb"),
+                "alerts_size_mb": m.get("alerts_size_mb"),
+                "db_size_mb": m.get("db_size_mb"),
+                "uptime_sec": m.get("uptime_sec"),
+                "load_avg_1m": m.get("load_avg_1m"),
+                "reported_by": "local_sampler_60s",
+            },
+            db_path=DB_PATH,
+        )
+    except Exception:
+        pass
+
+
+def _local_metrics_sampler_loop() -> None:
+    while not _local_metrics_stop.is_set():
+        _record_local_host_snapshot()
+        if _local_metrics_stop.wait(60.0):
+            break
 
 
 @asynccontextmanager
@@ -144,7 +185,15 @@ async def lifespan(app: FastAPI):
     engine.load()
     ensure_seeded(engine, db_path=DB_PATH)
     telegram_bot.start()
+    _local_metrics_stop.clear()
+    metrics_thread = threading.Thread(
+        target=_local_metrics_sampler_loop,
+        name="ueba-local-metrics-sampler",
+        daemon=True,
+    )
+    metrics_thread.start()
     yield
+    _local_metrics_stop.set()
     telegram_bot.stop()
 
 
@@ -1337,9 +1386,26 @@ def ingest_host_metrics_heartbeat(
 def get_system_resources_observability(
     host_name: Optional[str] = Query(default=None),
     history_limit: int = Query(default=36, ge=5, le=120),
+    record_local: bool = Query(default=False),
 ):
-    """Menggabungkan Layer-1 (psutil + Wazuh Syscollector/Manager) & Layer-2 (Heartbeat 60s)."""
+    """Menggabungkan Layer-1 (Backend + Wazuh Syscollector/Manager) & Layer-2 (Heartbeat 60s & Riwayat Tren)."""
     local_backend = collect_local_host_metrics(APP_STARTED_AT, db_path=DB_PATH)
+    if record_local:
+        existing_hb = fetch_latest_host_metrics(db_path=DB_PATH)
+        local_name = str(local_backend.get("host_name") or "")
+        matching = next((h for h in existing_hb if h.get("host_name") == local_name), None)
+        should_record = matching is None
+        if matching and matching.get("reported_at"):
+            try:
+                last_dt = datetime.fromisoformat(str(matching["reported_at"]).replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                should_record = (datetime.now(timezone.utc) - last_dt).total_seconds() >= 10.0
+            except Exception:
+                should_record = True
+        if should_record:
+            _record_local_host_snapshot(local_backend)
+
     wazuh_obs = wazuh_connector.fetch_observability_snapshot()
     heartbeats = fetch_latest_host_metrics(db_path=DB_PATH)
     alerts = evaluate_resource_alerts(local_backend, heartbeats)

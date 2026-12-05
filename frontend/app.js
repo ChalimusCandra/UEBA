@@ -3385,7 +3385,9 @@ async function loadSystemResources(silent = false) {
   try {
     lastResourcesFetchAt = Date.now();
     const selHost = document.getElementById("res-history-host")?.value || "";
-    const qs = selHost ? `?host_name=${encodeURIComponent(selHost)}&history_limit=36` : "?history_limit=36";
+    const qs = selHost
+      ? `?host_name=${encodeURIComponent(selHost)}&history_limit=36&record_local=1`
+      : "?history_limit=36&record_local=1";
     const res = await apiFetch(`${API_BASE}/system/resources${qs}`);
     const data = await res.json();
     if (!res.ok) throw new Error(formatSystemEndpointError(res, data));
@@ -3591,6 +3593,7 @@ function renderResourceTrendChart(history, hostName) {
 
   if (resourceTrendChartInstance) {
     resourceTrendChartInstance.data.labels = labels;
+    resourceTrendChartInstance.data.datasets[0].label = `CPU % (${hostName || "Host"})`;
     resourceTrendChartInstance.data.datasets[0].data = cpuPts;
     resourceTrendChartInstance.data.datasets[1].data = ramPts;
     resourceTrendChartInstance.data.datasets[2].data = diskPts;
@@ -3603,9 +3606,9 @@ function renderResourceTrendChart(history, hostName) {
     data: {
       labels,
       datasets: [
-        { label: `CPU % (${hostName || "Host"})`, data: cpuPts, borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,0.08)", tension: 0.25, pointRadius: 2.5 },
-        { label: "RAM %", data: ramPts, borderColor: "#4f46e5", backgroundColor: "rgba(79,70,229,0.08)", tension: 0.25, pointRadius: 2.5 },
-        { label: "Disk %", data: diskPts, borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.06)", tension: 0.25, pointRadius: 2.5 }
+        { label: `CPU % (${hostName || "Host"})`, data: cpuPts, borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,0.08)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 },
+        { label: "RAM %", data: ramPts, borderColor: "#4f46e5", backgroundColor: "rgba(79,70,229,0.08)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 },
+        { label: "Disk %", data: diskPts, borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.06)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 }
       ]
     },
     options: {

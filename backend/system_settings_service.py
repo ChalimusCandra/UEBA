@@ -67,6 +67,7 @@ LOCKED_ENV_KEYS = frozenset(
     {
         "APP_ENV",
         "ALLOW_SYSTEM_RESET",
+        "ALLOW_PUBLIC_SETTINGS_EDIT",
         "UEBA_JWT_SECRET",
         "REQUIRE_AUTH_ON_READ",
         "UEBA_DB_PATH",
@@ -135,8 +136,14 @@ ENV_KEY_DEFINITIONS = [
 
 
 def is_public_read_only_locked() -> bool:
-    """Saat APP_ENV=public, perubahan aturan, konektivitas & secret .env dikunci read-only."""
-    return get_app_env() == "public"
+    """
+    Saat APP_ENV=public, perubahan aturan, konektivitas & secret .env dikunci read-only secara default.
+    Administrator dapat membuka kunci UI secara eksplisit dengan menambahkan ALLOW_PUBLIC_SETTINGS_EDIT=true di .env server.
+    """
+    if get_app_env() != "public":
+        return False
+    allow_edit = os.getenv("ALLOW_PUBLIC_SETTINGS_EDIT", "").strip().lower()
+    return allow_edit not in {"1", "true", "yes", "on"}
 
 
 def mask_secret(value: Optional[str]) -> str:
@@ -490,6 +497,16 @@ def _read_linux_proc_meminfo() -> Dict[str, float]:
     return out
 
 
+def _read_file_size_mb(path_str: str) -> Optional[float]:
+    try:
+        p = Path(path_str)
+        if p.exists() and p.is_file():
+            return round(p.stat().st_size / (1024 * 1024), 2)
+    except OSError:
+        return None
+    return None
+
+
 def collect_local_host_metrics(
     app_started_at: float,
     db_path: Path = DB_PATH,
@@ -533,6 +550,9 @@ def collect_local_host_metrics(
         disk_pct = round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0
 
     db_size_mb = round(db_path.stat().st_size / (1024 * 1024), 2) if db_path.exists() else 0.0
+    archives_mb = _read_file_size_mb(os.getenv("WAZUH_ARCHIVES_FILE", "/var/ossec/logs/archives/archives.json"))
+    alerts_mb = _read_file_size_mb(os.getenv("WAZUH_ALERTS_FILE", "/var/ossec/logs/alerts/alerts.json"))
+    host_role = "wazuh_manager" if (archives_mb is not None or Path("/var/ossec/logs/archives").is_dir()) else "ueba_backend"
     uptime_sec = int(max(0, time.time() - float(app_started_at)))
 
     load_1m: Optional[float] = None
@@ -544,6 +564,7 @@ def collect_local_host_metrics(
 
     return {
         "host_name": socket.gethostname(),
+        "host_role": host_role,
         "os_family": platform.system().lower(),
         "platform_release": f"{platform.system()} {platform.release()}",
         "python_version": platform.python_version(),
@@ -558,6 +579,8 @@ def collect_local_host_metrics(
         "disk_used_gb": disk_used_gb,
         "disk_total_gb": disk_total_gb,
         "disk_percent": disk_pct,
+        "archives_size_mb": archives_mb,
+        "alerts_size_mb": alerts_mb,
         "db_size_mb": db_size_mb,
         "uptime_sec": uptime_sec,
         "load_avg_1m": load_1m,
