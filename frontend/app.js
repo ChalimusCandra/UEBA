@@ -2810,7 +2810,12 @@ document.addEventListener("DOMContentLoaded", async () => {
         setupPollingFn();
       } catch (err) {
         if (errEl) {
-          errEl.textContent = err.message;
+          const msg = String(err?.message || err || "");
+          if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) {
+            errEl.textContent = `Tidak dapat terhubung ke server API (${API_BASE}). Pastikan layanan backend uvicorn sedang berjalan tanpa error di server dan tunnel/jaringan aktif.`;
+          } else {
+            errEl.textContent = msg;
+          }
           errEl.classList.remove("hidden");
         }
       } finally {

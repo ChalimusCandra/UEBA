@@ -11,15 +11,20 @@ import hashlib
 import json
 import os
 import platform
+import shutil
 import socket
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
-import psutil
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 from dotenv import dotenv_values
 
 from backend.auth_service import DEFAULT_LAB_JWT_SECRET, get_jwt_secret
@@ -197,7 +202,7 @@ def _format_env_line(key: str, value: str) -> str:
 
 def update_env_vars(
     updates: Dict[str, str],
-    allowed_keys: tuple[str, ...],
+    allowed_keys: Tuple[str, ...],
     env_path: Path = ENV_FILE_PATH,
 ) -> List[str]:
     """
@@ -423,27 +428,109 @@ def build_settings_overview(
     }
 
 
+def _read_linux_proc_cpu_percent() -> float:
+    stat_path = Path("/proc/stat")
+    if not stat_path.exists():
+        return 0.0
+    try:
+        def _sample() -> Tuple[int, int]:
+            first_line = stat_path.read_text(encoding="utf-8").splitlines()[0]
+            parts = [int(x) for x in first_line.split()[1:10]]
+            total = sum(parts)
+            idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+            return total, idle
+
+        t1, i1 = _sample()
+        time.sleep(0.05)
+        t2, i2 = _sample()
+        dt = t2 - t1
+        if dt <= 0:
+            return 0.0
+        return round((1.0 - ((i2 - i1) / dt)) * 100.0, 2)
+    except Exception:
+        return 0.0
+
+
+def _read_linux_proc_meminfo() -> Dict[str, float]:
+    out = {
+        "ram_used_mb": 0.0,
+        "ram_total_mb": 0.0,
+        "ram_percent": 0.0,
+        "swap_used_mb": 0.0,
+        "swap_total_mb": 0.0,
+        "swap_percent": 0.0,
+    }
+    mem_path = Path("/proc/meminfo")
+    if not mem_path.exists():
+        return out
+    try:
+        vals: Dict[str, float] = {}
+        for line in mem_path.read_text(encoding="utf-8").splitlines():
+            if ":" not in line:
+                continue
+            k, rest = line.split(":", 1)
+            num_tok = rest.strip().split()[0]
+            vals[k.strip()] = float(num_tok)
+        mt = vals.get("MemTotal", 0.0)
+        ma = vals.get("MemAvailable", vals.get("MemFree", 0.0))
+        st = vals.get("SwapTotal", 0.0)
+        sf = vals.get("SwapFree", 0.0)
+        if mt > 0:
+            ru = max(0.0, mt - ma)
+            out["ram_total_mb"] = round(mt / 1024.0, 1)
+            out["ram_used_mb"] = round(ru / 1024.0, 1)
+            out["ram_percent"] = round((ru / mt) * 100.0, 1)
+        if st > 0:
+            su = max(0.0, st - sf)
+            out["swap_total_mb"] = round(st / 1024.0, 1)
+            out["swap_used_mb"] = round(su / 1024.0, 1)
+            out["swap_percent"] = round((su / st) * 100.0, 1)
+    except Exception:
+        pass
+    return out
+
+
 def collect_local_host_metrics(
     app_started_at: float,
     db_path: Path = DB_PATH,
 ) -> Dict[str, Any]:
-    """Layer-1 Observability: Metrik host backend FastAPI menggunakan psutil (zero-agent overhead)."""
-    cpu_pct = round(float(psutil.cpu_percent(interval=0.05)), 2)
-    cpu_cores = int(psutil.cpu_count(logical=True) or 1)
-    vm = psutil.virtual_memory()
-    try:
-        swap = psutil.swap_memory()
-        swap_used_mb = round(swap.used / (1024 * 1024), 1)
-        swap_total_mb = round(swap.total / (1024 * 1024), 1)
-        swap_pct = round(float(swap.percent), 1)
-    except Exception:
-        swap_used_mb, swap_total_mb, swap_pct = 0.0, 0.0, 0.0
-
+    """
+    Layer-1 Observability: Metrik host backend FastAPI.
+    Menggunakan psutil jika tersedia, dengan fallback murni stdlib + Linux /proc jika psutil belum terpasang.
+    """
     disk_target = str(SYSTEM_ROOT.anchor or "/")
-    disk = psutil.disk_usage(disk_target)
-    disk_used_gb = round(disk.used / (1024 ** 3), 2)
-    disk_total_gb = round(disk.total / (1024 ** 3), 2)
-    disk_pct = round(float(disk.percent), 1)
+    if psutil is not None:
+        cpu_pct = round(float(psutil.cpu_percent(interval=0.05)), 2)
+        cpu_cores = int(psutil.cpu_count(logical=True) or os.cpu_count() or 1)
+        vm = psutil.virtual_memory()
+        ram_used_mb = round(vm.used / (1024 * 1024), 1)
+        ram_total_mb = round(vm.total / (1024 * 1024), 1)
+        ram_pct = round(float(vm.percent), 1)
+        try:
+            swap = psutil.swap_memory()
+            swap_used_mb = round(swap.used / (1024 * 1024), 1)
+            swap_total_mb = round(swap.total / (1024 * 1024), 1)
+            swap_pct = round(float(swap.percent), 1)
+        except Exception:
+            swap_used_mb, swap_total_mb, swap_pct = 0.0, 0.0, 0.0
+        disk = psutil.disk_usage(disk_target)
+        disk_used_gb = round(disk.used / (1024 ** 3), 2)
+        disk_total_gb = round(disk.total / (1024 ** 3), 2)
+        disk_pct = round(float(disk.percent), 1)
+    else:
+        cpu_pct = _read_linux_proc_cpu_percent()
+        cpu_cores = int(os.cpu_count() or 1)
+        mem = _read_linux_proc_meminfo()
+        ram_used_mb = mem["ram_used_mb"]
+        ram_total_mb = mem["ram_total_mb"]
+        ram_pct = mem["ram_percent"]
+        swap_used_mb = mem["swap_used_mb"]
+        swap_total_mb = mem["swap_total_mb"]
+        swap_pct = mem["swap_percent"]
+        du = shutil.disk_usage(disk_target)
+        disk_used_gb = round(du.used / (1024 ** 3), 2)
+        disk_total_gb = round(du.total / (1024 ** 3), 2)
+        disk_pct = round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0
 
     db_size_mb = round(db_path.stat().st_size / (1024 * 1024), 2) if db_path.exists() else 0.0
     uptime_sec = int(max(0, time.time() - float(app_started_at)))
@@ -462,9 +549,9 @@ def collect_local_host_metrics(
         "python_version": platform.python_version(),
         "cpu_percent": cpu_pct,
         "cpu_cores": cpu_cores,
-        "ram_used_mb": round(vm.used / (1024 * 1024), 1),
-        "ram_total_mb": round(vm.total / (1024 * 1024), 1),
-        "ram_percent": round(float(vm.percent), 1),
+        "ram_used_mb": ram_used_mb,
+        "ram_total_mb": ram_total_mb,
+        "ram_percent": ram_pct,
         "swap_used_mb": swap_used_mb,
         "swap_total_mb": swap_total_mb,
         "swap_percent": swap_pct,

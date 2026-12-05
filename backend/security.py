@@ -9,7 +9,7 @@ API Security Hardening — Dual-Mode Self-Hosted JWT + RBAC & Role-Scoped Machin
 import hmac
 import os
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 from dotenv import load_dotenv
 from fastapi import HTTPException, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
@@ -240,7 +240,7 @@ def verify_deploy_key(
 def _authorize_master_or_service(
     api_key: Optional[str],
     bearer: Optional[HTTPAuthorizationCredentials],
-    allowed_scopes: tuple[str, ...],
+    allowed_scopes: Tuple[str, ...],
     endpoint_label: str,
 ) -> str:
     jwt_payload = _extract_jwt_payload(bearer)
