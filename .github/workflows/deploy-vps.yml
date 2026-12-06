@@ -1,0 +1,54 @@
+name: Deploy UEBA Backend to Azure VPS
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "backend/**"
+      - "config/**"
+      - "artifacts/**"
+      - "datasets/baseline_normal_windows.csv"
+      - "infra/wazuh_manager/**"
+      - ".github/workflows/deploy-vps.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Check Tailscale connection
+        env:
+          VPS_HOST: ${{ secrets.VPS_TAILSCALE_IP }}
+        run: |
+          tailscale status
+          tailscale ping --timeout=5s --c=1 "$VPS_HOST" || true
+
+      - name: Pull updates and restart ueba-backend on VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_TAILSCALE_IP }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_vps
+          chmod 600 ~/.ssh/id_vps
+
+          ssh -i ~/.ssh/id_vps -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${VPS_USER}@${VPS_HOST}" '
+            set -euo pipefail
+            cd /opt/ueba-wazuh-system
+            git pull --ff-only origin main
+            sudo systemctl restart ueba-backend
+            sleep 2
+            sudo systemctl is-active --quiet ueba-backend
+            curl -fsS http://127.0.0.1:8000/api/v1/health | head -c 300
+            echo ""
+          '
