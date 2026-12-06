@@ -35,7 +35,8 @@ def is_system_reset_allowed() -> bool:
     """
     Mengontrol apakah operasi reset/purge database diizinkan via API:
     - Jika ALLOW_SYSTEM_RESET diset eksplisit ('true'/'false'), nilai tersebut diprioritaskan.
-    - Default pada mode 'lab': True; default pada mode 'public': False.
+    - Default pada mode 'lab': True.
+    - Pada mode 'public': diizinkan bila ALLOW_PUBLIC_SETTINGS_EDIT=true (tetap wajib lolos verifikasi tambahan 2 lapis).
     """
     load_dotenv(SYSTEM_ROOT / ".env", override=False)
     raw = os.getenv("ALLOW_SYSTEM_RESET", "").strip().lower()
@@ -43,7 +44,9 @@ def is_system_reset_allowed() -> bool:
         return True
     if raw in {"0", "false", "no", "off"}:
         return False
-    return get_app_env() != "public"
+    if get_app_env() != "public":
+        return True
+    return os.getenv("ALLOW_PUBLIC_SETTINGS_EDIT", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def get_expected_api_key() -> str:

@@ -775,18 +775,17 @@ def reset_to_baseline(
             if not agent_id or not agent_id.strip():
                 raise ValueError("Parameter agent_id wajib diisi untuk scope='agent_specific'.")
             target_agent = agent_id.strip()
-            del_alerts = conn.execute("DELETE FROM incident_alerts WHERE agent_id = ?;", (target_agent,)).rowcount
+            del_alerts = conn.execute(
+                """
+                DELETE FROM incident_alerts
+                WHERE agent_id = ?
+                   OR evaluation_id IN (SELECT evaluation_id FROM telemetry_evaluations WHERE agent_id = ?);
+                """,
+                (target_agent, target_agent),
+            ).rowcount
             del_snaps = conn.execute("DELETE FROM agent_baseline_snapshots WHERE agent_id = ?;", (target_agent,)).rowcount
             del_evals = conn.execute("DELETE FROM telemetry_evaluations WHERE agent_id = ?;", (target_agent,)).rowcount
-            conn.execute(
-                """
-                UPDATE users_profile
-                SET latest_risk_score = 0.0, account_status = 'NORMAL', baseline_status = 'NEW',
-                    clean_window_count = 0, quarantined_window_count = 0, observation_days = 0, updated_at = ?
-                WHERE agent_id = ?;
-                """,
-                (now_iso, target_agent),
-            )
+            del_users = conn.execute("DELETE FROM users_profile WHERE agent_id = ?;", (target_agent,)).rowcount
             conn.execute("UPDATE agents SET baseline_status = 'NEW', updated_at = ? WHERE agent_id = ?;", (now_iso, target_agent))
             conn.commit()
             return {
@@ -795,14 +794,16 @@ def reset_to_baseline(
                 "deleted_evaluations": int(del_evals),
                 "deleted_alerts": int(del_alerts),
                 "deleted_snapshots": int(del_snaps),
+                "deleted_users": int(del_users),
             }
 
-        # Default: full_seed (pertahankan inventaris agent nyata 'wazuh_live')
+        # Default: full_seed (pertahankan inventaris agent nyata 'wazuh_live' dengan status NEW bersih)
         conn.execute("DELETE FROM incident_alerts;")
         conn.execute("DELETE FROM agent_baseline_snapshots;")
         conn.execute("DELETE FROM telemetry_evaluations;")
         conn.execute("DELETE FROM users_profile;")
         conn.execute("DELETE FROM agents WHERE agent_source != 'wazuh_live';")
+        conn.execute("UPDATE agents SET baseline_status = 'NEW', updated_at = ? WHERE agent_source = 'wazuh_live';", (now_iso,))
 
         _seed_default_agents(conn, now_iso)
         for acc in get_default_seed_accounts():

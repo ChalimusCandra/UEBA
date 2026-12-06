@@ -1486,6 +1486,62 @@ class CrossOSCollector:
             err_body = e.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"HTTP {e.code} dari backend: {err_body}") from e
 
+    def _apply_reset_signal_if_needed(self, local_file: Optional[Path] = None, dry_run: bool = False) -> None:
+        """Membaca collector/reset_signal.json dari Web UI Reset agar daemon membuang buffer & melewati log lama."""
+        sig_path = self.state_path.parent / "reset_signal.json"
+        if not sig_path.exists():
+            return
+        try:
+            sig = json.loads(sig_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        reset_id = sig.get("reset_id")
+        if not reset_id or reset_id == self.state.get("last_reset_id"):
+            return
+
+        scope = str(sig.get("scope") or "").strip().lower()
+        target_agent = str(sig.get("agent_id") or "").strip()
+
+        if scope == "full_seed":
+            self.open_buckets.clear()
+            self.state["entity_profiles"] = {}
+            self.state["closed_windows"] = []
+        elif scope == "agent_specific" and target_agent:
+            for bkey in [k for k, b in self.open_buckets.items() if b.agent_id == target_agent]:
+                self.open_buckets.pop(bkey, None)
+            profiles = self.state.get("entity_profiles", {})
+            for ekey in [k for k in profiles.keys() if k.startswith(f"{target_agent}::")]:
+                profiles.pop(ekey, None)
+            self.state["closed_windows"] = [
+                w for w in self.state.get("closed_windows", []) if not w.startswith(f"{target_agent}::")
+            ]
+
+        if local_file is not None and local_file.exists():
+            st = local_file.stat()
+            self.state["cursor"] = {
+                "source": f"local:{local_file.resolve()}",
+                "inode": int(getattr(st, "st_ino", 0)),
+                "byte_offset": int(st.st_size),
+            }
+        elif local_file is None:
+            try:
+                quoted = shlex.quote(self.remote_path)
+                meta_raw = self._run_ssh_bytes(f"stat -Lc '%i %s' {quoted}").decode("utf-8", errors="replace").strip()
+                parts = meta_raw.split()
+                if len(parts) >= 2:
+                    self.state["cursor"] = {
+                        "source": f"ssh:{self.vps_user}@{self.vps_host}:{self.remote_path}",
+                        "inode": int(parts[0]),
+                        "byte_offset": int(parts[1]),
+                    }
+            except Exception:
+                pass
+
+        self.state["last_reset_id"] = reset_id
+        print(f"[RESET SIGNAL] Sinkronisasi reset Web UI diterapkan ({reset_id}, scope={scope}, agent={target_agent or 'ALL'}).")
+        if not dry_run:
+            self.save_state()
+
     def collect_once(
         self,
         local_file: Optional[Path] = None,
@@ -1494,6 +1550,7 @@ class CrossOSCollector:
         from_beginning: bool = False,
     ) -> Dict[str, Any]:
         """Menjalankan 1 siklus pembacaan incremental, agregasi 1h, & evaluasi backend."""
+        self._apply_reset_signal_if_needed(local_file=local_file, dry_run=dry_run)
         if local_file is not None:
             lines, _ = self._read_local_incremental(local_file, from_beginning=from_beginning)
         else:

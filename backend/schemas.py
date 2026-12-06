@@ -261,8 +261,11 @@ class AgentRegisterRequest(BaseModel):
 
 
 class SystemResetRequest(BaseModel):
-    scope: Literal["simulation_only", "agent_specific", "full_seed"] = Field(default="full_seed")
+    scope: Literal["simulation_only", "agent_specific", "full_seed"] = Field(default="agent_specific")
     agent_id: Optional[str] = Field(default=None, max_length=64)
+    confirmation_phrase: str = Field(..., min_length=4, max_length=128)
+    admin_password: str = Field(..., min_length=1, max_length=128)
+    reset_collector_cursor: bool = Field(default=True)
 
 
 class DeployTokenRequest(BaseModel):

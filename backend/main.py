@@ -11,6 +11,7 @@ Jalankan dari folder ueba-wazuh-system/:
 """
 
 import csv
+import hmac
 import html as html_lib
 import io
 import json
@@ -106,6 +107,7 @@ from backend.schemas import (
 from backend.security import (
     bearer_scheme,
     get_app_env,
+    get_expected_api_key,
     is_system_reset_allowed,
     verify_api_key,
     verify_deploy_key,
@@ -1187,40 +1189,129 @@ def _actor_label(raw_actor: Optional[str]) -> str:
     return "master_api_key"
 
 
+def _expected_reset_phrase(scope: str, agent_id: Optional[str]) -> str:
+    if scope == "simulation_only":
+        return "RESET SIMULASI"
+    if scope == "agent_specific":
+        clean_aid = (agent_id or "").strip()
+        if not clean_aid:
+            raise HTTPException(
+                status_code=422,
+                detail="Parameter agent_id wajib diisi untuk reset scope 'agent_specific'.",
+            )
+        return f"RESET {clean_aid}"
+    return "RESET FULL BASELINE"
+
+
+def _verify_reset_admin_secret(raw_actor: str, provided_secret: str) -> None:
+    secret_val = (provided_secret or "").strip()
+    if not secret_val:
+        raise HTTPException(
+            status_code=403,
+            detail="Verifikasi tambahan gagal: kata sandi Admin SOC wajib diisi.",
+        )
+
+    if str(raw_actor or "").startswith("jwt:"):
+        username = str(raw_actor).split(":", 1)[1].strip()
+        user_row = fetch_auth_user(username, db_path=DB_PATH)
+        if not user_row or not verify_password(secret_val, user_row["password_hash"]):
+            raise HTTPException(
+                status_code=403,
+                detail="Verifikasi tambahan gagal: kata sandi akun analis SOC salah.",
+            )
+        return
+
+    admin_row = fetch_auth_user("admin_soc", db_path=DB_PATH)
+    if admin_row and verify_password(secret_val, admin_row["password_hash"]):
+        return
+    try:
+        if hmac.compare_digest(secret_val, get_expected_api_key()):
+            return
+    except HTTPException:
+        pass
+    raise HTTPException(
+        status_code=403,
+        detail="Verifikasi tambahan gagal: kata sandi akun Admin SOC atau API key salah.",
+    )
+
+
+COLLECTOR_STATE_DIR = SYSTEM_ROOT / "collector"
+
+
+def _write_collector_reset_signal(scope: str, agent_id: Optional[str]) -> Optional[str]:
+    if scope not in {"agent_specific", "full_seed"}:
+        return None
+    sig_dir = COLLECTOR_STATE_DIR
+    sig_dir.mkdir(parents=True, exist_ok=True)
+    reset_id = f"rst-{uuid.uuid4().hex[:12]}"
+    sig_payload = {
+        "reset_id": reset_id,
+        "reset_at_utc": datetime.now(timezone.utc).isoformat(),
+        "scope": scope,
+        "agent_id": agent_id.strip() if agent_id else None,
+    }
+    sig_path = sig_dir / "reset_signal.json"
+    tmp_path = sig_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(sig_payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, sig_path)
+    return reset_id
+
+
 @app.post("/api/v1/system/reset")
 def reset_system_database(
-    payload: Optional[SystemResetRequest] = None,
+    payload: SystemResetRequest,
     raw_actor: str = Depends(verify_api_key),
 ):
     if not is_system_reset_allowed():
         raise HTTPException(
             status_code=403,
-            detail="Forbidden: Operasi reset sistem dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false atau APP_ENV=public).",
+            detail="Forbidden: Operasi reset sistem dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false atau APP_ENV=public tanpa izin edit).",
         )
+
+    expected_phrase = _expected_reset_phrase(payload.scope, payload.agent_id)
+    if payload.confirmation_phrase.strip() != expected_phrase:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Frasa konfirmasi tidak cocok. Ketik persis '{expected_phrase}'.",
+        )
+    _verify_reset_admin_secret(raw_actor, payload.admin_password)
+
     if not engine.loaded:
         engine.load()
-    req = payload if isinstance(payload, SystemResetRequest) else SystemResetRequest()
     try:
         summary = reset_to_baseline(
             engine,
-            scope=req.scope,
-            agent_id=req.agent_id,
+            scope=payload.scope,
+            agent_id=payload.agent_id,
             db_path=DB_PATH,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    collector_reset_id = (
+        _write_collector_reset_signal(payload.scope, payload.agent_id)
+        if payload.reset_collector_cursor
+        else None
+    )
+
     actor = _actor_label(raw_actor)
     insert_audit_log(
         actor=actor,
         action="SYSTEM_RESET",
-        target=req.agent_id or "global_baseline",
-        summary=f"Reset basis data selesai (scope={req.scope}).",
-        details={"scope": req.scope, "agent_id": req.agent_id},
+        target=payload.agent_id or ("WIN-SIM-VM01" if payload.scope == "simulation_only" else "global_baseline"),
+        summary=f"Reset basis data selesai via verifikasi 2-lapis (scope={payload.scope}).",
+        details={
+            "scope": payload.scope,
+            "agent_id": payload.agent_id,
+            "reset_collector_cursor": payload.reset_collector_cursor,
+            "collector_reset_id": collector_reset_id,
+        },
         db_path=DB_PATH,
     )
     return {
         "status": "success",
-        "message": f"Operasi reset basis data (scope={req.scope}) berhasil diselesaikan.",
+        "message": f"Operasi reset basis data (scope={payload.scope}) berhasil diselesaikan.",
+        "collector_reset_id": collector_reset_id,
         **summary,
     }
 

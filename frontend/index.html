@@ -1644,20 +1644,61 @@ UEBA_HOST_ROLE="wazuh_manager"
     </div>
   </aside>
 
-  <!-- MODAL KONFIRMASI RESET -->
-  <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/35 backdrop-blur-sm p-4">
-    <div class="panel w-full max-w-md shadow-2xl">
+  <!-- MODAL KONFIRMASI RESET BER-VERIFIKASI TAMBAHAN (2-FACTOR GUARD) -->
+  <div id="confirm-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-lg shadow-2xl">
       <div class="panel-head">
-        <div class="panel-title text-slate-900">Reset Database ke Baseline</div>
-        <button id="btn-cancel-reset-x" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+        <div>
+          <div class="panel-title text-slate-900">Reset Baseline &amp; Data Evaluasi</div>
+          <div class="panel-sub mt-0.5">Operasi sensitif · membutuhkan pemilihan cakupan &amp; verifikasi 2 lapis</div>
+        </div>
+        <button id="btn-cancel-reset-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
       </div>
-      <div class="p-6 text-sm text-slate-600 leading-relaxed">
-        Seluruh riwayat simulasi dan alert pada SQLite akan dihapus, lalu sistem dipulihkan ke kondisi bersih <strong class="text-slate-900">75 jendela baseline normal</strong> (<span class="mono text-blue-600">user_01 – user_05</span>).
-      </div>
-      <div class="px-6 py-4 border-t border-slate-200 flex justify-end gap-2.5">
-        <button id="btn-cancel-reset" class="btn">Batal</button>
-        <button id="btn-confirm-reset" class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold">Ya, Reset Database</button>
-      </div>
+      <form id="form-reset-baseline" class="p-6 space-y-4 text-xs text-slate-700">
+        <div id="reset-error-box" class="hidden p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 leading-relaxed"></div>
+
+        <label class="block">
+          <span class="font-semibold text-slate-800">1. Pilih Cakupan Reset</span>
+          <select id="reset-scope-select" class="field w-full mt-1.5">
+            <option value="agent_specific">Reset 1 Agent Tertentu (Pertahankan WIN-SIM-VM01)</option>
+            <option value="simulation_only">Hanya Simulasi Manual (WIN-SIM-VM01 non-seed)</option>
+            <option value="full_seed">Reset Penuh Semua Riwayat ke Baseline Awal (75 window)</option>
+          </select>
+        </label>
+
+        <div id="reset-agent-wrap">
+          <label class="block">
+            <span class="font-semibold text-slate-800">Target Agent</span>
+            <select id="reset-agent-select" class="field w-full mt-1.5 mono"></select>
+          </label>
+        </div>
+
+        <div id="reset-scope-desc" class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 leading-relaxed">
+          --
+        </div>
+
+        <label id="reset-collector-wrap" class="flex items-start gap-2.5 cursor-pointer select-none text-slate-700">
+          <input id="reset-collector-cursor" type="checkbox" class="accent-blue-600 rounded mt-0.5" checked />
+          <span>Sinkronkan <em>collector</em> 24/7 (kosongkan buffer jam berjalan &amp; lompati log lama agar data sebelum reset tidak masuk ulang)</span>
+        </label>
+
+        <div class="pt-2 border-t border-slate-100 space-y-3">
+          <label class="block">
+            <span class="font-semibold text-slate-800">2. Verifikasi Sandi Admin SOC</span>
+            <input id="reset-admin-password" type="password" autocomplete="current-password" required class="field w-full mt-1.5 mono" placeholder="Masukkan password akun admin SOC..." />
+          </label>
+
+          <label class="block">
+            <span class="font-semibold text-slate-800">3. Ketik frasa konfirmasi <span id="reset-expected-phrase" class="mono text-red-600 font-semibold">--</span>:</span>
+            <input id="reset-confirm-phrase" type="text" autocomplete="off" required class="field w-full mt-1.5 mono" placeholder="Ketik frasa persis seperti di atas..." />
+          </label>
+        </div>
+
+        <div class="pt-3 border-t border-slate-200 flex justify-end gap-2.5">
+          <button id="btn-cancel-reset" type="button" class="btn">Batal</button>
+          <button id="btn-confirm-reset" type="submit" disabled class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Verifikasi &amp; Reset Baseline</button>
+        </div>
+      </form>
     </div>
   </div>
 

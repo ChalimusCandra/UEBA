@@ -2043,9 +2043,99 @@ async function saveAlertTriage() {
   }
 }
 
+function computeExpectedResetPhrase() {
+  const scope = document.getElementById("reset-scope-select")?.value || "agent_specific";
+  if (scope === "simulation_only") return "RESET SIMULASI";
+  if (scope === "agent_specific") {
+    const aid = (document.getElementById("reset-agent-select")?.value || "").trim();
+    return aid ? `RESET ${aid}` : "RESET AGENT";
+  }
+  return "RESET FULL BASELINE";
+}
+
+function updateResetModalState() {
+  const scopeSel = document.getElementById("reset-scope-select");
+  const agentWrap = document.getElementById("reset-agent-wrap");
+  const agentSel = document.getElementById("reset-agent-select");
+  const colWrap = document.getElementById("reset-collector-wrap");
+  const descEl = document.getElementById("reset-scope-desc");
+  const phraseLbl = document.getElementById("reset-expected-phrase");
+  const phraseInp = document.getElementById("reset-confirm-phrase");
+  const passInp = document.getElementById("reset-admin-password");
+  const submitBtn = document.getElementById("btn-confirm-reset");
+  if (!scopeSel || !submitBtn) return;
+
+  const scope = scopeSel.value;
+  if (agentWrap) agentWrap.classList.toggle("hidden", scope !== "agent_specific");
+  if (colWrap) colWrap.classList.toggle("hidden", scope === "simulation_only");
+
+  const expected = computeExpectedResetPhrase();
+  if (phraseLbl) phraseLbl.textContent = expected;
+  if (phraseInp) phraseInp.placeholder = `Ketik: ${expected}`;
+
+  if (descEl) {
+    if (scope === "agent_specific") {
+      const aid = (agentSel?.value || "").trim() || "--";
+      descEl.innerHTML = `Menghapus riwayat evaluasi, alert, snapshot, dan profil akun khusus agent <strong class="mono">${escapeHtml(aid)}</strong> lalu mengembalikan status baseline-nya ke <strong>NEW</strong>. Baseline <span class="mono">WIN-SIM-VM01</span> tetap utuh.`;
+    } else if (scope === "simulation_only") {
+      descEl.innerHTML = `Menghapus hanya hasil uji manual Simulator Payload (non-seed) pada <span class="mono font-semibold">WIN-SIM-VM01</span> tanpa menyentuh agent live maupun 75 window baseline.`;
+    } else {
+      descEl.innerHTML = `<strong class="text-red-800">Peringatan Penuh:</strong> Seluruh riwayat evaluasi, alert insiden, &amp; baseline multi-hari semua agent live akan dihapus dan dipulihkan ke <strong>75 jendela baseline</strong> (<span class="mono">user_01 – user_05</span>).`;
+    }
+  }
+
+  const hasTarget = scope !== "agent_specific" || Boolean((agentSel?.value || "").trim());
+  const phraseMatch = (phraseInp?.value || "").trim() === expected;
+  const hasPass = (passInp?.value || "").trim().length >= 4;
+  submitBtn.disabled = !(hasTarget && phraseMatch && hasPass);
+}
+
 function openResetModal() {
   const modal = document.getElementById("confirm-modal");
   if (!modal) return;
+
+  const scopeSel = document.getElementById("reset-scope-select");
+  const agentSel = document.getElementById("reset-agent-select");
+  const phraseInp = document.getElementById("reset-confirm-phrase");
+  const passInp = document.getElementById("reset-admin-password");
+  const errBox = document.getElementById("reset-error-box");
+  const colChk = document.getElementById("reset-collector-cursor");
+
+  if (errBox) {
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
+  }
+  if (phraseInp) phraseInp.value = "";
+  if (passInp) passInp.value = "";
+  if (colChk) colChk.checked = true;
+
+  if (agentSel) {
+    agentSel.innerHTML = "";
+    const liveAgents = (currentFleetAgents || []).filter(a => a.agent_id && a.agent_id !== "WIN-SIM-VM01");
+    if (liveAgents.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "-- Tidak ada agent live terdaftar --";
+      agentSel.appendChild(opt);
+    } else {
+      liveAgents.forEach(a => {
+        const opt = document.createElement("option");
+        opt.value = a.agent_id;
+        opt.textContent = `${a.agent_id} (${String(a.os_type || "linux").toUpperCase()} · ${a.baseline_status || "NEW"})`;
+        agentSel.appendChild(opt);
+      });
+      if (selectedFleetAgentId && liveAgents.some(a => a.agent_id === selectedFleetAgentId)) {
+        agentSel.value = selectedFleetAgentId;
+      }
+    }
+    if (scopeSel && liveAgents.length === 0 && scopeSel.value === "agent_specific") {
+      scopeSel.value = "simulation_only";
+    } else if (scopeSel && liveAgents.length > 0 && !scopeSel.dataset.touched) {
+      scopeSel.value = "agent_specific";
+    }
+  }
+
+  updateResetModalState();
   modal.classList.remove("hidden");
   modal.classList.add("flex");
 }
@@ -2053,24 +2143,47 @@ function openResetModal() {
 function closeResetModal() {
   const modal = document.getElementById("confirm-modal");
   if (!modal) return;
+  const passInp = document.getElementById("reset-admin-password");
+  const phraseInp = document.getElementById("reset-confirm-phrase");
+  if (passInp) passInp.value = "";
+  if (phraseInp) phraseInp.value = "";
   modal.classList.add("hidden");
   modal.classList.remove("flex");
 }
 
-async function confirmResetDatabase() {
+async function confirmResetDatabase(evt) {
+  if (evt) evt.preventDefault();
   const confirmBtn = document.getElementById("btn-confirm-reset");
+  const errBox = document.getElementById("reset-error-box");
+  const scope = document.getElementById("reset-scope-select")?.value || "agent_specific";
+  const agentId = scope === "agent_specific" ? (document.getElementById("reset-agent-select")?.value || "").trim() : null;
+  const adminPassword = document.getElementById("reset-admin-password")?.value || "";
+  const confirmationPhrase = (document.getElementById("reset-confirm-phrase")?.value || "").trim();
+  const resetCollectorCursor = Boolean(document.getElementById("reset-collector-cursor")?.checked);
+
+  if (errBox) {
+    errBox.textContent = "";
+    errBox.classList.add("hidden");
+  }
   if (confirmBtn) {
     confirmBtn.disabled = true;
-    confirmBtn.textContent = "Mereset...";
+    confirmBtn.textContent = "Memverifikasi & Mereset...";
   }
   try {
     const res = await fetch(`${API_BASE}/system/reset`, {
       method: "POST",
-      headers: authHeaders(),
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        scope,
+        agent_id: agentId,
+        confirmation_phrase: confirmationPhrase,
+        admin_password: adminPassword,
+        reset_collector_cursor: resetCollectorCursor,
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${data.detail || "Reset ditolak"}`);
+      throw new Error(data.detail || `HTTP ${res.status}`);
     }
     selectedEvalItem = null;
     selectedEvalId = null;
@@ -2079,14 +2192,23 @@ async function confirmResetDatabase() {
     closeFlyout();
     closeResetModal();
     await refreshAll();
-    showToast(`Database dipulihkan ke ${data.baseline_windows_restored ?? 75} window baseline.`, "success");
+    const okMsg = scope === "agent_specific"
+      ? `Baseline agent ${agentId} berhasil direset ke NEW (${data.deleted_evaluations ?? 0} evaluasi, ${data.deleted_alerts ?? 0} alert dihapus).`
+      : scope === "simulation_only"
+        ? `Simulasi non-seed WIN-SIM-VM01 dibersihkan (${data.deleted_evaluations ?? 0} evaluasi dihapus).`
+        : `Database dipulihkan penuh ke ${data.baseline_windows_restored ?? 75} window baseline.`;
+    showToast(okMsg, "success");
   } catch (e) {
-    showToast(`Gagal mereset database: ${e.message}`, "error");
+    if (errBox) {
+      errBox.textContent = e.message || "Verifikasi atau operasi reset gagal.";
+      errBox.classList.remove("hidden");
+    }
+    showToast(`Reset ditolak: ${e.message}`, "error");
   } finally {
     if (confirmBtn) {
-      confirmBtn.disabled = false;
-      confirmBtn.textContent = "Ya, Reset Database";
+      confirmBtn.textContent = "Verifikasi & Reset Baseline";
     }
+    updateResetModalState();
   }
 }
 
@@ -2726,7 +2848,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-reset-db").addEventListener("click", openResetModal);
   document.getElementById("btn-cancel-reset")?.addEventListener("click", closeResetModal);
   document.getElementById("btn-cancel-reset-x")?.addEventListener("click", closeResetModal);
-  document.getElementById("btn-confirm-reset")?.addEventListener("click", confirmResetDatabase);
+  document.getElementById("form-reset-baseline")?.addEventListener("submit", confirmResetDatabase);
+  document.getElementById("reset-scope-select")?.addEventListener("change", e => {
+    e.target.dataset.touched = "1";
+    updateResetModalState();
+  });
+  document.getElementById("reset-agent-select")?.addEventListener("change", updateResetModalState);
+  document.getElementById("reset-admin-password")?.addEventListener("input", updateResetModalState);
+  document.getElementById("reset-confirm-phrase")?.addEventListener("input", updateResetModalState);
 
   // Triage Quick Filter Buttons (Events Workspace)
   document.querySelectorAll(".triage-qbtn").forEach(btn => {
@@ -2875,9 +3004,12 @@ async function syncRuntimeSettingsSilent() {
     const data = await res.json();
     if (data.ui_preferences) applyRuntimePreferences(data.ui_preferences);
     const resetBtn = document.getElementById("btn-reset-db");
-    if (resetBtn && data.allow_system_reset === false) {
-      resetBtn.disabled = true;
-      resetBtn.title = "Dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false / APP_ENV=public)";
+    if (resetBtn) {
+      const blocked = data.allow_system_reset === false;
+      resetBtn.disabled = blocked;
+      resetBtn.title = blocked
+        ? "Dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false)"
+        : "Reset baseline terproteksi verifikasi 2 lapis (sandi admin + frasa konfirmasi)";
     }
   } catch {
     // Non-fatal saat startup
@@ -2915,7 +3047,13 @@ async function loadSystemSettings() {
         : "sev sev-warning";
     }
     const resetBtn = document.getElementById("btn-reset-db");
-    if (resetBtn) resetBtn.disabled = data.allow_system_reset === false;
+    if (resetBtn) {
+      const blocked = data.allow_system_reset === false;
+      resetBtn.disabled = blocked;
+      resetBtn.title = blocked
+        ? "Dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false)"
+        : "Reset baseline terproteksi verifikasi 2 lapis (sandi admin + frasa konfirmasi)";
+    }
 
     const rulesBadge = document.getElementById("settings-rules-version");
     if (rulesBadge && data.rules_metadata) {
