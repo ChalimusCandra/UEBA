@@ -1,0 +1,21 @@
+[Unit]
+Description=UEBA Sentinel Cross-OS Wazuh Incremental Collector (24/7 18F Opsi W-1)
+After=network-online.target wazuh-manager.service ueba-backend.service
+Wants=network-online.target ueba-backend.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/ueba-wazuh-system
+Environment=TZ=Asia/Makassar
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/ueba-wazuh-system/collector/collector_wazuh.py --daemon --interval 120 --include-current-hour --local-file /var/ossec/logs/archives/archives.json --api-url http://127.0.0.1:8000
+Restart=always
+RestartSec=10
+MemoryMax=64M
+CPUQuota=15%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

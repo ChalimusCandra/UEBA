@@ -1064,35 +1064,51 @@ class CrossOSCollector:
         return True
 
     def _read_local_incremental(self, local_path: Path, from_beginning: bool = False) -> Tuple[List[str], bool]:
-        """Membaca berkas lokal secara incremental dengan pelacakan `inode + byte_offset`."""
+        """Membaca berkas lokal secara incremental dengan pelacakan `inode + byte_offset` + ketahanan logrotate (.1)."""
         st = local_path.stat()
         inode = int(getattr(st, "st_ino", 0))
         size = int(st.st_size)
         cursor = self.state.get("cursor", {})
         source_id = f"local:{local_path.resolve()}"
-        prev_inode = cursor.get("inode") if cursor.get("source") == source_id else None
-        prev_offset = int(cursor.get("byte_offset") or 0) if cursor.get("source") == source_id else 0
+        same_source = cursor.get("source") == source_id
+        prev_inode = cursor.get("inode") if same_source else None
+        prev_offset = int(cursor.get("byte_offset") or 0) if same_source else 0
 
-        if from_beginning or prev_inode is None or prev_inode != inode or size < prev_offset:
-            offset = 0
+        chunks: List[bytes] = []
+        if not from_beginning and same_source and prev_inode is not None:
+            if prev_inode != inode:
+                rot1_path = Path(f"{local_path}.1")
+                if rot1_path.exists():
+                    rot1_st = rot1_path.stat()
+                    rot1_inode = int(getattr(rot1_st, "st_ino", 0))
+                    rot1_size = int(rot1_st.st_size)
+                    if rot1_inode == prev_inode and rot1_size > prev_offset:
+                        with open(rot1_path, "rb") as rf:
+                            rf.seek(prev_offset)
+                            chunks.append(rf.read())
+                offset = 0
+            elif size < prev_offset:
+                offset = 0
+            else:
+                offset = prev_offset
         else:
-            offset = prev_offset
+            offset = 0
 
-        if size <= offset:
-            self.state["cursor"] = {"source": source_id, "inode": inode, "byte_offset": size}
-            return [], False
+        new_offset = offset
+        if size > offset:
+            with open(local_path, "rb") as f:
+                f.seek(offset)
+                chunk = f.read()
+            last_nl = chunk.rfind(b"\n")
+            if last_nl != -1:
+                complete = chunk[: last_nl + 1]
+                new_offset = offset + len(complete)
+                chunks.append(complete)
 
-        with open(local_path, "rb") as f:
-            f.seek(offset)
-            chunk = f.read()
-
-        last_nl = chunk.rfind(b"\n")
-        if last_nl == -1:
-            return [], False
-        complete = chunk[: last_nl + 1]
-        new_offset = offset + len(complete)
         self.state["cursor"] = {"source": source_id, "inode": inode, "byte_offset": new_offset}
-        lines = complete.decode("utf-8", errors="replace").splitlines()
+        if not chunks:
+            return [], False
+        lines = b"".join(chunks).decode("utf-8", errors="replace").splitlines()
         return lines, True
 
     def _build_ssh_base_cmd(self) -> List[str]:
@@ -1334,42 +1350,53 @@ class CrossOSCollector:
         results: List[Dict[str, Any]] = []
         closed_set = set(self.state.get("closed_windows", []))
 
-        for bkey, is_closed in ready_keys:
-            bucket = self.open_buckets[bkey]
-            if bkey in closed_set and is_closed:
-                self.open_buckets.pop(bkey, None)
-                continue
-
-            payload, new_vocab = self.build_evaluate_payload(bucket)
-            if dry_run:
-                self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=True)
-                results.append({"mode": "dry_run", "closed": is_closed, "payload": payload})
-                if is_closed:
+        try:
+            for bkey, is_closed in ready_keys:
+                bucket = self.open_buckets[bkey]
+                if bkey in closed_set and is_closed:
                     self.open_buckets.pop(bkey, None)
-                continue
+                    continue
 
-            resp = self._post_payload(payload)
-            ens = (resp.get("model_predictions") or {}).get("hybrid_ensemble") or {}
-            life = resp.get("baseline_lifecycle") or {}
-            sev = str(ens.get("severity") or "NORMAL")
-            score = float(ens.get("combined_risk_score") or 0.0)
-            is_clean = (not bool(life.get("last_window_quarantined", False))) and sev in {"NORMAL", "NOTICE"}
+                payload, new_vocab = self.build_evaluate_payload(bucket)
+                if dry_run:
+                    self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=True)
+                    results.append({"mode": "dry_run", "closed": is_closed, "payload": payload})
+                    if is_closed:
+                        self.open_buckets.pop(bkey, None)
+                    continue
 
-            print(
-                f"[POST OK] {bucket.agent_id}/{bucket.user_id} ({bucket.os_type}) | "
-                f"{bucket.window_start} | events={bucket.total_events} | "
-                f"score={score:.2f} {sev}"
-            )
-            results.append({"mode": "posted", "closed": is_closed, "entity": bkey, "score": score, "severity": sev})
+                try:
+                    resp = self._post_payload(payload)
+                except (urllib.error.URLError, RuntimeError, TimeoutError, OSError) as post_exc:
+                    print(
+                        f"[WARN] Gagal POST {bucket.agent_id}/{bucket.user_id} ({bucket.window_start}); "
+                        f"bucket dipertahankan untuk percobaan ulang: {post_exc}",
+                        file=sys.stderr,
+                    )
+                    results.append({"mode": "retry_pending", "closed": is_closed, "entity": bkey, "error": str(post_exc)})
+                    continue
 
-            if is_closed:
-                self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=is_clean)
-                closed_set.add(bkey)
-                self.state.setdefault("closed_windows", []).append(bkey)
-                self.open_buckets.pop(bkey, None)
+                ens = (resp.get("model_predictions") or {}).get("hybrid_ensemble") or {}
+                life = resp.get("baseline_lifecycle") or {}
+                sev = str(ens.get("severity") or "NORMAL")
+                score = float(ens.get("combined_risk_score") or 0.0)
+                is_clean = (not bool(life.get("last_window_quarantined", False))) and sev in {"NORMAL", "NOTICE"}
 
-        if not dry_run:
-            self.save_state()
+                print(
+                    f"[POST OK] {bucket.agent_id}/{bucket.user_id} ({bucket.os_type}) | "
+                    f"{bucket.window_start} | events={bucket.total_events} | "
+                    f"score={score:.2f} {sev}"
+                )
+                results.append({"mode": "posted", "closed": is_closed, "entity": bkey, "score": score, "severity": sev})
+
+                if is_closed:
+                    self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=is_clean)
+                    closed_set.add(bkey)
+                    self.state.setdefault("closed_windows", []).append(bkey)
+                    self.open_buckets.pop(bkey, None)
+        finally:
+            if not dry_run:
+                self.save_state()
 
         return {
             "lines_read": len(lines),

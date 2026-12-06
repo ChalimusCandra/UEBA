@@ -5,9 +5,11 @@ on:
     branches: [ main ]
     paths:
       - "backend/**"
+      - "collector/**"
       - "config/**"
       - "artifacts/**"
       - "datasets/baseline_normal_windows.csv"
+      - "infra/collector/**"
       - "infra/wazuh_manager/**"
       - ".github/workflows/deploy-vps.yml"
   workflow_dispatch:
@@ -47,6 +49,11 @@ jobs:
             cd /opt/ueba-wazuh-system
             git pull --ff-only origin main
             sudo systemctl restart ueba-backend
+            if sudo systemctl is-enabled --quiet ueba-collector 2>/dev/null || [ -f /etc/systemd/system/ueba-collector.service ]; then
+              sudo cp /opt/ueba-wazuh-system/infra/collector/ueba-collector.service /etc/systemd/system/ueba-collector.service 2>/dev/null || true
+              sudo systemctl daemon-reload || true
+              sudo systemctl restart ueba-collector || true
+            fi
             for i in $(seq 1 15); do
               if RESP=$(curl -fsS http://127.0.0.1:8000/api/v1/health 2>/dev/null); then
                 echo "${RESP:0:300}"
