@@ -47,7 +47,7 @@ jobs:
           ssh -i ~/.ssh/id_vps -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${VPS_USER}@${VPS_HOST}" '
             set -euo pipefail
             cd /opt/ueba-wazuh-system
-            git pull --ff-only origin main
+            git -c core.fileMode=false pull --ff-only origin main
             sudo systemctl restart ueba-backend
             if sudo systemctl is-enabled --quiet ueba-collector 2>/dev/null || [ -f /etc/systemd/system/ueba-collector.service ]; then
               sudo cp /opt/ueba-wazuh-system/infra/collector/ueba-collector.service /etc/systemd/system/ueba-collector.service 2>/dev/null || true

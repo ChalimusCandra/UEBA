@@ -34,7 +34,7 @@ fi
 
 echo "[1/3] Memasang unit systemd ${SERVICE_DST}..."
 install -m 0644 "${SERVICE_SRC}" "${SERVICE_DST}"
-chmod +x "${REPO_DIR}/collector/collector_wazuh.py"
+git -C "${REPO_DIR}" config core.fileMode false >/dev/null 2>&1 || true
 
 echo "[2/3] Memverifikasi parser collector_wazuh.py..."
 /usr/bin/python3 "${REPO_DIR}/collector/collector_wazuh.py" --help >/dev/null
