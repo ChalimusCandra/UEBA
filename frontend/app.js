@@ -2197,6 +2197,11 @@ function updateFleetDetailHeader(ag) {
     const ka = ag.last_keepalive ? String(ag.last_keepalive).replace("T", " ").slice(0, 19) : "Belum ada";
     metaEl.textContent = `IP: ${ag.ip_address || "-"} · Grup: ${ag.group_name || "-"} · Zona: ${ag.timezone || "Asia/Makassar"} · Keepalive: ${ka}`;
   }
+  const delBtn = document.getElementById("btn-open-delete-agent");
+  if (delBtn) {
+    const isProtected = String(ag.agent_id || "").toUpperCase() === "WIN-SIM-VM01" || ag.agent_source === "simulator_seed";
+    delBtn.classList.toggle("hidden", isProtected);
+  }
 }
 
 function syncAgentFilterOptions(agents) {
@@ -2681,6 +2686,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Multi-Agent Fleet Listeners
   document.getElementById("btn-sync-wazuh")?.addEventListener("click", () => fetchAgentFleet(true));
   document.getElementById("btn-fleet-back")?.addEventListener("click", closeFleetAgentDetail);
+  document.getElementById("btn-open-delete-agent")?.addEventListener("click", () => {
+    if (selectedFleetAgentId) openDeleteAgentModal(selectedFleetAgentId);
+  });
+  bindDeleteAgentModalHandlers();
   document.getElementById("btn-filter-agent-events")?.addEventListener("click", () => {
     if (selectedFleetAgentId) {
       const agSel = document.getElementById("filter-agent");
@@ -3631,6 +3640,136 @@ function bindResourcesHandlers() {
   document.getElementById("res-history-host")?.addEventListener("change", () => loadSystemResources(false));
   document.getElementById("btn-toggle-hb-guide")?.addEventListener("click", () => {
     document.getElementById("heartbeat-guide-card")?.classList.toggle("hidden");
+  });
+}
+
+// ============================================================================
+// 11. SAFE AGENT DECOMMISSION / DELETE MODAL
+// ============================================================================
+let pendingDeleteAgentPreview = null;
+
+function validateDeleteAgentFormState() {
+  const execBtn = document.getElementById("btn-exec-delete-agent");
+  const confirmInp = document.getElementById("del-agent-confirm-input");
+  const forceChk = document.getElementById("del-agent-force-active");
+  const purgeChk = document.getElementById("del-agent-purge-history");
+  if (!execBtn || !pendingDeleteAgentPreview) return;
+
+  const matchesName = (confirmInp?.value || "").trim() === pendingDeleteAgentPreview.agent_id;
+  const forceOk = !pendingDeleteAgentPreview.is_online || Boolean(forceChk?.checked);
+  const purgeOk = !pendingDeleteAgentPreview.has_forensic_history || Boolean(purgeChk?.checked);
+  execBtn.disabled = !(matchesName && forceOk && purgeOk);
+}
+
+function closeDeleteAgentModal() {
+  pendingDeleteAgentPreview = null;
+  const modal = document.getElementById("modal-delete-agent");
+  const confirmInp = document.getElementById("del-agent-confirm-input");
+  if (confirmInp) confirmInp.value = "";
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+}
+
+async function openDeleteAgentModal(agentId) {
+  if (!agentId) return;
+  try {
+    const res = await apiFetch(`${API_BASE}/agents/${encodeURIComponent(agentId)}/delete-preview`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+    if (data.is_protected) {
+      showToast(`Agent '${agentId}' diproteksi sistem dan tidak boleh dihapus.`, "warn");
+      return;
+    }
+    if (data.read_only_locked) {
+      showToast("Terkunci (Read-Only): Penghapusan agent dinonaktifkan saat APP_ENV=public (kecuali ALLOW_PUBLIC_SETTINGS_EDIT=true).", "warn");
+      return;
+    }
+
+    pendingDeleteAgentPreview = data;
+    document.getElementById("del-agent-subtitle").textContent = `${data.agent_id} · ${String(data.os_type || "").toUpperCase()} · ${data.is_online ? "ON (Active)" : "OFF"}`;
+    document.getElementById("del-agent-target-label").textContent = data.agent_id;
+    document.getElementById("del-agent-confirm-input").value = "";
+
+    const metaBox = document.getElementById("del-agent-impact-meta");
+    if (metaBox) {
+      metaBox.innerHTML = `
+        <div><strong>Target VM:</strong> <span class="mono text-slate-900">${escapeHtml(data.agent_id)}</span> (${data.is_online ? '<span class="text-emerald-700 font-semibold">ON · Active</span>' : '<span class="text-slate-600 font-semibold">OFF</span>'})</div>
+        <div><strong>Data Terkait:</strong> ${Number(data.users_count || 0)} profil pengguna · ${Number(data.evaluations_count || 0)} evaluasi · ${Number(data.alerts_count || 0)} alert forensik</div>
+      `;
+    }
+
+    const forceWrap = document.getElementById("del-agent-force-wrap");
+    const forceChk = document.getElementById("del-agent-force-active");
+    if (forceChk) forceChk.checked = false;
+    if (forceWrap) forceWrap.classList.toggle("hidden", !data.is_online);
+
+    const purgeWrap = document.getElementById("del-agent-purge-wrap");
+    const purgeChk = document.getElementById("del-agent-purge-history");
+    const purgeDesc = document.getElementById("del-agent-purge-desc");
+    if (purgeChk) purgeChk.checked = false;
+    if (purgeWrap) purgeWrap.classList.toggle("hidden", !data.has_forensic_history);
+    if (purgeDesc && data.has_forensic_history) {
+      purgeDesc.textContent = `Agent ini memiliki ${data.evaluations_count} evaluasi perilaku dan ${data.alerts_count} alert forensik di SQLite. Untuk menjaga keutuhan audit trail, Anda wajib memberi konfirmasi eksplisit bila ingin menghapus seluruh riwayatnya.`;
+    }
+
+    const wazuhChk = document.getElementById("del-agent-remove-wazuh");
+    if (wazuhChk) wazuhChk.checked = true;
+
+    validateDeleteAgentFormState();
+    const modal = document.getElementById("modal-delete-agent");
+    if (modal) {
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    }
+  } catch (err) {
+    showToast(`Gagal memeriksa data agent: ${err.message}`, "error");
+  }
+}
+
+function bindDeleteAgentModalHandlers() {
+  document.getElementById("btn-cancel-del-agent")?.addEventListener("click", closeDeleteAgentModal);
+  document.getElementById("btn-cancel-del-agent-x")?.addEventListener("click", closeDeleteAgentModal);
+  document.getElementById("del-agent-confirm-input")?.addEventListener("input", validateDeleteAgentFormState);
+  document.getElementById("del-agent-force-active")?.addEventListener("change", validateDeleteAgentFormState);
+  document.getElementById("del-agent-purge-history")?.addEventListener("change", validateDeleteAgentFormState);
+
+  document.getElementById("form-delete-agent")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (!pendingDeleteAgentPreview) return;
+    const aid = pendingDeleteAgentPreview.agent_id;
+    const btn = document.getElementById("btn-exec-delete-agent");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Menghapus...";
+    }
+    try {
+      const payload = {
+        confirm_agent_id: (document.getElementById("del-agent-confirm-input")?.value || "").trim(),
+        force_active: Boolean(document.getElementById("del-agent-force-active")?.checked),
+        purge_history: Boolean(document.getElementById("del-agent-purge-history")?.checked),
+        remove_from_wazuh: Boolean(document.getElementById("del-agent-remove-wazuh")?.checked)
+      };
+      const res = await apiFetch(`${API_BASE}/agents/${encodeURIComponent(aid)}/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+      closeDeleteAgentModal();
+      closeFleetAgentDetail();
+      showToast(data.message || `Agent '${aid}' dihapus.`, "success");
+      await Promise.all([fetchAgentFleet(true, { silent: true }), refreshAll()]);
+    } catch (err) {
+      showToast(`Penghapusan agent dibatalkan: ${err.message}`, "error");
+      validateDeleteAgentFormState();
+    } finally {
+      if (btn) btn.textContent = "Hapus Permanen Agent";
+    }
   });
 }
 

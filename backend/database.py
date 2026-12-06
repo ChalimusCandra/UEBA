@@ -2030,3 +2030,108 @@ def fetch_host_metrics_history(
             ).fetchall()
     return [dict(r) for r in reversed(rows)]
 
+
+PROTECTED_AGENT_IDS = frozenset({"WIN-SIM-VM01", "000"})
+
+
+def get_agent_deletion_preview(
+    agent_id: str,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Menghitung dampak penghapusan agent (status online, jumlah user, evaluasi, alert, & proteksi)."""
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_id = str(agent_id or "").strip()
+    if not clean_id:
+        return None
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute("SELECT * FROM agents WHERE agent_id = ?", (clean_id,)).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        has_keepalive = bool(d.get("last_keepalive") and str(d.get("last_keepalive")).strip())
+        is_online = str(d.get("wazuh_status", "")).strip().lower() == "active" and has_keepalive
+        users_cnt = int(conn.execute("SELECT COUNT(*) FROM users_profile WHERE agent_id = ?", (clean_id,)).fetchone()[0])
+        evals_cnt = int(conn.execute("SELECT COUNT(*) FROM telemetry_evaluations WHERE agent_id = ?", (clean_id,)).fetchone()[0])
+        alerts_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM incident_alerts WHERE agent_id = ? OR evaluation_id IN (SELECT evaluation_id FROM telemetry_evaluations WHERE agent_id = ?)",
+                (clean_id, clean_id),
+            ).fetchone()[0]
+        )
+        snaps_cnt = int(conn.execute("SELECT COUNT(*) FROM agent_baseline_snapshots WHERE agent_id = ?", (clean_id,)).fetchone()[0])
+
+    is_protected = clean_id.upper() in {p.upper() for p in PROTECTED_AGENT_IDS} or d.get("agent_source") == "simulator_seed"
+    return {
+        "agent_id": d["agent_id"],
+        "os_type": d.get("os_type", "windows"),
+        "agent_source": d.get("agent_source", "wazuh_live"),
+        "wazuh_status": d.get("wazuh_status", "disconnected"),
+        "is_online": is_online,
+        "is_protected": is_protected,
+        "users_count": users_cnt,
+        "evaluations_count": evals_cnt,
+        "alerts_count": alerts_cnt,
+        "snapshots_count": snaps_cnt,
+        "has_forensic_history": (evals_cnt > 0 or alerts_cnt > 0),
+    }
+
+
+def delete_agent_safely(
+    agent_id: str,
+    force_active: bool = False,
+    purge_history: bool = False,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Menghapus agent dari SQLite secara atomik dan aman (patuh FK & audit trail):
+    - Melindungi agent anchor simulator ('WIN-SIM-VM01') & Manager ('000').
+    - Menolak penghapusan agent berstatus ON kecuali force_active=True.
+    - Menolak penghapusan jika masih memiliki riwayat evaluasi/alert kecuali purge_history=True.
+    """
+    target_db = db_path or DB_PATH
+    preview = get_agent_deletion_preview(agent_id, db_path=target_db)
+    if preview is None:
+        return None
+
+    clean_id = preview["agent_id"]
+    if preview["is_protected"]:
+        raise PermissionError(f"Agent '{clean_id}' adalah entitas sistem terproteksi dan tidak dapat dihapus.")
+    if preview["is_online"] and not force_active:
+        raise ValueError(
+            f"Agent '{clean_id}' masih menyala (ON). Hentikan service wazuh-agent di VM terlebih dahulu atau aktifkan konfirmasi paksa."
+        )
+    if preview["has_forensic_history"] and not purge_history:
+        raise RuntimeError(
+            f"Agent '{clean_id}' memiliki {preview['evaluations_count']} evaluasi dan {preview['alerts_count']} alert forensik. Konfirmasi penghapusan riwayat diperlukan."
+        )
+
+    with _db_lock, get_connection(target_db) as conn:
+        del_alerts = conn.execute(
+            """
+            DELETE FROM incident_alerts
+            WHERE agent_id = ?
+               OR evaluation_id IN (SELECT evaluation_id FROM telemetry_evaluations WHERE agent_id = ?)
+            """,
+            (clean_id, clean_id),
+        ).rowcount
+        del_evals = conn.execute("DELETE FROM telemetry_evaluations WHERE agent_id = ?", (clean_id,)).rowcount
+        del_snaps = conn.execute("DELETE FROM agent_baseline_snapshots WHERE agent_id = ?", (clean_id,)).rowcount
+        del_users = conn.execute("DELETE FROM users_profile WHERE agent_id = ?", (clean_id,)).rowcount
+        del_metrics = conn.execute(
+            "DELETE FROM host_metrics_snapshots WHERE agent_id = ?",
+            (clean_id,),
+        ).rowcount
+        del_agent = conn.execute("DELETE FROM agents WHERE agent_id = ?", (clean_id,)).rowcount
+        conn.commit()
+
+    return {
+        "agent_id": clean_id,
+        "deleted_agents": int(del_agent),
+        "deleted_users": int(del_users),
+        "deleted_evaluations": int(del_evals),
+        "deleted_alerts": int(del_alerts),
+        "deleted_snapshots": int(del_snaps),
+        "deleted_host_metrics": int(del_metrics),
+    }
+

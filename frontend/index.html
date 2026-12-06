@@ -730,6 +730,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button id="btn-filter-agent-events" class="btn btn-primary btn-sm">Lihat Semua Event VM</button>
+                <button id="btn-open-delete-agent" type="button" class="btn btn-danger-empty btn-sm">Hapus Agent</button>
               </div>
             </div>
 
@@ -1762,10 +1763,61 @@ UEBA_HOST_ROLE="wazuh_manager"
     </div>
   </div>
 
+  <!-- MODAL KONFIRMASI HAPUS AGENT AMAN (SAFE DECOMMISSION) -->
+  <div id="modal-delete-agent" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-lg shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Hapus Agent Terpantau</div>
+          <div id="del-agent-subtitle" class="panel-sub mono mt-0.5">--</div>
+        </div>
+        <button id="btn-cancel-del-agent-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+      </div>
+      <form id="form-delete-agent" class="p-6 space-y-4 text-xs text-slate-700">
+        <div id="del-agent-impact-meta" class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-slate-700 leading-relaxed">
+          Memeriksa data agent...
+        </div>
+
+        <div id="del-agent-force-wrap" class="hidden p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+          <div class="font-semibold">Peringatan: Agent Masih Menyala (ON)</div>
+          <p class="leading-relaxed">Disarankan menghentikan layanan <span class="mono">wazuh-agent</span> di VM terlebih dahulu. Jika tetap dihapus paksa, agent bisa mendaftar ulang jika masih aktif.</p>
+          <label class="flex items-start gap-2.5 cursor-pointer select-none font-medium">
+            <input id="del-agent-force-active" type="checkbox" class="accent-amber-600 rounded mt-0.5" />
+            <span>Saya memahami risikonya dan ingin menghapus paksa agent yang sedang ON.</span>
+          </label>
+        </div>
+
+        <div id="del-agent-purge-wrap" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-900 space-y-2">
+          <div class="font-semibold">Peringatan Audit Trail &amp; Forensik</div>
+          <p id="del-agent-purge-desc" class="leading-relaxed">Agent ini menyimpan riwayat evaluasi dan alert insiden. Penghapusan akan membersihkan seluruh rekam jejaknya dari SQLite.</p>
+          <label class="flex items-start gap-2.5 cursor-pointer select-none font-medium">
+            <input id="del-agent-purge-history" type="checkbox" class="accent-red-600 rounded mt-0.5" />
+            <span>Hapus permanen seluruh riwayat evaluasi &amp; alert forensik milik agent ini.</span>
+          </label>
+        </div>
+
+        <label class="flex items-center gap-2.5 cursor-pointer select-none text-slate-700">
+          <input id="del-agent-remove-wazuh" type="checkbox" class="accent-blue-600 rounded" checked />
+          <span>Cabut juga pendaftaran agent dari Wazuh Manager REST API (<span class="mono">:55000</span>)</span>
+        </label>
+
+        <label class="block pt-1">
+          <span class="font-semibold text-slate-800">Ketik ulang nama agent <span id="del-agent-target-label" class="mono text-red-600">--</span> untuk konfirmasi:</span>
+          <input id="del-agent-confirm-input" type="text" autocomplete="off" required class="field w-full mt-1.5 mono" placeholder="Ketik nama persis agent..." />
+        </label>
+
+        <div class="pt-3 border-t border-slate-200 flex justify-end gap-2.5">
+          <button id="btn-cancel-del-agent" type="button" class="btn">Batal</button>
+          <button id="btn-exec-delete-agent" type="submit" disabled class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold">Hapus Permanen Agent</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- TOAST CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.5.2-metrics"></script>
+  <script src="./app.js?v=3.5.3-safe-delete"></script>
 </body>
 </html>

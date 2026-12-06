@@ -317,3 +317,10 @@ class HostMetricsPayload(BaseModel):
     uptime_sec: Optional[int] = Field(default=None, ge=0)
     load_avg_1m: Optional[float] = Field(default=None, ge=0.0)
     extra: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentDeleteRequest(BaseModel):
+    confirm_agent_id: str = Field(..., min_length=1, max_length=80)
+    force_active: bool = Field(default=False)
+    purge_history: bool = Field(default=False)
+    remove_from_wazuh: bool = Field(default=True)

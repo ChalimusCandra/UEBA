@@ -487,5 +487,92 @@ class WazuhAPIConnector:
                 "reason": f"{exc.__class__.__name__}: {err_msg}",
             }
 
+    def delete_agent(self, agent_name: str) -> Dict[str, Any]:
+        """
+        Mencabut pendaftaran agent pada Wazuh Manager REST API (:55000).
+        Tidak pernah menghapus node Manager '000'. Membedakan antara Manager offline vs penolakan API eksplisit.
+        """
+        clean_name = str(agent_name or "").strip()
+        if not clean_name or clean_name == "000":
+            return {
+                "wazuh_connected": False,
+                "deleted_from_wazuh": False,
+                "error": True,
+                "detail": "ID agent tidak valid untuk dihapus di Wazuh Manager.",
+            }
+
+        url, _, _, _ = self._get_config()
+        if not self.is_configured():
+            return {
+                "wazuh_connected": False,
+                "deleted_from_wazuh": False,
+                "offline_fallback": True,
+                "detail": "Wazuh API belum dikonfigurasi; penghapusan hanya dilakukan pada SQLite lokal.",
+            }
+
+        try:
+            agents_payload = self._request_json("GET", "/agents", params={"limit": 500})
+        except Exception as exc:
+            err_msg = str(exc).strip().replace("\n", " ")[:150]
+            return {
+                "wazuh_connected": False,
+                "deleted_from_wazuh": False,
+                "offline_fallback": True,
+                "detail": f"Wazuh Manager ({url}) sedang tidak terjangkau ({exc.__class__.__name__}: {err_msg}); hanya catatan SQLite lokal yang dihapus.",
+            }
+
+        items: List[Dict[str, Any]] = agents_payload.get("data", {}).get("affected_items", [])
+        target = next(
+            (
+                ag
+                for ag in items
+                if str(ag.get("id") or "") != "000"
+                and (
+                    str(ag.get("name") or "").strip().lower() == clean_name.lower()
+                    or str(ag.get("id") or "").strip() == clean_name
+                )
+            ),
+            None,
+        )
+        if target is None:
+            return {
+                "wazuh_connected": True,
+                "deleted_from_wazuh": False,
+                "not_found_in_wazuh": True,
+                "detail": f"Agent '{clean_name}' sudah tidak ada di Wazuh Manager; membersihkan SQLite lokal.",
+            }
+
+        num_id = str(target.get("id") or "").strip()
+        try:
+            del_res = self._request_json(
+                "DELETE",
+                "/agents",
+                params={"agents_list": num_id, "status": "all", "older_than": "0s"},
+            )
+            data_obj = del_res.get("data") or {}
+            affected = int(data_obj.get("total_affected_items") or 0)
+            failed = data_obj.get("failed_items") or []
+            if affected >= 1 or not failed:
+                return {
+                    "wazuh_connected": True,
+                    "deleted_from_wazuh": True,
+                    "wazuh_numeric_id": num_id,
+                    "detail": f"Agent ID {num_id} ({clean_name}) berhasil dihapus dari Wazuh Manager.",
+                }
+            return {
+                "wazuh_connected": True,
+                "deleted_from_wazuh": False,
+                "error": True,
+                "detail": f"Wazuh Manager menolak penghapusan agent ID {num_id}: {str(failed)[:160]}",
+            }
+        except Exception as exc:
+            err_msg = str(exc).strip().replace("\n", " ")[:160]
+            return {
+                "wazuh_connected": True,
+                "deleted_from_wazuh": False,
+                "error": True,
+                "detail": f"Gagal menghapus agent ID {num_id} di Wazuh Manager: {exc.__class__.__name__} ({err_msg})",
+            }
+
 
 wazuh_connector = WazuhAPIConnector()

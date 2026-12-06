@@ -44,6 +44,7 @@ from backend.database import (
     BASELINE_CSV,
     DB_PATH,
     create_service_api_key,
+    delete_agent_safely,
     ensure_seeded,
     fetch_agent_baseline_progress,
     fetch_agents,
@@ -56,6 +57,7 @@ from backend.database import (
     fetch_triage_summary,
     fetch_user_history,
     fetch_users_profiles,
+    get_agent_deletion_preview,
     insert_alert_record,
     insert_audit_log,
     list_service_api_keys,
@@ -83,6 +85,7 @@ from backend.inference_engine import UEBAInferenceEngine, build_context_flags
 from backend.mitre_mapper import map_forensic_to_mitre
 from backend.rules_registry import rules_registry
 from backend.schemas import (
+    AgentDeleteRequest,
     AgentRegisterRequest,
     ConnectivitySettingsUpdateRequest,
     DeployTokenRequest,
@@ -453,6 +456,111 @@ def get_agent_baseline_progress(
     return {
         "status": "success",
         **progress,
+    }
+
+
+@app.get("/api/v1/agents/{agent_id}/delete-preview", dependencies=[Depends(verify_soc_read)])
+def preview_agent_deletion(agent_id: str):
+    """Pratinjau dampak penghapusan agent sebelum eksekusi konfirmasi aman."""
+    preview = get_agent_deletion_preview(agent_id, db_path=DB_PATH)
+    if preview is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' tidak ditemukan.")
+    return {
+        "status": "ok",
+        "read_only_locked": is_public_read_only_locked(),
+        **preview,
+    }
+
+
+@app.post("/api/v1/agents/{agent_id}/delete")
+def remove_agent_safely(
+    agent_id: str,
+    payload: AgentDeleteRequest,
+    raw_actor: str = Depends(verify_api_key),
+):
+    """
+    Decommission / hapus agent secara aman (terproteksi RBAC, read-only lock, konfirmasi ketik ulang nama,
+    proteksi status ON, proteksi riwayat forensik, sinkronisasi DELETE Wazuh API, serta pencatatan audit log).
+    """
+    if is_public_read_only_locked():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden (Read-Only Locked): Penghapusan agent via web dinonaktifkan saat APP_ENV=public.",
+        )
+    clean_id = str(agent_id or "").strip()
+    if payload.confirm_agent_id.strip() != clean_id:
+        raise HTTPException(
+            status_code=422,
+            detail="Verifikasi nama agent tidak cocok. Ketik ulang ID agent secara persis untuk melanjutkan.",
+        )
+
+    preview = get_agent_deletion_preview(clean_id, db_path=DB_PATH)
+    if preview is None:
+        raise HTTPException(status_code=404, detail=f"Agent '{clean_id}' tidak ditemukan.")
+    if preview["is_protected"]:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Agent '{clean_id}' adalah entitas terproteksi sistem dan tidak diizinkan untuk dihapus.",
+        )
+    if preview["is_online"] and not payload.force_active:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Agent '{clean_id}' masih menyala (ON). Matikan layanan wazuh-agent di VM dulu atau centang konfirmasi hapus paksa.",
+        )
+    if preview["has_forensic_history"] and not payload.purge_history:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Agent '{clean_id}' memiliki {preview['evaluations_count']} evaluasi dan "
+                f"{preview['alerts_count']} alert forensik. Centang konfirmasi penghapusan riwayat permanen."
+            ),
+        )
+
+    wazuh_res: Dict[str, Any] = {
+        "wazuh_connected": False,
+        "deleted_from_wazuh": False,
+        "detail": "Penghapusan pada Wazuh Manager tidak diminta.",
+    }
+    if payload.remove_from_wazuh and preview["agent_source"] == "wazuh_live":
+        wazuh_res = wazuh_connector.delete_agent(clean_id)
+        if wazuh_res.get("error"):
+            raise HTTPException(status_code=502, detail=wazuh_res["detail"])
+
+    try:
+        deleted = delete_agent_safely(
+            clean_id,
+            force_active=payload.force_active,
+            purge_history=payload.purge_history,
+            db_path=DB_PATH,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="DELETE_AGENT",
+        target=clean_id,
+        summary=(
+            f"Menghapus agent '{clean_id}' "
+            f"(wazuh_removed={bool(wazuh_res.get('deleted_from_wazuh'))}, "
+            f"evals={deleted['deleted_evaluations']}, alerts={deleted['deleted_alerts']})."
+        ),
+        details={
+            "deleted": deleted,
+            "wazuh_sync": wazuh_res,
+            "force_active": payload.force_active,
+            "purge_history": payload.purge_history,
+        },
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"Agent '{clean_id}' berhasil dihapus. {wazuh_res.get('detail', '')}".strip(),
+        "deleted": deleted,
+        "wazuh_sync": wazuh_res,
     }
 
 
