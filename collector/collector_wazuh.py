@@ -243,6 +243,7 @@ LINUX_PLUMBING_BINARIES = {
     "sshd",
     "sshd-session",
     "systemd",
+    "systemd-executor",
     "(systemd)",
     "(sd-pam)",
     "sd-pam",
@@ -288,6 +289,7 @@ LINUX_AUTH_PAM_BINARIES = {
     "sd-pam",
     "(systemd)",
     "systemd",
+    "systemd-executor",
     "polkit-agent-helper-1",
     "cron",
     "crond",
@@ -657,12 +659,18 @@ def is_linux_archive_or_exfil(cmd_base: str, full_cmd: str) -> bool:
 
 
 def is_linux_recon(cmd_base: str, full_cmd: str) -> bool:
-    """Deteksi pengintaian shell/jaringan (tidak memicu FP untuk `df -h`, `free -m`, `top` rutin SysAdmin)."""
-    cmd_lower = full_cmd.lower()
+    """Deteksi pengintaian shell/jaringan (tidak memicu FP untuk `df -h`, `free -m`, `top`, `id -u`, atau MOTD `uname -r/-m/-o`)."""
+    cmd_lower = full_cmd.lower().strip()
+    if cmd_base == "uname":
+        # Abaikan flag MOTD tunggal (-r/-m/-o/-s/-v/-p/-i/-n); pertahankan `uname -a` / `--all` / uname polos
+        if cmd_lower in {"uname -r", "uname -m", "uname -o", "uname -s", "uname -v", "uname -p", "uname -i", "uname -n"}:
+            return False
+        return True
     if cmd_base in LINUX_RECON_CMDS:
         return True
-    if cmd_base == "id" and ("-a" in cmd_lower or len(cmd_lower.split()) <= 2):
-        return True
+    if cmd_base == "id":
+        # Abaikan `id -u`, `id -g`, `id -un` bawaan /etc/profile; deteksi `id` polos atau `id -a`
+        return cmd_lower in {"id", "id -a"} or "-a" in cmd_lower.split()
     if cmd_base == "sudo" and "-l" in cmd_lower.split():
         return True
     if "/etc/passwd" in cmd_lower or ("find " in cmd_lower and "-perm" in cmd_lower):
@@ -823,7 +831,7 @@ class CrossOSCollector:
                 if mk:
                     audit_key = mk.group(1)
 
-            exe = str(audit.get("exe") or "").strip()
+            exe = str(audit.get("exe") or "").strip().strip('"').strip("'")
             execve = audit.get("execve")
             args: List[str] = []
             if isinstance(execve, dict):
@@ -832,7 +840,7 @@ class CrossOSCollector:
                 args = [str(execve[k]) for k in arg_keys]
             elif isinstance(execve, list):
                 args = [str(x) for x in execve]
-            cmd_line = " ".join(args).strip() or str(audit.get("command") or "")
+            cmd_line = " ".join(args).strip() or str(audit.get("command") or "").strip().strip('"')
             if not cmd_line:
                 mp = _AUDIT_PROCTITLE_RE.search(full_log)
                 if mp:
@@ -840,22 +848,29 @@ class CrossOSCollector:
             if not cmd_line:
                 cmd_line = exe
 
-            cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower().rstrip(":")
+            cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower().strip('":\' ')
             cmd_lower = cmd_line.lower()
 
-            # Abaikan proses inisialisasi sesi OS/PAM/MOTD (kecuali bila berjalan dari /tmp atau /dev/shm)
+            # Abaikan proses inisialisasi sesi OS/PAM/systemd/MOTD (kecuali bila berjalan dari /tmp atau /dev/shm)
             is_temp_path = exe.startswith(LINUX_TEMP_EXEC_PREFIXES) or (
-                "/etc/update-motd.d/" not in cmd_lower
+                "/etc/update-motd.d" not in cmd_lower
                 and any(
                     f" {p}" in f" {cmd_lower}" and cmd_base in {"bash", "sh", "dash", "zsh", "python", "python3", "perl"}
                     for p in LINUX_TEMP_EXEC_PREFIXES
                 )
             )
+            is_systemd_helper = exe.startswith(("/usr/lib/systemd/", "/lib/systemd/")) or (
+                cmd_base == "systemctl" and "--user" in cmd_lower.split()
+            )
+            is_motd_helper = "/etc/update-motd.d" in cmd_lower or (
+                cmd_base == "uname"
+                and cmd_lower.strip() in {"uname -r", "uname -m", "uname -o", "uname -s", "uname -v", "uname -p", "uname -i", "uname -n"}
+            )
             if not is_temp_path and (
-                cmd_base in LINUX_PLUMBING_BINARIES
-                or cmd_base.startswith(("sshd", "(systemd", "(sd-pam"))
-                or (cmd_base == "uname" and cmd_lower.strip() == "uname -r")
-                or "/etc/update-motd.d/" in cmd_lower
+                is_systemd_helper
+                or is_motd_helper
+                or cmd_base in LINUX_PLUMBING_BINARIES
+                or cmd_base.startswith(("sshd", "systemd", "(systemd", "(sd-pam"))
             ):
                 return
 
