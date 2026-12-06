@@ -47,8 +47,14 @@ jobs:
             cd /opt/ueba-wazuh-system
             git pull --ff-only origin main
             sudo systemctl restart ueba-backend
-            sleep 2
-            sudo systemctl is-active --quiet ueba-backend
-            curl -fsS http://127.0.0.1:8000/api/v1/health | head -c 300
-            echo ""
+            for i in $(seq 1 15); do
+              if RESP=$(curl -fsS http://127.0.0.1:8000/api/v1/health 2>/dev/null); then
+                echo "${RESP:0:300}"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "ueba-backend did not become healthy within 30s:"
+            sudo journalctl -u ueba-backend -n 25 --no-pager
+            exit 1
           '
