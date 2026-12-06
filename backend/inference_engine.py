@@ -330,66 +330,74 @@ class UEBAInferenceEngine:
             "explainability_mad": mad_top3,
         }
 
-    def evaluate_linux_profiling(
+    def _evaluate_v3_cold_start_profiling(
         self,
         features_dict: Dict[str, Any],
         profile_baseline: str,
-        mitre_techniques: Optional[List[Dict[str, Any]]] = None,
+        mitre_techniques: Optional[List[Dict[str, Any]]],
+        tier_os: str,
+        os_label: str,
+        is_admin: bool,
+        priors: Dict[str, Any],
+        signals: Dict[str, str],
     ) -> Dict[str, Any]:
-        """
-        Tahap 1-3 Linux Ingestion/Profiling Mode (Cold-Start Guard):
-        Digunakan selama artefak ML Linux (artifacts/linux/) belum dibekukan di Tahap 4.
-        Menggabungkan Context-Aware MITRE Rules + indikator High-Impact Linux pada skala seragam 0-100.
-        """
+        """Mesin Cold-Start Guard & Baseline Profiling bersama untuk skema simetris 18F (Linux & Windows v3.0)."""
         t0 = time.perf_counter()
         mitre_list = mitre_techniques or []
-        is_admin = profile_baseline == "Linux_Sudoer_Admin"
-
-        # Baseline prior sementara untuk penjelasan MAD sebelum Tahap 4 selesai
-        priors = {
-            "total_events": (14.0 if is_admin else 10.0, 5.0),
-            "ssh_logon_count": (1.0, 1.0),
-            "sudo_exec_count": (3.0 if is_admin else 0.0, 1.5 if is_admin else 0.1),
-            "failed_auth_count": (0.0, 0.1),
-            "off_hours_events": (0.0, 2.0),
-            "is_weekend": (0.0, 0.35),
-            "avg_hour": (12.0, 3.5),
-            "unique_commands": (6.0, 2.5),
-            "command_diversity": (0.45, 0.15),
-            "unique_targets": (3.0, 1.5),
-            "shell_recon_count": (0.0, 0.2),
-            "sensitive_file_access_count": (0.0, 0.1),
-            "archive_transfer_count": (1.0 if is_admin else 0.0, 0.5 if is_admin else 0.1),
-            "admin_cmd_ratio": (0.25 if is_admin else 0.0, 0.12 if is_admin else 0.1),
-        }
-
-        failed_auth = float(features_dict.get("failed_auth_count", 0))
-        sudo_cnt = float(features_dict.get("sudo_exec_count", 0))
-        sens_cnt = float(features_dict.get("sensitive_file_access_count", 0))
-        recon_cnt = float(features_dict.get("shell_recon_count", 0))
-        arch_cnt = float(features_dict.get("archive_transfer_count", 0))
         off_hrs = float(features_dict.get("off_hours_events", 0))
+
+        failed_key = signals["failed"]
+        priv_key = signals["priv"]
+        sens_key = signals["sens"]
+        recon_key = signals["recon"]
+        arch_key = signals["arch"]
+        novel_ip_key = signals["novel_ip"]
+        persist_key = signals["persist"]
+        evasion_key = signals["evasion"]
+        unseen_key = signals["unseen_tool"]
+
+        failed_val = float(features_dict.get(failed_key, 0))
+        priv_val = float(features_dict.get(priv_key, 0))
+        sens_val = float(features_dict.get(sens_key, 0))
+        recon_val = float(features_dict.get(recon_key, 0))
+        arch_val = float(features_dict.get(arch_key, 0))
+        novel_ip_val = float(features_dict.get(novel_ip_key, 0))
+        persist_val = float(features_dict.get(persist_key, 0))
+        evasion_val = float(features_dict.get(evasion_key, 0))
+        unseen_val = float(features_dict.get(unseen_key, 0))
 
         risk = 12.0
         triggered_hi: List[str] = []
-        if sens_cnt >= 1:
-            risk += 55.0 + min(25.0, (sens_cnt - 1) * 12.0)
-            triggered_hi.append("sensitive_file_access_count")
-        if failed_auth >= 3:
-            risk += 45.0 + min(30.0, (failed_auth - 3) * 4.0)
-            triggered_hi.append("failed_auth_count")
-        if not is_admin and sudo_cnt >= 1:
-            risk += 50.0 + min(25.0, (sudo_cnt - 1) * 10.0)
-            triggered_hi.append("sudo_exec_count")
-        elif is_admin and sudo_cnt >= 12:
+        if sens_val >= 1:
+            risk += 55.0 + min(25.0, (sens_val - 1) * 12.0)
+            triggered_hi.append(sens_key)
+        if failed_val >= 3:
+            risk += 45.0 + min(30.0, (failed_val - 3) * 4.0)
+            triggered_hi.append(failed_key)
+        if not is_admin and priv_val >= 1:
+            risk += 50.0 + min(25.0, (priv_val - 1) * 10.0)
+            triggered_hi.append(priv_key)
+        elif is_admin and priv_val >= 12:
             risk += 25.0
-            triggered_hi.append("sudo_exec_count")
-        if recon_cnt >= 2:
-            risk += 30.0 + min(20.0, (recon_cnt - 2) * 8.0)
-            triggered_hi.append("shell_recon_count")
-        if not is_admin and arch_cnt >= 1:
+            triggered_hi.append(priv_key)
+        if recon_val >= 2:
+            risk += 30.0 + min(20.0, (recon_val - 2) * 8.0)
+            triggered_hi.append(recon_key)
+        if not is_admin and arch_val >= 1:
             risk += 35.0
-            triggered_hi.append("archive_transfer_count")
+            triggered_hi.append(arch_key)
+        if novel_ip_val >= 1:
+            risk += 28.0 + min(20.0, (novel_ip_val - 1) * 10.0)
+            triggered_hi.append(novel_ip_key)
+        if persist_val >= 1:
+            risk += 45.0 + min(25.0, (persist_val - 1) * 12.0)
+            triggered_hi.append(persist_key)
+        if evasion_val >= 1:
+            risk += 48.0 + min(25.0, (evasion_val - 1) * 12.0)
+            triggered_hi.append(evasion_key)
+        if unseen_val >= 4 or (unseen_val >= 2 and (triggered_hi or mitre_list)):
+            risk += min(22.0, max(4.0, (unseen_val - 3) * 4.0))
+            triggered_hi.append(unseen_key)
         if mitre_list:
             risk = max(risk, 79.5 + min(16.0, (len(mitre_list) - 1) * 6.5))
         if off_hrs > 0 and (triggered_hi or mitre_list):
@@ -399,9 +407,9 @@ class UEBAInferenceEngine:
         raw_proxy = round(0.40 + (s_ens / 100.0) * 0.25, 4)
         sev = self.classify_severity(s_ens)
         src = (
-            "COLD_START_GUARD (Linux Rule + MITRE Profiling)"
+            f"COLD_START_GUARD ({os_label} Rule + MITRE Profiling)"
             if s_ens >= 65.0
-            else "PROFILING_BASELINE_INGESTION (Linux)"
+            else f"PROFILING_BASELINE_INGESTION ({os_label})"
         )
 
         mad_items = []
@@ -415,8 +423,8 @@ class UEBAInferenceEngine:
                 z_val = max(0.0, obs - med) / denom
             mad_items.append({
                 "feature": col,
-                "category": get_feature_category(col, "linux"),
-                "impact_tier": get_feature_impact_tier(col, "linux"),
+                "category": get_feature_category(col, tier_os),
+                "impact_tier": get_feature_impact_tier(col, tier_os),
                 "observed_value": round(obs, 4),
                 "profile_median": round(med, 4),
                 "robust_z_score": round(float(z_val), 2),
@@ -450,6 +458,106 @@ class UEBAInferenceEngine:
             },
             "explainability_mad": mad_items[:3],
         }
+
+    def evaluate_linux_profiling(
+        self,
+        features_dict: Dict[str, Any],
+        profile_baseline: str,
+        mitre_techniques: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Pipeline Linux 18F (Opsi W-1) — Cold-Start Guard & Baseline Profiling sebelum artefak ML Linux dibekukan."""
+        is_admin = profile_baseline == "Linux_Sudoer_Admin"
+        priors = {
+            "total_events": (14.0 if is_admin else 10.0, 5.0),
+            "ssh_logon_count": (1.0, 1.0),
+            "sudo_exec_count": (3.0 if is_admin else 0.0, 1.5 if is_admin else 0.1),
+            "failed_auth_count": (0.0, 0.1),
+            "off_hours_events": (0.0, 2.0),
+            "is_weekend": (0.0, 0.35),
+            "avg_hour": (12.0, 3.5),
+            "unique_commands": (6.0, 2.5),
+            "command_diversity": (0.45, 0.15),
+            "unique_targets": (3.0, 1.5),
+            "shell_recon_count": (0.0, 0.2),
+            "sensitive_file_access_count": (0.0, 0.1),
+            "archive_transfer_count": (1.0 if is_admin else 0.0, 0.5 if is_admin else 0.1),
+            "admin_cmd_ratio": (0.25 if is_admin else 0.0, 0.12 if is_admin else 0.1),
+            "unseen_source_ip_count": (0.0, 0.1),
+            "persistence_or_account_mod_count": (0.0, 0.1),
+            "exec_from_temp_or_obfuscated_count": (0.0, 0.1),
+            "unseen_command_count": (0.0, 0.5),
+        }
+        signals = {
+            "failed": "failed_auth_count",
+            "priv": "sudo_exec_count",
+            "sens": "sensitive_file_access_count",
+            "recon": "shell_recon_count",
+            "arch": "archive_transfer_count",
+            "novel_ip": "unseen_source_ip_count",
+            "persist": "persistence_or_account_mod_count",
+            "evasion": "exec_from_temp_or_obfuscated_count",
+            "unseen_tool": "unseen_command_count",
+        }
+        return self._evaluate_v3_cold_start_profiling(
+            features_dict=features_dict,
+            profile_baseline=profile_baseline,
+            mitre_techniques=mitre_techniques,
+            tier_os="linux",
+            os_label="Linux 18F",
+            is_admin=is_admin,
+            priors=priors,
+            signals=signals,
+        )
+
+    def evaluate_windows_v3_profiling(
+        self,
+        features_dict: Dict[str, Any],
+        profile_baseline: str,
+        mitre_techniques: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        """Pipeline Windows v3.0 18F (Opsi W-1) — Cold-Start Guard & Baseline Profiling sebelum re-train 18F."""
+        is_admin = profile_baseline == "Privileged_Staff"
+        priors = {
+            "total_events": (18.0 if is_admin else 12.0, 6.0),
+            "logon_count": (2.0, 1.0),
+            "privileged_logon_count": (2.0 if is_admin else 0.0, 1.0 if is_admin else 0.1),
+            "failed_logon_count": (0.0, 0.1),
+            "off_hours_events": (0.0, 2.0),
+            "is_weekend": (0.0, 0.35),
+            "avg_hour": (12.0, 3.5),
+            "unique_processes": (7.0, 2.5),
+            "process_diversity": (0.45, 0.15),
+            "unique_targets": (3.0, 1.5),
+            "recon_or_admin_cmd_count": (2.0 if is_admin else 0.0, 1.0 if is_admin else 0.2),
+            "object_access_denied_count": (0.0, 0.1),
+            "archive_or_nonbrowser_net_count": (0.0, 0.2),
+            "admin_cmd_ratio": (0.20 if is_admin else 0.0, 0.10 if is_admin else 0.1),
+            "remote_or_explicit_logon_count": (0.0, 0.1),
+            "persistence_or_account_mod_count": (0.0, 0.1),
+            "encoded_or_lolbin_count": (0.0, 0.1),
+            "unseen_process_count": (0.0, 0.5),
+        }
+        signals = {
+            "failed": "failed_logon_count",
+            "priv": "privileged_logon_count",
+            "sens": "object_access_denied_count",
+            "recon": "recon_or_admin_cmd_count",
+            "arch": "archive_or_nonbrowser_net_count",
+            "novel_ip": "remote_or_explicit_logon_count",
+            "persist": "persistence_or_account_mod_count",
+            "evasion": "encoded_or_lolbin_count",
+            "unseen_tool": "unseen_process_count",
+        }
+        return self._evaluate_v3_cold_start_profiling(
+            features_dict=features_dict,
+            profile_baseline=profile_baseline,
+            mitre_techniques=mitre_techniques,
+            tier_os="windows_v3",
+            os_label="Windows v3.0 18F",
+            is_admin=is_admin,
+            priors=priors,
+            signals=signals,
+        )
 
     def evaluate_batch_dataframe(self, df: pd.DataFrame, os_type: str = "windows") -> List[Dict[str, Any]]:
         if not self.loaded:

@@ -1,0 +1,1480 @@
+"""
+Unified Cross-OS Incremental Collector (Opsi W-1: Simetris 18F Linux <-> 18F Windows v3.0)
+=========================================================================================
+Mengumpulkan log telemetri Wazuh Manager (`/var/ossec/logs/archives/archives.json`) secara
+READ-ONLY dan incremental (berbasis inode + byte-offset untuk ketahanan logrotate) melalui
+SSH Tailscale (`100.124.135.118`) atau berkas lokal (`--local-file`), lalu mengagregasinya
+ke window 1 jam (`Asia/Makassar`) dan mengirimkannya ke endpoint FastAPI:
+    POST /api/v1/detect/evaluate
+
+Karakteristik utama:
+- Mendukung Linux v3.0 (tepat 18 fitur) & Windows v3.0 (tepat 18 fitur) secara simetris.
+- Zero disturbance ke endpoint `LIN-AZURE-01` maupun regresi Windows v2.5 16F.
+- Pelacakan profil dinamis entitas (`known_commands`, `known_processes`, `known_source_ips`)
+  serta pemetaan UID <-> username Linux (`pam_unix(sshd:session)`) di `collector_state.json`.
+- Deduplikasi Sysmon EID 1 vs Security EID 4688, filter noise daemon/SYSTEM, dan penyensoran
+  kredensial dari `config/ueba_rules.json`.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
+import urllib.error
+import urllib.request
+from zoneinfo import ZoneInfo
+
+SYSTEM_ROOT = Path(__file__).resolve().parents[1]
+COLLECTOR_DIR = Path(__file__).resolve().parent
+DEFAULT_STATE_PATH = COLLECTOR_DIR / "collector_state.json"
+DEFAULT_RULES_PATH = SYSTEM_ROOT / "config" / "ueba_rules.json"
+DEFAULT_ENV_PATH = SYSTEM_ROOT / ".env"
+
+LOCAL_TZ = ZoneInfo("Asia/Makassar")
+DEFAULT_VPS_HOST = "100.124.135.118"
+DEFAULT_VPS_USER = "ubuntu"
+DEFAULT_REMOTE_ARCHIVE = "/var/ossec/logs/archives/archives.json"
+DEFAULT_API_URL = "http://127.0.0.1:8000"
+UNAUTHENTICATED_USER = "__unauthenticated_ssh__"
+
+# Fallback UID akun simulasi standar LIN-AZURE-01 bila log session-open sudah terotasi
+DEFAULT_LINUX_UID_MAP: Dict[str, str] = {
+    "1001": "lin_user01",
+    "1002": "lin_user02",
+    "1003": "lin_user03",
+}
+
+LINUX_SYSTEM_NOISE_USERS = {
+    "",
+    "root",
+    "unset",
+    "nobody",
+    "daemon",
+    "sys",
+    "sync",
+    "www-data",
+    "syslog",
+    "_apt",
+    "messagebus",
+    "sshd",
+    "wazuh",
+    "systemd-network",
+    "systemd-resolve",
+    "systemd-timesync",
+    "polkitd",
+    "chrony",
+}
+
+WINDOWS_SYSTEM_NOISE_USERS = {
+    "",
+    "-",
+    "system",
+    "nt authority\\system",
+    "local service",
+    "network service",
+    "anonymous logon",
+    "dwm-1",
+    "dwm-2",
+    "dwm-3",
+    "umfd-0",
+    "umfd-1",
+    "umfd-2",
+    "trustedinstaller",
+}
+
+WINDOWS_BROWSERS = {
+    "msedge.exe",
+    "chrome.exe",
+    "firefox.exe",
+    "iexplore.exe",
+    "opera.exe",
+    "brave.exe",
+    "svchost.exe",
+    "wazuh-agent.exe",
+}
+
+WINDOWS_RECON_ADMIN_PROCS = {
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "whoami.exe",
+    "net.exe",
+    "net1.exe",
+    "ipconfig.exe",
+    "systeminfo.exe",
+    "tasklist.exe",
+    "quser.exe",
+    "qwinsta.exe",
+    "nltest.exe",
+    "reg.exe",
+    "sc.exe",
+    "schtasks.exe",
+    "wmic.exe",
+    "netstat.exe",
+    "arp.exe",
+    "certutil.exe",
+    "mshta.exe",
+    "bitsadmin.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+}
+
+WINDOWS_LOLBINS = {
+    "certutil.exe",
+    "mshta.exe",
+    "bitsadmin.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "installutil.exe",
+    "wmic.exe",
+}
+
+WINDOWS_ARCHIVE_PROCS = {"tar.exe", "7z.exe", "7za.exe", "rar.exe", "winrar.exe", "zip.exe"}
+
+LINUX_RECON_CMDS = {
+    "whoami",
+    "getent",
+    "nmap",
+    "ss",
+    "netstat",
+    "arp",
+    "lastlog",
+    "finger",
+    "uname",
+}
+
+LINUX_SENSITIVE_PATHS = (
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+)
+
+LINUX_PERSIST_PATHS = (
+    "/etc/crontab",
+    "/etc/cron.",
+    "/var/spool/cron",
+    "/etc/systemd/system",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/ssh/sshd_config",
+    "authorized_keys",
+)
+
+LINUX_TEMP_EXEC_PREFIXES = ("/tmp/", "/var/tmp/", "/dev/shm/")
+
+LINUX_IGNORE_TARGET_PREFIXES = (
+    "/lib/",
+    "/lib64/",
+    "/usr/lib/",
+    "/usr/share/",
+    "/usr/include/",
+    "/proc/",
+    "/sys/",
+    "/dev/null",
+    "/dev/urandom",
+    "/dev/zero",
+    "/dev/pts",
+    "/etc/ld.so",
+    "/etc/localtime",
+    "/var/cache/",
+)
+
+WINDOWS_IGNORE_TARGET_SUBSTRS = (
+    "\\windows\\system32\\",
+    "\\windows\\winsxs\\",
+    "\\windows\\fonts\\",
+    "\\program files\\ossec-agent\\",
+    "\\program files (x86)\\ossec-agent\\",
+)
+
+_LOOPBACK_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "-", ""}
+_TS_FRAC_RE = re.compile(r"(\.\d{6})\d+")
+_TS_TZ_COLON_RE = re.compile(r"([+-]\d{2})(\d{2})$")
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+_URL_HOST_RE = re.compile(r"https?://([^\s/:\"'<>]+)", re.IGNORECASE)
+_IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_POSIX_ABS_PATH_RE = re.compile(r"(?:^|\s)(/[A-Za-z0-9._/\-~]+)")
+
+_SSH_ACCEPTED_RE = re.compile(
+    r"Accepted\s+(?P<method>\S+)\s+for\s+(?P<user>\S+)\s+from\s+(?P<ip>\S+)",
+    re.IGNORECASE,
+)
+_SSH_FAILED_RE = re.compile(
+    r"Failed\s+\S+\s+for\s+(?:(?P<invalid>invalid\s+user)\s+)?(?P<user>\S+)\s+from\s+(?P<ip>\S+)",
+    re.IGNORECASE,
+)
+_SSH_INVALID_USER_RE = re.compile(
+    r"Invalid\s+user\s+(?P<user>\S+)\s+from\s+(?P<ip>\S+)",
+    re.IGNORECASE,
+)
+_PAM_OPEN_UID_RE = re.compile(
+    r"pam_unix\([^)]+:session\):\s+session\s+opened\s+for\s+user\s+(?P<user>[A-Za-z0-9_.\-]+)\(uid=(?P<uid>\d+)\)",
+    re.IGNORECASE,
+)
+_SUDO_CMD_RE = re.compile(
+    r"sudo(?:\[\d+\])?:\s*(?P<actor>[A-Za-z0-9_.\-]+)\s*:.*COMMAND=(?P<cmd>.+)$"
+)
+_SUDO_FAIL_RE = re.compile(
+    r"sudo(?:\[\d+\])?:\s*(?P<actor>[A-Za-z0-9_.\-]+)\s*:.*(?:NOT in sudoers|command not allowed|incorrect password)",
+    re.IGNORECASE,
+)
+_PAM_SUDO_AUTH_FAIL_RE = re.compile(
+    r"pam_unix\(sudo:auth\):.*?\buser=(?P<actor>[A-Za-z0-9_.\-]+)",
+    re.IGNORECASE,
+)
+_AUDIT_AUID_RE = re.compile(r'\bauid=(\d+)|AUID="([^"]+)"')
+_AUDIT_KEY_RE = re.compile(r'\bkey="([^"]+)"')
+_AUDIT_PROCTITLE_RE = re.compile(r"\bproctitle=([0-9a-fA-F]+)")
+_ENCODED_CMD_RE = re.compile(
+    r"(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[A-Za-z0-9+/=]{12,}",
+    re.IGNORECASE,
+)
+_OBFUSCATED_LINUX_RE = re.compile(
+    r"(?:base64\s+(?:-d|--decode).*?\|\s*(?:ba)?sh|\bcurl\b[^|]*\|\s*(?:ba)?sh|\bwget\b[^|]*\|\s*(?:ba)?sh|\beval\s+\$\(|python[23]?\s+-c\s+.*base64)",
+    re.IGNORECASE,
+)
+
+
+def load_env_file(env_path: Path = DEFAULT_ENV_PATH) -> Dict[str, str]:
+    """Membaca pasangan KEY=VALUE dari `.env` tanpa ketergantungan eksternal wajib."""
+    values: Dict[str, str] = {}
+    if not env_path.exists():
+        return values
+    for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip('"').strip("'")
+    return values
+
+
+def load_rules_config(rules_path: Path = DEFAULT_RULES_PATH) -> Tuple[Tuple[float, float], List[Tuple[re.Pattern, str]]]:
+    """Memuat `business_hours_range` dan `credential_scrubber.patterns` dari `config/ueba_rules.json`."""
+    biz_range = (8.0, 17.5)
+    scrubbers: List[Tuple[re.Pattern, str]] = []
+    if not rules_path.exists():
+        return biz_range, scrubbers
+    try:
+        data = json.loads(rules_path.read_text(encoding="utf-8"))
+        pol = data.get("operational_policies", {})
+        raw_rng = pol.get("business_hours_range")
+        if isinstance(raw_rng, list) and len(raw_rng) == 2:
+            biz_range = (float(raw_rng[0]), float(raw_rng[1]))
+        scrubber_cfg = data.get("credential_scrubber", {})
+        if scrubber_cfg.get("enabled", True):
+            for item in scrubber_cfg.get("patterns", []):
+                pat = item.get("regex")
+                repl = item.get("replacement", "[REDACTED]")
+                if pat:
+                    scrubbers.append((re.compile(pat), repl))
+    except Exception:
+        pass
+    return biz_range, scrubbers
+
+
+def scrub_text(text: str, scrubbers: List[Tuple[re.Pattern, str]]) -> Tuple[str, bool]:
+    """Menyensor token/kata sandi pada baris perintah dengan pola terkonfigurasi."""
+    if not text:
+        return "", False
+    cleaned = text.replace("\x00", " ").strip()
+    changed = False
+    for regex, repl in scrubbers:
+        new_val, count = regex.subn(repl, cleaned)
+        if count > 0:
+            cleaned = new_val
+            changed = True
+    if len(cleaned) > 500:
+        cleaned = cleaned[:497] + "..."
+    return cleaned, changed
+
+
+def parse_timestamp_local(rec: Dict[str, Any]) -> Optional[datetime]:
+    """Mem-parsing timestamp ISO Wazuh (`timestamp` / `win.system.systemTime`) ke zona Asia/Makassar."""
+    candidates: List[str] = []
+    if rec.get("timestamp"):
+        candidates.append(str(rec["timestamp"]))
+    win_sys = (rec.get("data") or {}).get("win", {}).get("system", {})
+    if win_sys.get("systemTime"):
+        candidates.append(str(win_sys["systemTime"]))
+
+    for raw in candidates:
+        s = raw.strip()
+        if not s:
+            continue
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        s = _TS_FRAC_RE.sub(r"\1", s)
+        s = _TS_TZ_COLON_RE.sub(r"\1:\2", s)
+        try:
+            dt = datetime.fromisoformat(s)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+            return dt.astimezone(LOCAL_TZ)
+        except ValueError:
+            continue
+    return None
+
+
+def is_off_hours(dt_local: datetime, biz_range: Tuple[float, float]) -> Tuple[int, int, float]:
+    """Mengembalikan `(is_off_hours, is_weekend, hour_float)` dalam waktu lokal endpoint."""
+    hour_frac = dt_local.hour + dt_local.minute / 60.0 + dt_local.second / 3600.0
+    is_wk = 1 if dt_local.weekday() >= 5 else 0
+    biz_start, biz_end = biz_range
+    off_flag = 1 if (is_wk == 1 or hour_frac < biz_start or hour_frac >= biz_end) else 0
+    return off_flag, is_wk, hour_frac
+
+
+def decode_hex_proctitle(raw_hex: str) -> str:
+    """Mengubah `proctitle` heksadesimal milik Linux auditd menjadi teks terbaca."""
+    cleaned = raw_hex.strip()
+    if len(cleaned) >= 4 and len(cleaned) % 2 == 0 and _HEX_RE.match(cleaned):
+        try:
+            return bytes.fromhex(cleaned).replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+        except Exception:
+            return cleaned
+    return cleaned
+
+
+def normalize_win_user(raw_user: Any) -> str:
+    """Menormalkan nama pengguna Windows (`DOMAIN\\User` -> `user`) atau mengembalikan string kosong untuk noise."""
+    val = str(raw_user or "").strip()
+    if not val:
+        return ""
+    lowered = val.lower()
+    if lowered in WINDOWS_SYSTEM_NOISE_USERS or lowered.endswith("$"):
+        return ""
+    if "\\" in lowered:
+        domain, acct = lowered.split("\\", 1)
+        if domain in {"nt authority", "nt service", "window manager", "font driver host"}:
+            return ""
+        lowered = acct
+    if lowered in WINDOWS_SYSTEM_NOISE_USERS or lowered.endswith("$"):
+        return ""
+    return lowered
+
+
+def normalize_linux_user(raw_user: Any) -> str:
+    """Menormalkan username Linux; mengabaikan akun daemon OS."""
+    val = str(raw_user or "").strip().lower()
+    if not val or val in LINUX_SYSTEM_NOISE_USERS or val.startswith("systemd-"):
+        return ""
+    return val
+
+
+@dataclass
+class WindowBucket:
+    """Akumulator telemetri 1 jam untuk 1 entitas `(agent_id, os_type, user_id, window_start)`."""
+
+    agent_id: str
+    os_type: str
+    user_id: str
+    window_start: str
+    window_end: str
+    profile_baseline: str
+    total_events: int = 0
+    off_hours_events: int = 0
+    is_weekend: int = 0
+    hour_sum: float = 0.0
+    hour_count: int = 0
+
+    # Linux 18F counters
+    ssh_logon_count: int = 0
+    sudo_exec_count: int = 0
+    failed_auth_count: int = 0
+    shell_recon_count: int = 0
+    sensitive_file_access_count: int = 0
+    archive_transfer_count: int = 0
+    unseen_source_ip_count: int = 0
+    persistence_or_account_mod_count: int = 0
+    exec_from_temp_or_obfuscated_count: int = 0
+
+    # Windows v3.0 18F counters
+    logon_count: int = 0
+    privileged_logon_count: int = 0
+    failed_logon_count: int = 0
+    recon_or_admin_cmd_count: int = 0
+    object_access_denied_count: int = 0
+    archive_or_nonbrowser_net_count: int = 0
+    remote_or_explicit_logon_count: int = 0
+    encoded_or_lolbin_count: int = 0
+
+    # Shared sets & metadata (disimpan sebagai list di JSON state)
+    commands_or_procs: List[str] = field(default_factory=list)
+    targets: List[str] = field(default_factory=list)
+    source_ips: List[str] = field(default_factory=list)
+    ssh_auth_methods: Dict[str, int] = field(default_factory=dict)
+    triggered_rules: List[str] = field(default_factory=list)
+    sample_commands_priority: List[str] = field(default_factory=list)
+    sample_commands_normal: List[str] = field(default_factory=list)
+    credentials_redacted: bool = False
+    dedup_keys: List[str] = field(default_factory=list)
+    auth_sudo_times: List[int] = field(default_factory=list)
+
+    def add_time(self, dt_local: datetime, biz_range: Tuple[float, float]) -> None:
+        off_flag, is_wk, hour_frac = is_off_hours(dt_local, biz_range)
+        self.total_events += 1
+        self.off_hours_events += off_flag
+        if is_wk:
+            self.is_weekend = 1
+        self.hour_sum += hour_frac
+        self.hour_count += 1
+
+    def add_unique(self, target_list: List[str], value: str, cap: int = 500) -> None:
+        val = value.strip()
+        if val and val not in target_list and len(target_list) < cap:
+            target_list.append(val)
+
+    def add_command_sample(self, cmd: str, scrubbers: List[Tuple[re.Pattern, str]], priority: bool = False) -> None:
+        cleaned, redacted = scrub_text(cmd, scrubbers)
+        if redacted:
+            self.credentials_redacted = True
+        if not cleaned:
+            return
+        dest = self.sample_commands_priority if priority else self.sample_commands_normal
+        if cleaned not in dest and len(dest) < 25:
+            dest.append(cleaned)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "agent_id": self.agent_id,
+            "os_type": self.os_type,
+            "user_id": self.user_id,
+            "window_start": self.window_start,
+            "window_end": self.window_end,
+            "profile_baseline": self.profile_baseline,
+            "total_events": self.total_events,
+            "off_hours_events": self.off_hours_events,
+            "is_weekend": self.is_weekend,
+            "hour_sum": self.hour_sum,
+            "hour_count": self.hour_count,
+            "ssh_logon_count": self.ssh_logon_count,
+            "sudo_exec_count": self.sudo_exec_count,
+            "failed_auth_count": self.failed_auth_count,
+            "shell_recon_count": self.shell_recon_count,
+            "sensitive_file_access_count": self.sensitive_file_access_count,
+            "archive_transfer_count": self.archive_transfer_count,
+            "unseen_source_ip_count": self.unseen_source_ip_count,
+            "persistence_or_account_mod_count": self.persistence_or_account_mod_count,
+            "exec_from_temp_or_obfuscated_count": self.exec_from_temp_or_obfuscated_count,
+            "logon_count": self.logon_count,
+            "privileged_logon_count": self.privileged_logon_count,
+            "failed_logon_count": self.failed_logon_count,
+            "recon_or_admin_cmd_count": self.recon_or_admin_cmd_count,
+            "object_access_denied_count": self.object_access_denied_count,
+            "archive_or_nonbrowser_net_count": self.archive_or_nonbrowser_net_count,
+            "remote_or_explicit_logon_count": self.remote_or_explicit_logon_count,
+            "encoded_or_lolbin_count": self.encoded_or_lolbin_count,
+            "commands_or_procs": self.commands_or_procs,
+            "targets": self.targets,
+            "source_ips": self.source_ips,
+            "ssh_auth_methods": self.ssh_auth_methods,
+            "triggered_rules": self.triggered_rules,
+            "sample_commands_priority": self.sample_commands_priority,
+            "sample_commands_normal": self.sample_commands_normal,
+            "credentials_redacted": self.credentials_redacted,
+            "dedup_keys": self.dedup_keys[-400:],
+            "auth_sudo_times": self.auth_sudo_times[-200:],
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> "WindowBucket":
+        obj = cls(
+            agent_id=raw["agent_id"],
+            os_type=raw["os_type"],
+            user_id=raw["user_id"],
+            window_start=raw["window_start"],
+            window_end=raw["window_end"],
+            profile_baseline=raw["profile_baseline"],
+        )
+        for key, val in raw.items():
+            if hasattr(obj, key) and key not in {"agent_id", "os_type", "user_id", "window_start", "window_end", "profile_baseline"}:
+                setattr(obj, key, val)
+        return obj
+
+
+def default_profile_baseline(os_type: str, user_id: str) -> str:
+    """Menentukan profil baseline bawaan sesuai peran akun."""
+    uid = user_id.strip().lower()
+    if os_type == "linux":
+        return "Linux_Sudoer_Admin" if uid in {"lin_user02", "root", "sysadmin", "ubuntu"} else "Linux_Standard_User"
+    return "Privileged_Staff" if uid in {"user_03", "administrator", "admin"} else "General_Staff"
+
+
+def is_routine_linux_target(path_val: str, user_id: str) -> bool:
+    """Menyaring path rutin milik user (`$HOME/workspace`, library OS) agar `unique_targets` tidak ber-noise."""
+    p = path_val.strip()
+    if not p or p == "(null)":
+        return True
+    if p.startswith(LINUX_IGNORE_TARGET_PREFIXES):
+        return True
+    if user_id and user_id != UNAUTHENTICATED_USER:
+        routine_home_prefixes = (
+            f"/home/{user_id}/workspace",
+            f"/home/{user_id}/ops",
+            f"/home/{user_id}/backups",
+            f"/home/{user_id}/releases",
+            f"/home/{user_id}/qa_logs",
+            f"/home/{user_id}/.ssh/known_hosts",
+            f"/home/{user_id}/.ssh/sim_key",
+            f"/home/{user_id}/.gitconfig",
+            f"/home/{user_id}/.bash",
+        )
+        if p.startswith(routine_home_prefixes) or p == f"/home/{user_id}":
+            return True
+    return False
+
+
+def is_linux_archive_or_exfil(cmd_base: str, full_cmd: str) -> bool:
+    """Deteksi transfer arsip/eksfiltrasi berbasis konteks argumen (menghindari FP `curl -sI` & `rsync` lokal)."""
+    cmd_lower = full_cmd.lower()
+    if cmd_base in {"scp", "sftp", "zip", "7z", "7za"}:
+        return True
+    if cmd_base == "tar":
+        return bool(re.search(r"(?:^|\s)-[A-Za-z]*[cru]|--create", cmd_lower) or "/tmp/" in cmd_lower or "/dev/shm/" in cmd_lower)
+    if cmd_base == "rsync":
+        return "-e ssh" in cmd_lower or "@" in cmd_lower or "::" in cmd_lower
+    if cmd_base in {"curl", "wget"}:
+        exfil_tokens = ("-x post", "--request post", " -f ", "file=@", "-d @", "--data-binary", "--upload-file", "| sh", "| bash", "-o /tmp/", "-o /dev/shm/")
+        return any(tok in cmd_lower for tok in exfil_tokens)
+    return False
+
+
+def is_linux_recon(cmd_base: str, full_cmd: str) -> bool:
+    """Deteksi pengintaian shell/jaringan (tidak memicu FP untuk `df -h`, `free -m`, `top` rutin SysAdmin)."""
+    cmd_lower = full_cmd.lower()
+    if cmd_base in LINUX_RECON_CMDS:
+        return True
+    if cmd_base == "id" and ("-a" in cmd_lower or len(cmd_lower.split()) <= 2):
+        return True
+    if cmd_base == "sudo" and "-l" in cmd_lower.split():
+        return True
+    if "/etc/passwd" in cmd_lower or ("find " in cmd_lower and "-perm" in cmd_lower):
+        return True
+    return False
+
+
+class CrossOSCollector:
+    """Mesin parser, agregator window 1 jam, dan pengirim payload ke FastAPI UEBA."""
+
+    def __init__(
+        self,
+        state_path: Path = DEFAULT_STATE_PATH,
+        api_url: str = DEFAULT_API_URL,
+        api_key: str = "",
+        vps_host: str = DEFAULT_VPS_HOST,
+        vps_user: str = DEFAULT_VPS_USER,
+        ssh_key: Optional[str] = None,
+        remote_path: str = DEFAULT_REMOTE_ARCHIVE,
+        include_manager: bool = False,
+        exclude_users: Optional[Set[str]] = None,
+    ) -> None:
+        self.state_path = Path(state_path)
+        self.api_url = api_url.rstrip("/")
+        self.api_key = api_key
+        self.vps_host = vps_host
+        self.vps_user = vps_user
+        self.ssh_key = ssh_key
+        self.remote_path = remote_path
+        self.include_manager = include_manager
+        self.exclude_users = {u.lower() for u in (exclude_users or set())}
+
+        self.biz_range, self.scrubbers = load_rules_config()
+        self.state = self._load_state()
+        self.open_buckets: Dict[str, WindowBucket] = {
+            k: WindowBucket.from_dict(v)
+            for k, v in self.state.get("open_buckets", {}).items()
+        }
+
+    def _default_state(self) -> Dict[str, Any]:
+        return {
+            "cursor": {"source": "", "inode": None, "byte_offset": 0},
+            "uid_maps": {},
+            "entity_profiles": {},
+            "open_buckets": {},
+            "closed_windows": [],
+            "last_run_utc": None,
+        }
+
+    def _load_state(self) -> Dict[str, Any]:
+        if self.state_path.exists():
+            try:
+                loaded = json.loads(self.state_path.read_text(encoding="utf-8"))
+                base = self._default_state()
+                base.update(loaded)
+                return base
+            except Exception:
+                pass
+        return self._default_state()
+
+    def save_state(self) -> None:
+        self.state["open_buckets"] = {k: v.to_dict() for k, v in self.open_buckets.items()}
+        self.state["closed_windows"] = self.state.get("closed_windows", [])[-5000:]
+        self.state["last_run_utc"] = datetime.now(ZoneInfo("UTC")).isoformat()
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.state_path.with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+        os.replace(tmp_path, self.state_path)
+
+    def _get_entity_profile(self, entity_key: str, os_type: str) -> Dict[str, Any]:
+        profiles = self.state.setdefault("entity_profiles", {})
+        if entity_key not in profiles:
+            profiles[entity_key] = {
+                "os_type": os_type,
+                "known_commands": [],
+                "known_processes": [],
+                "known_source_ips": ["127.0.0.1", "::1"],
+                "windows_processed": 0,
+            }
+        return profiles[entity_key]
+
+    def _resolve_linux_auid(self, agent_id: str, raw_auid: str) -> str:
+        val = str(raw_auid or "").strip()
+        if not val:
+            return ""
+        if not val.isdigit():
+            return normalize_linux_user(val)
+        uid_num = int(val)
+        if uid_num == 4294967295 or uid_num < 1000:
+            return ""
+        uid_map = self.state.setdefault("uid_maps", {}).setdefault(agent_id, dict(DEFAULT_LINUX_UID_MAP))
+        if val in uid_map:
+            return normalize_linux_user(uid_map[val])
+        if val in DEFAULT_LINUX_UID_MAP:
+            uid_map[val] = DEFAULT_LINUX_UID_MAP[val]
+            return DEFAULT_LINUX_UID_MAP[val]
+        return f"uid_{val}"
+
+    def _record_linux_uid_mapping(self, agent_id: str, uid_str: str, username: str) -> None:
+        clean_user = normalize_linux_user(username)
+        if clean_user and uid_str.isdigit() and int(uid_str) >= 1000:
+            uid_map = self.state.setdefault("uid_maps", {}).setdefault(agent_id, dict(DEFAULT_LINUX_UID_MAP))
+            uid_map[uid_str] = clean_user
+
+    def _get_bucket(self, agent_id: str, os_type: str, user_id: str, dt_local: datetime) -> WindowBucket:
+        hour_start = dt_local.replace(minute=0, second=0, microsecond=0)
+        hour_end = hour_start + timedelta(hours=1)
+        win_start = hour_start.isoformat()
+        win_end = hour_end.isoformat()
+        bkey = f"{agent_id}::{os_type}::{user_id}::{win_start}"
+        if bkey not in self.open_buckets:
+            self.open_buckets[bkey] = WindowBucket(
+                agent_id=agent_id,
+                os_type=os_type,
+                user_id=user_id,
+                window_start=win_start,
+                window_end=win_end,
+                profile_baseline=default_profile_baseline(os_type, user_id),
+            )
+        return self.open_buckets[bkey]
+
+    def _detect_record_os(self, rec: Dict[str, Any]) -> str:
+        data = rec.get("data") or {}
+        if isinstance(data.get("win"), dict):
+            return "windows"
+        loc = str(rec.get("location") or "").lower()
+        dec = str((rec.get("decoder") or {}).get("name") or "").lower()
+        if "eventchannel" in loc or "winevtlog" in loc or dec.startswith("windows"):
+            return "windows"
+        if isinstance(data.get("audit"), dict) or dec in {"auditd", "sshd", "sudo", "pam", "unix_chkpwd", "su"}:
+            return "linux"
+        if any(p in loc for p in ("/var/log/audit/", "/var/log/auth.log", "/var/log/secure")):
+            return "linux"
+        return "other"
+
+    def _process_linux_record(self, rec: Dict[str, Any], agent_id: str, dt_local: datetime) -> None:
+        data = rec.get("data") or {}
+        rule = rec.get("rule") or {}
+        rule_id = str(rule.get("id") or "").strip()
+        full_log = str(rec.get("full_log") or "")
+        dec_name = str((rec.get("decoder") or {}).get("name") or "").lower()
+        audit = data.get("audit")
+
+        if isinstance(audit, dict) or dec_name == "auditd" or "/audit/audit.log" in str(rec.get("location") or ""):
+            audit = audit if isinstance(audit, dict) else {}
+            raw_auid = str(audit.get("auid") or "")
+            if not raw_auid:
+                m = _AUDIT_AUID_RE.search(full_log)
+                if m:
+                    raw_auid = m.group(1) or m.group(2) or ""
+            user_id = self._resolve_linux_auid(agent_id, raw_auid)
+            if not user_id or user_id in self.exclude_users:
+                return
+
+            audit_key = str(audit.get("key") or "")
+            if not audit_key:
+                mk = _AUDIT_KEY_RE.search(full_log)
+                if mk:
+                    audit_key = mk.group(1)
+
+            exe = str(audit.get("exe") or "").strip()
+            execve = audit.get("execve")
+            args: List[str] = []
+            if isinstance(execve, dict):
+                arg_keys = [k for k in execve.keys() if re.match(r"^a\d+$", str(k))]
+                arg_keys.sort(key=lambda x: int(x[1:]))
+                args = [str(execve[k]) for k in arg_keys]
+            elif isinstance(execve, list):
+                args = [str(x) for x in execve]
+            cmd_line = " ".join(args).strip() or str(audit.get("command") or "")
+            if not cmd_line:
+                mp = _AUDIT_PROCTITLE_RE.search(full_log)
+                if mp:
+                    cmd_line = decode_hex_proctitle(mp.group(1))
+            if not cmd_line:
+                cmd_line = exe
+
+            cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower()
+            # Abaikan sub-helper non-interaktif yang terlalu berisik
+            if cmd_base in {"sleep", "dirname", "basename", "true", "locale", "tput"}:
+                return
+
+            bucket = self._get_bucket(agent_id, "linux", user_id, dt_local)
+            bucket.add_time(dt_local, self.biz_range)
+            if cmd_base:
+                bucket.add_unique(bucket.commands_or_procs, cmd_base)
+            if rule_id:
+                bucket.add_unique(bucket.triggered_rules, rule_id)
+            if audit_key:
+                bucket.add_unique(bucket.triggered_rules, audit_key)
+
+            # Kumpulkan target path di luar folder kerja rutin user
+            raw_targets: List[str] = []
+            for path_holder in (audit.get("file"), audit.get("directory")):
+                if isinstance(path_holder, dict) and path_holder.get("name"):
+                    raw_targets.append(str(path_holder["name"]))
+            for m_path in _POSIX_ABS_PATH_RE.findall(cmd_line):
+                raw_targets.append(m_path)
+            for m_url in _URL_HOST_RE.findall(cmd_line):
+                raw_targets.append(m_url)
+            for t in raw_targets:
+                if not is_routine_linux_target(t, user_id):
+                    bucket.add_unique(bucket.targets, t)
+
+            cmd_lower = cmd_line.lower()
+            is_priority = False
+
+            # Deteksi akses sensitif
+            if audit_key == "ueba_sensitive" or any(sp in cmd_lower for sp in LINUX_SENSITIVE_PATHS) or (
+                ".ssh/id_" in cmd_lower and cmd_base in {"cat", "cp", "scp", "tar", "grep", "less", "more", "head", "tail", "python3"}
+            ):
+                bucket.sensitive_file_access_count += 1
+                is_priority = True
+
+            # Deteksi persistensi & modifikasi akun
+            is_persist_cmd = cmd_base in {"crontab", "usermod", "useradd", "userdel", "visudo"} or (
+                cmd_base == "chmod" and ("+s" in cmd_lower or "u+s" in cmd_lower or "4755" in cmd_lower)
+            )
+            if audit_key == "ueba_persist" or is_persist_cmd or any(pp in cmd_lower for pp in LINUX_PERSIST_PATHS):
+                bucket.persistence_or_account_mod_count += 1
+                is_priority = True
+
+            # Deteksi eksekusi dari temp (/tmp, /var/tmp, /dev/shm) atau obfuscation
+            is_temp_exec = exe.startswith(LINUX_TEMP_EXEC_PREFIXES) or any(
+                f" {p}" in f" {cmd_lower}" and cmd_base in {"bash", "sh", "dash", "zsh", "python", "python3", "perl"}
+                for p in LINUX_TEMP_EXEC_PREFIXES
+            )
+            if audit_key == "ueba_temp_exec" or is_temp_exec or _OBFUSCATED_LINUX_RE.search(cmd_line):
+                bucket.exec_from_temp_or_obfuscated_count += 1
+                is_priority = True
+
+            if is_linux_recon(cmd_base, cmd_line):
+                bucket.shell_recon_count += 1
+                is_priority = True
+
+            if is_linux_archive_or_exfil(cmd_base, cmd_line):
+                bucket.archive_transfer_count += 1
+                if bucket.profile_baseline != "Linux_Sudoer_Admin":
+                    is_priority = True
+
+            # Fallback sudo jika tidak tercatat oleh auth.log dalam +/-2 detik
+            if cmd_base == "sudo":
+                ts_sec = int(dt_local.timestamp())
+                if not any(abs(ts_sec - prev_ts) <= 2 for prev_ts in bucket.auth_sudo_times):
+                    bucket.sudo_exec_count += 1
+
+            bucket.add_command_sample(cmd_line, self.scrubbers, priority=is_priority)
+            return
+
+        # --- Parser auth.log / secure (sshd, sudo, PAM) ---
+        pam_m = _PAM_OPEN_UID_RE.search(full_log)
+        if pam_m:
+            self._record_linux_uid_mapping(agent_id, pam_m.group("uid"), pam_m.group("user"))
+
+        acc_m = _SSH_ACCEPTED_RE.search(full_log)
+        if acc_m:
+            user_id = normalize_linux_user(acc_m.group("user"))
+            if not user_id or user_id in self.exclude_users:
+                return
+            src_ip = str(data.get("srcip") or acc_m.group("ip") or "").strip()
+            method = acc_m.group("method").lower()
+            bucket = self._get_bucket(agent_id, "linux", user_id, dt_local)
+            bucket.add_time(dt_local, self.biz_range)
+            bucket.ssh_logon_count += 1
+            bucket.ssh_auth_methods[method] = bucket.ssh_auth_methods.get(method, 0) + 1
+            if rule_id:
+                bucket.add_unique(bucket.triggered_rules, rule_id)
+            self._track_linux_ip(bucket, agent_id, user_id, src_ip)
+            bucket.add_command_sample(f"sshd Accepted {method} from {src_ip}", self.scrubbers, priority=(method == "password"))
+            return
+
+        fail_m = _SSH_FAILED_RE.search(full_log) or _SSH_INVALID_USER_RE.search(full_log)
+        if fail_m:
+            is_invalid_prefix = bool(fail_m.groupdict().get("invalid")) or "invalid user" in full_log.lower()
+            raw_user = str(fail_m.group("user") or "").strip().lower()
+            src_ip = str(data.get("srcip") or fail_m.group("ip") or "").strip()
+            uid_map = self.state.get("uid_maps", {}).get(agent_id, {})
+            known_accounts = set(DEFAULT_LINUX_UID_MAP.values()) | set(uid_map.values())
+            if is_invalid_prefix or raw_user not in known_accounts:
+                user_id = UNAUTHENTICATED_USER
+            else:
+                user_id = raw_user
+            if user_id in self.exclude_users:
+                return
+            bucket = self._get_bucket(agent_id, "linux", user_id, dt_local)
+            bucket.add_time(dt_local, self.biz_range)
+            bucket.failed_auth_count += 1
+            if rule_id:
+                bucket.add_unique(bucket.triggered_rules, rule_id)
+            self._track_linux_ip(bucket, agent_id, user_id, src_ip)
+            bucket.add_command_sample(f"sshd Failed auth ({raw_user}) from {src_ip}", self.scrubbers, priority=True)
+            return
+
+        if dec_name == "sudo" or "sudo:" in full_log or "pam_unix(sudo:auth)" in full_log:
+            fail_sudo_m = _SUDO_FAIL_RE.search(full_log) or _PAM_SUDO_AUTH_FAIL_RE.search(full_log)
+            if fail_sudo_m:
+                actor = normalize_linux_user(fail_sudo_m.group("actor"))
+                if not actor or actor in self.exclude_users:
+                    return
+                bucket = self._get_bucket(agent_id, "linux", actor, dt_local)
+                bucket.add_time(dt_local, self.biz_range)
+                bucket.failed_auth_count += 1
+                if rule_id:
+                    bucket.add_unique(bucket.triggered_rules, rule_id)
+                bucket.add_command_sample(full_log, self.scrubbers, priority=True)
+                return
+
+            ok_sudo_m = _SUDO_CMD_RE.search(full_log)
+            if ok_sudo_m:
+                actor = normalize_linux_user(ok_sudo_m.group("actor"))
+                if not actor or actor in self.exclude_users:
+                    return
+                cmd_part = ok_sudo_m.group("cmd").strip()
+                bucket = self._get_bucket(agent_id, "linux", actor, dt_local)
+                bucket.add_time(dt_local, self.biz_range)
+                bucket.sudo_exec_count += 1
+                bucket.auth_sudo_times.append(int(dt_local.timestamp()))
+                if rule_id:
+                    bucket.add_unique(bucket.triggered_rules, rule_id)
+                cmd_base = Path(cmd_part.split(" ", 1)[0]).name.lower()
+                if cmd_base:
+                    bucket.add_unique(bucket.commands_or_procs, cmd_base)
+                bucket.add_command_sample(f"sudo {cmd_part}", self.scrubbers, priority=(bucket.profile_baseline != "Linux_Sudoer_Admin"))
+
+    def _track_linux_ip(self, bucket: WindowBucket, agent_id: str, user_id: str, src_ip: str) -> None:
+        if not src_ip or src_ip in _LOOPBACK_IPS:
+            if src_ip:
+                bucket.add_unique(bucket.source_ips, src_ip)
+            return
+        bucket.add_unique(bucket.source_ips, src_ip)
+        bucket.add_unique(bucket.targets, src_ip)
+        prof = self._get_entity_profile(f"{agent_id}::linux::{user_id}", "linux")
+        known_ips = set(prof.get("known_source_ips", []))
+        if src_ip not in known_ips:
+            bucket.unseen_source_ip_count += 1
+
+    def _process_windows_record(self, rec: Dict[str, Any], agent_id: str, dt_local: datetime) -> None:
+        win = (rec.get("data") or {}).get("win") or {}
+        sys_meta = win.get("system") or {}
+        ev = win.get("eventdata") or {}
+        eid = str(sys_meta.get("eventID") or "").strip()
+        channel = str(sys_meta.get("channel") or "").lower()
+        rule_id = str((rec.get("rule") or {}).get("id") or "").strip()
+        if not eid:
+            return
+
+        # Abaikan logon service/system otomatis
+        logon_type = str(ev.get("logonType") or "").strip()
+        if eid == "4624" and logon_type in {"0", "5"}:
+            return
+
+        if eid in {"4624", "4625", "4672"}:
+            raw_u = ev.get("targetUserName") or ev.get("subjectUserName")
+        elif eid == "4648":
+            raw_u = ev.get("subjectUserName") or ev.get("targetUserName")
+        else:
+            raw_u = ev.get("subjectUserName") or ev.get("user") or ev.get("targetUserName")
+
+        user_id = normalize_win_user(raw_u)
+        if not user_id or user_id in self.exclude_users:
+            return
+
+        # Deduplikasi Sysmon EID 1 vs Security EID 4688 (proses sama dalam window <=2 detik)
+        image_raw = str(ev.get("newProcessName") or ev.get("image") or "").strip()
+        proc_name = Path(image_raw.replace("\\", "/")).name.lower() if image_raw else ""
+        cmd_line = str(ev.get("commandLine") or image_raw or "").strip()
+
+        bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
+        if eid in {"4688", "1"} and proc_name:
+            norm_cmd = re.sub(r"\s+", " ", cmd_line.lower())[:120]
+            dedup_id = f"{int(dt_local.timestamp()) // 2}|{proc_name}|{norm_cmd}"
+            if dedup_id in bucket.dedup_keys:
+                if rule_id:
+                    bucket.add_unique(bucket.triggered_rules, rule_id)
+                return
+            bucket.dedup_keys.append(dedup_id)
+
+        bucket.add_time(dt_local, self.biz_range)
+        if rule_id:
+            bucket.add_unique(bucket.triggered_rules, rule_id)
+
+        if eid == "4624":
+            bucket.logon_count += 1
+            src_ip = str(ev.get("ipAddress") or "").strip()
+            prof = self._get_entity_profile(f"{agent_id}::windows::{user_id}", "windows")
+            known_ips = set(prof.get("known_source_ips", []))
+            if logon_type in {"10", "3"} and src_ip not in _LOOPBACK_IPS:
+                bucket.remote_or_explicit_logon_count += 1
+                bucket.add_unique(bucket.targets, src_ip)
+                bucket.add_unique(bucket.source_ips, src_ip)
+            elif src_ip and src_ip not in _LOOPBACK_IPS:
+                bucket.add_unique(bucket.source_ips, src_ip)
+                if src_ip not in known_ips:
+                    bucket.remote_or_explicit_logon_count += 1
+            bucket.add_command_sample(f"EID 4624 LogonType={logon_type or '?'} IP={src_ip or '-'}", self.scrubbers, priority=(logon_type == "10"))
+            return
+
+        if eid == "4672":
+            bucket.privileged_logon_count += 1
+            return
+
+        if eid == "4625":
+            bucket.failed_logon_count += 1
+            src_ip = str(ev.get("ipAddress") or "-").strip()
+            if src_ip not in _LOOPBACK_IPS:
+                bucket.add_unique(bucket.source_ips, src_ip)
+            bucket.add_command_sample(f"EID 4625 Failed Logon from {src_ip}", self.scrubbers, priority=True)
+            return
+
+        if eid == "4648":
+            bucket.remote_or_explicit_logon_count += 1
+            target_srv = str(ev.get("targetServerName") or ev.get("targetUserName") or "").strip()
+            if target_srv:
+                bucket.add_unique(bucket.targets, target_srv)
+            bucket.add_command_sample(f"EID 4648 Explicit Credentials target={target_srv}", self.scrubbers, priority=True)
+            return
+
+        if eid in {"4656", "4663"}:
+            bucket.object_access_denied_count += 1
+            obj = str(ev.get("objectName") or "").strip()
+            if obj and not any(ig in obj.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
+                bucket.add_unique(bucket.targets, obj)
+            bucket.add_command_sample(f"EID {eid} ObjectAccess {obj}", self.scrubbers, priority=True)
+            return
+
+        if eid in {"4698", "4720", "4732", "7045", "13"}:
+            bucket.persistence_or_account_mod_count += 1
+            obj = str(ev.get("targetObject") or ev.get("taskName") or ev.get("serviceName") or ev.get("targetUserName") or "").strip()
+            if obj:
+                bucket.add_unique(bucket.targets, obj)
+            bucket.add_command_sample(f"EID {eid} ({channel or 'win'}) Persistence/AccountMod {obj} {cmd_line}".strip(), self.scrubbers, priority=True)
+            return
+
+        if eid in {"4688", "1"}:
+            if proc_name:
+                bucket.add_unique(bucket.commands_or_procs, proc_name)
+            cmd_lower = cmd_line.lower()
+            is_priority = False
+            if proc_name in WINDOWS_RECON_ADMIN_PROCS:
+                bucket.recon_or_admin_cmd_count += 1
+                is_priority = True
+            if proc_name in WINDOWS_ARCHIVE_PROCS or "compress-archive" in cmd_lower or ".zip" in cmd_lower or ".7z" in cmd_lower:
+                bucket.archive_or_nonbrowser_net_count += 1
+                is_priority = True
+            is_temp_win = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
+            if proc_name in WINDOWS_LOLBINS or _ENCODED_CMD_RE.search(cmd_line) or is_temp_win:
+                bucket.encoded_or_lolbin_count += 1
+                is_priority = True
+            for m_ip in _IPV4_RE.findall(cmd_line):
+                if m_ip not in _LOOPBACK_IPS:
+                    bucket.add_unique(bucket.targets, m_ip)
+            bucket.add_command_sample(cmd_line, self.scrubbers, priority=is_priority)
+            return
+
+        if eid == "3":
+            img_proc = Path(str(ev.get("image") or "").replace("\\", "/")).name.lower()
+            dest_ip = str(ev.get("destinationIp") or "").strip()
+            if dest_ip and dest_ip not in _LOOPBACK_IPS:
+                bucket.add_unique(bucket.targets, dest_ip)
+            if img_proc and img_proc not in WINDOWS_BROWSERS:
+                bucket.archive_or_nonbrowser_net_count += 1
+                bucket.add_command_sample(f"Sysmon EID 3 NonBrowser Net {img_proc} -> {dest_ip}", self.scrubbers, priority=True)
+            return
+
+        if eid in {"11", "22"}:
+            target_val = str(ev.get("targetFilename") or ev.get("queryName") or "").strip()
+            if target_val and not any(ig in target_val.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
+                bucket.add_unique(bucket.targets, target_val)
+            if cmd_line:
+                bucket.add_command_sample(cmd_line, self.scrubbers, priority=False)
+
+    def ingest_line(self, raw_line: str) -> bool:
+        """Memproses 1 baris JSON Wazuh archive; mengembalikan True bila valid dan diproses."""
+        line = raw_line.strip()
+        if not line:
+            return False
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+
+        agent_obj = rec.get("agent") or {}
+        agent_num = str(agent_obj.get("id") or "").strip()
+        if not self.include_manager and agent_num == "000":
+            return False
+        agent_id = str(agent_obj.get("name") or agent_num or "").strip()
+        if not agent_id:
+            return False
+
+        os_type = self._detect_record_os(rec)
+        if os_type not in {"linux", "windows"}:
+            return False
+
+        dt_local = parse_timestamp_local(rec)
+        if dt_local is None:
+            return False
+
+        if os_type == "linux":
+            self._process_linux_record(rec, agent_id, dt_local)
+        else:
+            self._process_windows_record(rec, agent_id, dt_local)
+        return True
+
+    def _read_local_incremental(self, local_path: Path, from_beginning: bool = False) -> Tuple[List[str], bool]:
+        """Membaca berkas lokal secara incremental dengan pelacakan `inode + byte_offset`."""
+        st = local_path.stat()
+        inode = int(getattr(st, "st_ino", 0))
+        size = int(st.st_size)
+        cursor = self.state.get("cursor", {})
+        source_id = f"local:{local_path.resolve()}"
+        prev_inode = cursor.get("inode") if cursor.get("source") == source_id else None
+        prev_offset = int(cursor.get("byte_offset") or 0) if cursor.get("source") == source_id else 0
+
+        if from_beginning or prev_inode is None or prev_inode != inode or size < prev_offset:
+            offset = 0
+        else:
+            offset = prev_offset
+
+        if size <= offset:
+            self.state["cursor"] = {"source": source_id, "inode": inode, "byte_offset": size}
+            return [], False
+
+        with open(local_path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+
+        last_nl = chunk.rfind(b"\n")
+        if last_nl == -1:
+            return [], False
+        complete = chunk[: last_nl + 1]
+        new_offset = offset + len(complete)
+        self.state["cursor"] = {"source": source_id, "inode": inode, "byte_offset": new_offset}
+        lines = complete.decode("utf-8", errors="replace").splitlines()
+        return lines, True
+
+    def _build_ssh_base_cmd(self) -> List[str]:
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
+        if self.ssh_key:
+            cmd.extend(["-i", self.ssh_key])
+        cmd.append(f"{self.vps_user}@{self.vps_host}")
+        return cmd
+
+    def _run_ssh_bytes(self, remote_script: str) -> bytes:
+        cmd = self._build_ssh_base_cmd() + [remote_script]
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"SSH ke {self.vps_user}@{self.vps_host} gagal (rc={proc.returncode}): {err}")
+        return proc.stdout
+
+    def _read_remote_tail_bytes(self, remote_file: str, offset: int) -> bytes:
+        quoted = shlex.quote(remote_file)
+        if offset <= 0:
+            script = f"cat {quoted}"
+        else:
+            # GNU tail -c +K adalah 1-indexed (mulai membaca pada byte ke offset+1)
+            script = f"tail -c +{offset + 1} {quoted}"
+        return self._run_ssh_bytes(script)
+
+    def _read_vps_incremental(self, from_beginning: bool = False) -> Tuple[List[str], bool]:
+        """Membaca `/var/ossec/logs/archives/archives.json` via SSH read-only + deteksi logrotate."""
+        quoted = shlex.quote(self.remote_path)
+        rot1 = f"{self.remote_path}.1"
+        quoted_rot1 = shlex.quote(rot1)
+        meta_cmd = (
+            f"stat -Lc '%i %s' {quoted}; "
+            f"[ -f {quoted_rot1} ] && stat -Lc 'ROT1 %i %s' {quoted_rot1} || true"
+        )
+        meta_raw = self._run_ssh_bytes(meta_cmd).decode("utf-8", errors="replace").strip().splitlines()
+        if not meta_raw:
+            raise RuntimeError("Tidak bisa membaca metadata archives.json di VPS.")
+
+        cur_parts = meta_raw[0].split()
+        cur_inode, cur_size = int(cur_parts[0]), int(cur_parts[1])
+        rot1_inode, rot1_size = None, 0
+        for line in meta_raw[1:]:
+            if line.startswith("ROT1 "):
+                rp = line.split()
+                rot1_inode, rot1_size = int(rp[1]), int(rp[2])
+
+        source_id = f"ssh:{self.vps_user}@{self.vps_host}:{self.remote_path}"
+        cursor = self.state.get("cursor", {})
+        same_source = cursor.get("source") == source_id
+        prev_inode = cursor.get("inode") if same_source else None
+        prev_offset = int(cursor.get("byte_offset") or 0) if same_source else 0
+
+        chunks: List[bytes] = []
+        if not from_beginning and same_source and prev_inode is not None:
+            if prev_inode != cur_inode:
+                # Logrotate terjadi! Baca sisa byte pada .1 bila inode cocok sebelum baca file aktif baru
+                if rot1_inode == prev_inode and rot1_size > prev_offset:
+                    chunks.append(self._read_remote_tail_bytes(rot1, prev_offset))
+                offset = 0
+            elif cur_size < prev_offset:
+                offset = 0
+            else:
+                offset = prev_offset
+        else:
+            offset = 0
+
+        new_offset = offset
+        if cur_size > offset:
+            active_chunk = self._read_remote_tail_bytes(self.remote_path, offset)
+            last_nl = active_chunk.rfind(b"\n")
+            if last_nl != -1:
+                complete_active = active_chunk[: last_nl + 1]
+                new_offset = offset + len(complete_active)
+                chunks.append(complete_active)
+
+        self.state["cursor"] = {"source": source_id, "inode": cur_inode, "byte_offset": new_offset}
+        if not chunks:
+            return [], False
+        lines = b"".join(chunks).decode("utf-8", errors="replace").splitlines()
+        return lines, True
+
+    def build_evaluate_payload(self, bucket: WindowBucket) -> Tuple[Dict[str, Any], List[str]]:
+        """Menyusun payload kontrak Opsi W-1 tepat 18 fitur serta daftar token baru."""
+        avg_hour = round(min(23.99, bucket.hour_sum / bucket.hour_count), 2) if bucket.hour_count > 0 else 12.0
+        entity_key = f"{bucket.agent_id}::{bucket.os_type}::{bucket.user_id}"
+        prof = self._get_entity_profile(entity_key, bucket.os_type)
+
+        cmds_combined = (bucket.sample_commands_priority + bucket.sample_commands_normal)[:15]
+        auth_ctx: Dict[str, Any] = {}
+        if bucket.source_ips:
+            auth_ctx["source_ips"] = bucket.source_ips[:15]
+        if bucket.ssh_auth_methods:
+            auth_ctx["ssh_auth_methods"] = dict(bucket.ssh_auth_methods)
+
+        if bucket.os_type == "linux":
+            known_cmds = set(prof.get("known_commands", []))
+            novel_cmds = [c for c in bucket.commands_or_procs if c not in known_cmds]
+            u_cmds = len(bucket.commands_or_procs)
+            total_ev = max(1, bucket.total_events)
+            cmd_div = round(min(1.0, u_cmds / total_ev), 4)
+            admin_ratio = round(min(1.0, (bucket.sudo_exec_count + bucket.shell_recon_count) / total_ev), 4)
+            features = {
+                "total_events": total_ev,
+                "ssh_logon_count": bucket.ssh_logon_count,
+                "sudo_exec_count": bucket.sudo_exec_count,
+                "failed_auth_count": bucket.failed_auth_count,
+                "off_hours_events": bucket.off_hours_events,
+                "is_weekend": bucket.is_weekend,
+                "avg_hour": avg_hour,
+                "unique_commands": u_cmds,
+                "command_diversity": cmd_div,
+                "unique_targets": len(bucket.targets),
+                "shell_recon_count": bucket.shell_recon_count,
+                "sensitive_file_access_count": bucket.sensitive_file_access_count,
+                "archive_transfer_count": bucket.archive_transfer_count,
+                "admin_cmd_ratio": admin_ratio,
+                "unseen_source_ip_count": bucket.unseen_source_ip_count,
+                "persistence_or_account_mod_count": bucket.persistence_or_account_mod_count,
+                "exec_from_temp_or_obfuscated_count": bucket.exec_from_temp_or_obfuscated_count,
+                "unseen_command_count": len(novel_cmds),
+            }
+            new_vocab = novel_cmds
+        else:
+            known_procs = set(prof.get("known_processes", []))
+            novel_procs = [p for p in bucket.commands_or_procs if p not in known_procs]
+            u_procs = len(bucket.commands_or_procs)
+            total_ev = max(1, bucket.total_events)
+            proc_div = round(min(1.0, u_procs / total_ev), 4)
+            admin_ratio = round(min(1.0, bucket.recon_or_admin_cmd_count / total_ev), 4)
+            features = {
+                "total_events": total_ev,
+                "logon_count": bucket.logon_count,
+                "privileged_logon_count": bucket.privileged_logon_count,
+                "failed_logon_count": bucket.failed_logon_count,
+                "off_hours_events": bucket.off_hours_events,
+                "is_weekend": bucket.is_weekend,
+                "avg_hour": avg_hour,
+                "unique_processes": u_procs,
+                "process_diversity": proc_div,
+                "unique_targets": len(bucket.targets),
+                "recon_or_admin_cmd_count": bucket.recon_or_admin_cmd_count,
+                "object_access_denied_count": bucket.object_access_denied_count,
+                "archive_or_nonbrowser_net_count": bucket.archive_or_nonbrowser_net_count,
+                "admin_cmd_ratio": admin_ratio,
+                "remote_or_explicit_logon_count": bucket.remote_or_explicit_logon_count,
+                "persistence_or_account_mod_count": bucket.persistence_or_account_mod_count,
+                "encoded_or_lolbin_count": bucket.encoded_or_lolbin_count,
+                "unseen_process_count": len(novel_procs),
+            }
+            new_vocab = novel_procs
+
+        payload = {
+            "window_start": bucket.window_start,
+            "window_end": bucket.window_end,
+            "agent_id": bucket.agent_id,
+            "os_type": bucket.os_type,
+            "feature_schema": "v3.0_18f",
+            "user_id": bucket.user_id,
+            "profile_baseline": bucket.profile_baseline,
+            "host": bucket.agent_id,
+            "features": features,
+            "forensic_evidence": {
+                "sample_command_lines": cmds_combined,
+                "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
+                "credentials_redacted": bucket.credentials_redacted,
+                "auth_context": auth_ctx,
+            },
+            "trigger_alert": True,
+        }
+        return payload, new_vocab
+
+    def _update_entity_profile_after_finalize(
+        self,
+        bucket: WindowBucket,
+        new_vocab: List[str],
+        is_clean: bool,
+    ) -> None:
+        """Memperbarui kamus baseline historis entitas hanya untuk window yang bersih (anti-poisoning)."""
+        if not is_clean:
+            return
+        entity_key = f"{bucket.agent_id}::{bucket.os_type}::{bucket.user_id}"
+        prof = self._get_entity_profile(entity_key, bucket.os_type)
+        vocab_field = "known_commands" if bucket.os_type == "linux" else "known_processes"
+        existing = prof.setdefault(vocab_field, [])
+        for tok in new_vocab:
+            if tok and tok not in existing:
+                existing.append(tok)
+        ips = prof.setdefault("known_source_ips", ["127.0.0.1", "::1"])
+        for ip in bucket.source_ips:
+            if ip and ip not in ips:
+                ips.append(ip)
+        prof["windows_processed"] = int(prof.get("windows_processed", 0)) + 1
+
+    def _post_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        body = json.dumps(payload).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["X-API-Key"] = self.api_key
+        req = urllib.request.Request(
+            f"{self.api_url}/api/v1/detect/evaluate",
+            data=body,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"HTTP {e.code} dari backend: {err_body}") from e
+
+    def collect_once(
+        self,
+        local_file: Optional[Path] = None,
+        include_current_hour: bool = False,
+        dry_run: bool = False,
+        from_beginning: bool = False,
+    ) -> Dict[str, Any]:
+        """Menjalankan 1 siklus pembacaan incremental, agregasi 1h, & evaluasi backend."""
+        if local_file is not None:
+            lines, _ = self._read_local_incremental(local_file, from_beginning=from_beginning)
+        else:
+            lines, _ = self._read_vps_incremental(from_beginning=from_beginning)
+
+        parsed_events = 0
+        for line in lines:
+            if self.ingest_line(line):
+                parsed_events += 1
+
+        now_local = datetime.now(LOCAL_TZ)
+        ready_keys: List[Tuple[str, bool]] = []
+        for bkey, bucket in sorted(self.open_buckets.items(), key=lambda kv: kv[1].window_start):
+            win_end_dt = datetime.fromisoformat(bucket.window_end)
+            is_closed = win_end_dt <= now_local
+            if is_closed or include_current_hour:
+                ready_keys.append((bkey, is_closed))
+
+        results: List[Dict[str, Any]] = []
+        closed_set = set(self.state.get("closed_windows", []))
+
+        for bkey, is_closed in ready_keys:
+            bucket = self.open_buckets[bkey]
+            if bkey in closed_set and is_closed:
+                self.open_buckets.pop(bkey, None)
+                continue
+
+            payload, new_vocab = self.build_evaluate_payload(bucket)
+            if dry_run:
+                self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=True)
+                results.append({"mode": "dry_run", "closed": is_closed, "payload": payload})
+                if is_closed:
+                    self.open_buckets.pop(bkey, None)
+                continue
+
+            resp = self._post_payload(payload)
+            ens = (resp.get("model_predictions") or {}).get("hybrid_ensemble") or {}
+            life = resp.get("baseline_lifecycle") or {}
+            sev = str(ens.get("severity") or "NORMAL")
+            score = float(ens.get("combined_risk_score") or 0.0)
+            is_clean = (not bool(life.get("last_window_quarantined", False))) and sev in {"NORMAL", "NOTICE"}
+
+            print(
+                f"[POST OK] {bucket.agent_id}/{bucket.user_id} ({bucket.os_type}) | "
+                f"{bucket.window_start} | events={bucket.total_events} | "
+                f"score={score:.2f} {sev}"
+            )
+            results.append({"mode": "posted", "closed": is_closed, "entity": bkey, "score": score, "severity": sev})
+
+            if is_closed:
+                self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=is_clean)
+                closed_set.add(bkey)
+                self.state.setdefault("closed_windows", []).append(bkey)
+                self.open_buckets.pop(bkey, None)
+
+        if not dry_run:
+            self.save_state()
+
+        return {
+            "lines_read": len(lines),
+            "events_ingested": parsed_events,
+            "open_buckets_remaining": len(self.open_buckets),
+            "evaluated": results,
+        }
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Unified Cross-OS Incremental Wazuh Collector (18F Linux & Windows v3.0)"
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="Jalankan 1 siklus incremental lalu berhenti.")
+    mode.add_argument("--daemon", action="store_true", help="Jalankan daemon polling berkelanjutan.")
+
+    parser.add_argument("--interval", type=int, default=300, help="Interval polling daemon dalam detik (default: 300).")
+    parser.add_argument("--include-current-hour", action="store_true", help="Evaluasi juga window jam berjalan yang belum tutup.")
+    parser.add_argument("--local-file", type=str, default=None, help="Baca file archives.json lokal alih-alih SSH VPS.")
+    parser.add_argument("--vps-host", type=str, default=os.getenv("COLLECTOR_VPS_HOST", DEFAULT_VPS_HOST), help="IP Tailscale/host VPS Wazuh.")
+    parser.add_argument("--vps-user", type=str, default=os.getenv("COLLECTOR_VPS_USER", DEFAULT_VPS_USER), help="Username SSH VPS Wazuh.")
+    parser.add_argument("--ssh-key", type=str, default=os.getenv("COLLECTOR_SSH_KEY"), help="Path private key SSH opsional.")
+    parser.add_argument("--remote-path", type=str, default=DEFAULT_REMOTE_ARCHIVE, help="Path archives.json pada VPS.")
+    parser.add_argument("--state-file", type=str, default=str(DEFAULT_STATE_PATH), help="Path JSON state incremental.")
+    parser.add_argument("--api-url", type=str, default=os.getenv("UEBA_API_BASE_URL", DEFAULT_API_URL), help="URL FastAPI Backend.")
+    parser.add_argument("--api-key", type=str, default=None, help="Nilai X-API-Key (default membaca UEBA_API_KEY dari .env).")
+    parser.add_argument("--from-beginning", action="store_true", help="Paksa baca dari byte 0 (mengabaikan cursor tersimpan).")
+    parser.add_argument("--include-manager", action="store_true", help="Sertakan log milik Wazuh Manager agent id 000.")
+    parser.add_argument("--exclude-users", type=str, default="", help="Daftar akun yang diabaikan dipisah koma.")
+    parser.add_argument("--dry-run", action="store_true", help="Cetak payload JSON 18F tanpa POST & tanpa mengubah state disk.")
+    return parser
+
+
+def main() -> int:
+    args = build_arg_parser().parse_args()
+    env_vars = load_env_file()
+    api_key = args.api_key or os.getenv("UEBA_API_KEY") or env_vars.get("UEBA_API_KEY", "")
+    exclude_set = {u.strip() for u in args.exclude_users.split(",") if u.strip()}
+
+    collector = CrossOSCollector(
+        state_path=Path(args.state_file),
+        api_url=args.api_url,
+        api_key=api_key,
+        vps_host=args.vps_host,
+        vps_user=args.vps_user,
+        ssh_key=args.ssh_key,
+        remote_path=args.remote_path,
+        include_manager=args.include_manager,
+        exclude_users=exclude_set,
+    )
+
+    local_path = Path(args.local_file) if args.local_file else None
+    if local_path is not None and not local_path.exists():
+        print(f"[ERROR] Berkas lokal tidak ditemukan: {local_path}", file=sys.stderr)
+        return 1
+
+    if not args.daemon:
+        summary = collector.collect_once(
+            local_file=local_path,
+            include_current_hour=args.include_current_hour,
+            dry_run=args.dry_run,
+            from_beginning=args.from_beginning,
+        )
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
+
+    stop_flag = False
+
+    def _handle_sig(_signum: int, _frame: Any) -> None:
+        nonlocal stop_flag
+        stop_flag = True
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    signal.signal(signal.SIGTERM, _handle_sig)
+
+    print(
+        f"[START] CrossOSCollector daemon aktif (interval={args.interval}s, "
+        f"vps={args.vps_user}@{args.vps_host}, api={args.api_url})"
+    )
+    first_pass = True
+    while not stop_flag:
+        try:
+            summary = collector.collect_once(
+                local_file=local_path,
+                include_current_hour=args.include_current_hour,
+                dry_run=args.dry_run,
+                from_beginning=(args.from_beginning and first_pass),
+            )
+            print(
+                f"[POLL] lines={summary['lines_read']} events={summary['events_ingested']} "
+                f"evaluated={len(summary['evaluated'])} open_buckets={summary['open_buckets_remaining']}"
+            )
+        except Exception as exc:
+            print(f"[WARN] Gagal siklus collector: {exc}", file=sys.stderr)
+        first_pass = False
+
+        for _ in range(max(1, args.interval)):
+            if stop_flag:
+                break
+            time.sleep(1)
+
+    print("[STOP] Collector daemon berhenti dengan bersih.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

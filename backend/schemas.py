@@ -68,6 +68,10 @@ class LinuxFeaturesInput(BaseModel):
     sensitive_file_access_count: int = Field(..., ge=0)
     archive_transfer_count: int = Field(..., ge=0)
     admin_cmd_ratio: float = Field(default=0.0, ge=0.0)
+    unseen_source_ip_count: int = Field(default=0, ge=0, description="Login/akses dari IP sumber baru di luar baseline historis")
+    persistence_or_account_mod_count: int = Field(default=0, ge=0, description="Modifikasi persistensi/akun (crontab, authorized_keys, systemd, usermod, chmod +s)")
+    exec_from_temp_or_obfuscated_count: int = Field(default=0, ge=0, description="Eksekusi dari /tmp, /var/tmp, /dev/shm atau perintah obfuscated (base64|sh, curl|sh)")
+    unseen_command_count: int = Field(default=0, ge=0, description="Perintah baru di luar kamus baseline historis user")
 
     ratio_recalculated: bool = Field(default=False, exclude=True)
 
@@ -90,10 +94,53 @@ class LinuxFeaturesInput(BaseModel):
         return self
 
 
+class WindowsV3FeaturesInput(BaseModel):
+    """Kontrak 18 fitur simetris Windows v3.0 (Opsi W-1) sejajar dengan LinuxFeaturesInput 18F."""
+
+    total_events: int = Field(..., ge=1, le=100000, description="Total event Windows (Security + System + Sysmon) dalam 1 jam")
+    logon_count: int = Field(..., ge=0)
+    privileged_logon_count: int = Field(..., ge=0)
+    failed_logon_count: int = Field(..., ge=0, description="Khusus Security EventID 4625")
+    off_hours_events: int = Field(..., ge=0)
+    is_weekend: int = Field(..., ge=0, le=1)
+    avg_hour: float = Field(..., ge=0.0, le=23.99)
+    unique_processes: int = Field(..., ge=0)
+    process_diversity: float = Field(default=0.0, ge=0.0)
+    unique_targets: int = Field(..., ge=0)
+    recon_or_admin_cmd_count: int = Field(..., ge=0)
+    object_access_denied_count: int = Field(..., ge=0, description="Security EventID 4656/4663")
+    archive_or_nonbrowser_net_count: int = Field(..., ge=0, description="Arsip tar/zip + Sysmon EID 3 non-browser")
+    admin_cmd_ratio: float = Field(default=0.0, ge=0.0)
+    remote_or_explicit_logon_count: int = Field(..., ge=0, description="RDP Type 10 / Net Type 3 / EID 4648 + unseen IP")
+    persistence_or_account_mod_count: int = Field(..., ge=0, description="EID 4698 / Sysmon 13 / EID 7045 / 4720 / 4732")
+    encoded_or_lolbin_count: int = Field(..., ge=0, description="-EncodedCommand, certutil, mshta, bitsadmin, eksekusi temp")
+    unseen_process_count: int = Field(..., ge=0, description="Proses baru di luar profil baseline user")
+
+    ratio_recalculated: bool = Field(default=False, exclude=True)
+
+    @model_validator(mode="after")
+    def validate_and_recalculate_ratios(self) -> "WindowsV3FeaturesInput":
+        calc_proc_div = round(min(1.0, self.unique_processes / self.total_events), 4)
+        calc_admin_ratio = round(min(1.0, self.recon_or_admin_cmd_count / self.total_events), 4)
+
+        if (
+            abs(self.process_diversity - calc_proc_div) > 0.01
+            or self.process_diversity > 1.0
+            or self.admin_cmd_ratio > 1.0
+            or abs(self.admin_cmd_ratio - calc_admin_ratio) > 0.01
+        ):
+            self.ratio_recalculated = True
+
+        self.process_diversity = calc_proc_div
+        self.admin_cmd_ratio = calc_admin_ratio
+        return self
+
+
 class ForensicEvidence(BaseModel):
     sample_command_lines: List[str] = Field(default_factory=list)
     triggered_wazuh_rules: List[str] = Field(default_factory=list)
     credentials_redacted: Optional[bool] = None
+    auth_context: Dict[str, Any] = Field(default_factory=dict)
 
 
 ProfileBaselineType = Literal[
@@ -109,10 +156,11 @@ class EvaluateRequest(BaseModel):
     window_end: str = Field(..., min_length=8)
     agent_id: Optional[str] = Field(default=None, max_length=64)
     os_type: Literal["windows", "linux"] = Field(default="windows")
+    feature_schema: Optional[Literal["v2.5_16f", "v3.0_18f"]] = None
     user_id: str = Field(..., min_length=2, max_length=64)
     profile_baseline: Optional[ProfileBaselineType] = None
     host: str = Field(default="WIN-SIM-VM01", min_length=1, max_length=64)
-    features: Union[WindowsFeaturesInput, LinuxFeaturesInput]
+    features: Union[WindowsFeaturesInput, WindowsV3FeaturesInput, LinuxFeaturesInput]
     forensic_evidence: Optional[ForensicEvidence] = None
     trigger_alert: bool = Field(default=True, description="Aktifkan dispatch notifikasi Telegram bila severity CRITICAL/WARNING")
 
@@ -124,22 +172,58 @@ class EvaluateRequest(BaseModel):
         out = dict(data)
         raw_feats = out.get("features")
         explicit_os = str(out.get("os_type") or "").strip().lower()
+        explicit_schema = str(out.get("feature_schema") or "").strip()
+
+        linux_markers = (
+            "ssh_logon_count",
+            "sudo_exec_count",
+            "failed_auth_count",
+            "shell_recon_count",
+            "unseen_source_ip_count",
+            "exec_from_temp_or_obfuscated_count",
+            "unseen_command_count",
+        )
+        win_v3_markers = (
+            "failed_logon_count",
+            "recon_or_admin_cmd_count",
+            "object_access_denied_count",
+            "archive_or_nonbrowser_net_count",
+            "remote_or_explicit_logon_count",
+            "encoded_or_lolbin_count",
+            "unseen_process_count",
+        )
 
         if explicit_os not in {"windows", "linux"}:
             if isinstance(raw_feats, LinuxFeaturesInput) or (
-                isinstance(raw_feats, dict)
-                and any(k in raw_feats for k in ("ssh_logon_count", "sudo_exec_count", "failed_auth_count", "shell_recon_count"))
+                isinstance(raw_feats, dict) and any(k in raw_feats for k in linux_markers)
             ):
                 explicit_os = "linux"
             else:
                 explicit_os = "windows"
             out["os_type"] = explicit_os
 
-        if isinstance(raw_feats, dict):
-            if explicit_os == "linux":
+        if explicit_os == "linux":
+            out["feature_schema"] = "v3.0_18f"
+            if isinstance(raw_feats, dict):
                 out["features"] = LinuxFeaturesInput.model_validate(raw_feats)
+        else:
+            is_v3_win = (
+                explicit_schema == "v3.0_18f"
+                or isinstance(raw_feats, WindowsV3FeaturesInput)
+                or (
+                    explicit_schema != "v2.5_16f"
+                    and isinstance(raw_feats, dict)
+                    and any(k in raw_feats for k in win_v3_markers)
+                )
+            )
+            if is_v3_win:
+                out["feature_schema"] = "v3.0_18f"
+                if isinstance(raw_feats, dict):
+                    out["features"] = WindowsV3FeaturesInput.model_validate(raw_feats)
             else:
-                out["features"] = WindowsFeaturesInput.model_validate(raw_feats)
+                out["feature_schema"] = "v2.5_16f"
+                if isinstance(raw_feats, dict):
+                    out["features"] = WindowsFeaturesInput.model_validate(raw_feats)
 
         if not out.get("agent_id"):
             out["agent_id"] = out.get("host") or ("LIN-AZURE-01" if explicit_os == "linux" else "WIN-SIM-VM01")
@@ -152,11 +236,16 @@ class EvaluateRequest(BaseModel):
         self.user_id = self.user_id.strip().lower()
         self.agent_id = (self.agent_id or self.host).strip()
         self.host = self.host.strip()
+        if self.feature_schema is None:
+            if self.os_type == "linux" or isinstance(self.features, WindowsV3FeaturesInput):
+                self.feature_schema = "v3.0_18f"
+            else:
+                self.feature_schema = "v2.5_16f"
         if self.profile_baseline is None:
             if self.os_type == "linux":
                 self.profile_baseline = "Linux_Sudoer_Admin" if self.user_id in {"lin_user02", "root", "sysadmin"} else "Linux_Standard_User"
             else:
-                self.profile_baseline = "Privileged_Staff" if self.user_id == "user_03" else "General_Staff"
+                self.profile_baseline = "Privileged_Staff" if self.user_id in {"user_03", "administrator"} else "General_Staff"
         return self
 
 

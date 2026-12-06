@@ -108,9 +108,16 @@ class UEBARulesRegistry:
 
     def get_os_feature_tiers(self, os_type: str = "windows") -> Dict[str, Any]:
         self.ensure_loaded()
-        os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
+        norm = str(os_type or "windows").strip().lower()
         with self._lock:
-            tiers = self._data["feature_impact_tiers"][os_key]
+            tiers_map = self._data["feature_impact_tiers"]
+            if norm in tiers_map:
+                os_key = norm
+            elif norm == "linux":
+                os_key = "linux"
+            else:
+                os_key = "windows"
+            tiers = tiers_map[os_key]
             return {
                 "high_impact": set(tiers.get("high_impact", [])),
                 "contextual_amplifier": set(tiers.get("contextual_amplifier", [])),

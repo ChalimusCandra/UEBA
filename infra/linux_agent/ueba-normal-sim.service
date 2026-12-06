@@ -1,0 +1,21 @@
+[Unit]
+Description=UEBA Linux Normal Activity Stochastic Simulator (CMU GHOSTS 24/7)
+After=network-online.target ssh.service auditd.service rsyslog.service ueba-health-dummy.service
+Wants=ssh.service auditd.service ueba-health-dummy.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/ueba-agent-sim
+Environment=TZ=Asia/Makassar
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/ueba-agent-sim/ueba_normal_daemon.py
+Restart=on-failure
+RestartSec=15
+MemoryMax=64M
+CPUQuota=15%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

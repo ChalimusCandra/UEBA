@@ -1,0 +1,17 @@
+[Unit]
+Description=Local Billing Service Health Endpoint (127.0.0.1:8080)
+After=network.target
+
+[Service]
+Type=simple
+User=lin_user03
+WorkingDirectory=/opt/ueba-agent-sim
+ExecStart=/usr/bin/python3 /opt/ueba-agent-sim/health_server.py
+Restart=always
+RestartSec=3
+MemoryMax=32M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

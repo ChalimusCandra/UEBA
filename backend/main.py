@@ -101,6 +101,7 @@ from backend.schemas import (
     TelegramTestRequest,
     TriageUpdateRequest,
     UiPreferencesUpdateRequest,
+    WindowsV3FeaturesInput,
 )
 from backend.security import (
     bearer_scheme,
@@ -715,6 +716,9 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         engine.load()
 
     os_type = payload.os_type
+    feature_schema = payload.feature_schema or (
+        "v3.0_18f" if os_type == "linux" or isinstance(payload.features, WindowsV3FeaturesInput) else "v2.5_16f"
+    )
     agent_id = payload.agent_id or payload.host
     features_dict = payload.features.model_dump()
     forensic = payload.forensic_evidence or ForensicEvidence()
@@ -723,6 +727,12 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     prelim_mitre = map_forensic_to_mitre(forensic_dict, features_dict, "", os_type=os_type)
     if os_type == "linux":
         pred = engine.evaluate_linux_profiling(
+            features_dict=features_dict,
+            profile_baseline=payload.profile_baseline,
+            mitre_techniques=prelim_mitre,
+        )
+    elif feature_schema == "v3.0_18f":
+        pred = engine.evaluate_windows_v3_profiling(
             features_dict=features_dict,
             profile_baseline=payload.profile_baseline,
             mitre_techniques=prelim_mitre,
@@ -817,6 +827,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         "entity": {
             "agent_id": agent_id,
             "os_type": os_type,
+            "feature_schema": feature_schema,
             "user_id": payload.user_id,
             "profile_baseline": payload.profile_baseline,
             "host": payload.host,

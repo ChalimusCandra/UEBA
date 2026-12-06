@@ -80,7 +80,12 @@ def map_forensic_to_mitre(
             })
 
     # Pemetaan berbasis fitur apabila indikator gagal login melampaui ambang batas
-    failed_key = "failed_auth_count" if resolved_os == "linux" else "failed_count"
+    if resolved_os == "linux":
+        failed_key = "failed_auth_count"
+    elif "failed_logon_count" in feats:
+        failed_key = "failed_logon_count"
+    else:
+        failed_key = "failed_count"
     failed_val = float(feats.get(failed_key, feats.get("failed_count", 0)) or 0)
     if failed_val >= bf_threshold and "T1110" not in seen_ids:
         seen_ids.add("T1110")

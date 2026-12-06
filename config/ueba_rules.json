@@ -52,6 +52,52 @@
         "doc_ratio": "Application Activity & Access Privilege"
       }
     },
+    "windows_v3": {
+      "high_impact": [
+        "failed_logon_count",
+        "privileged_logon_count",
+        "recon_or_admin_cmd_count",
+        "object_access_denied_count",
+        "archive_or_nonbrowser_net_count",
+        "admin_cmd_ratio",
+        "remote_or_explicit_logon_count",
+        "persistence_or_account_mod_count",
+        "encoded_or_lolbin_count",
+        "unseen_process_count",
+        "unique_targets"
+      ],
+      "contextual_amplifier": [
+        "total_events",
+        "off_hours_events",
+        "is_weekend",
+        "avg_hour",
+        "logon_count"
+      ],
+      "low_impact": [
+        "unique_processes",
+        "process_diversity"
+      ],
+      "categories": {
+        "total_events": "Volume & Authentication",
+        "logon_count": "Volume & Authentication",
+        "privileged_logon_count": "Volume & Authentication",
+        "failed_logon_count": "Volume & Authentication",
+        "off_hours_events": "Temporal Context",
+        "is_weekend": "Temporal Context",
+        "avg_hour": "Temporal Context",
+        "unique_processes": "System Exploration",
+        "process_diversity": "System Exploration",
+        "unique_targets": "System Exploration",
+        "recon_or_admin_cmd_count": "Sensitive Access & Exfiltration",
+        "object_access_denied_count": "Sensitive Access & Exfiltration",
+        "archive_or_nonbrowser_net_count": "Sensitive Access & Exfiltration",
+        "admin_cmd_ratio": "Sensitive Access & Exfiltration",
+        "remote_or_explicit_logon_count": "Modern Threats & Novelty",
+        "persistence_or_account_mod_count": "Modern Threats & Novelty",
+        "encoded_or_lolbin_count": "Modern Threats & Novelty",
+        "unseen_process_count": "Modern Threats & Novelty"
+      }
+    },
     "linux": {
       "high_impact": [
         "failed_auth_count",
@@ -60,7 +106,11 @@
         "sensitive_file_access_count",
         "shell_recon_count",
         "archive_transfer_count",
-        "unique_targets"
+        "unique_targets",
+        "unseen_source_ip_count",
+        "persistence_or_account_mod_count",
+        "exec_from_temp_or_obfuscated_count",
+        "unseen_command_count"
       ],
       "contextual_amplifier": [
         "total_events",
@@ -84,10 +134,14 @@
         "unique_commands": "System Exploration",
         "command_diversity": "System Exploration",
         "unique_targets": "System Exploration",
-        "shell_recon_count": "System Exploration",
+        "shell_recon_count": "Sensitive Access & Exfiltration",
         "sensitive_file_access_count": "Sensitive Access & Exfiltration",
         "archive_transfer_count": "Sensitive Access & Exfiltration",
-        "admin_cmd_ratio": "Sensitive Access & Exfiltration"
+        "admin_cmd_ratio": "Sensitive Access & Exfiltration",
+        "unseen_source_ip_count": "Modern Threats & Novelty",
+        "persistence_or_account_mod_count": "Modern Threats & Novelty",
+        "exec_from_temp_or_obfuscated_count": "Modern Threats & Novelty",
+        "unseen_command_count": "Modern Threats & Novelty"
       }
     }
   },
@@ -192,13 +246,31 @@
         "technique_id": "T1059.001",
         "name": "PowerShell / Command Interpreter",
         "tactic": "Execution",
-        "keywords": ["powershell", "cmd.exe", "-enc", "92032", "61603"]
+        "keywords": ["powershell", "cmd.exe", "-enc", "-encodedcommand", "mshta", "bitsadmin", "92032", "61603"]
       },
       {
         "technique_id": "T1053.005",
         "name": "Scheduled Task/Job",
         "tactic": "Persistence",
         "keywords": ["schtasks", "at.exe", "4698", "scheduled task recon"]
+      },
+      {
+        "technique_id": "T1547.001",
+        "name": "Boot or Logon Autostart Execution: Registry Run Keys",
+        "tactic": "Persistence",
+        "keywords": ["currentversion\\run", "sysmon eid 13", "eid 13", "officesynchelper"]
+      },
+      {
+        "technique_id": "T1543.003",
+        "name": "Create or Modify System Process: Windows Service",
+        "tactic": "Persistence",
+        "keywords": ["7045", "sc create", "new-service", "service installed"]
+      },
+      {
+        "technique_id": "T1098",
+        "name": "Account Manipulation / Creation",
+        "tactic": "Persistence",
+        "keywords": ["4720", "4732", "net localgroup administrators", "user account created"]
       },
       {
         "technique_id": "T1041",
@@ -210,7 +282,7 @@
         "technique_id": "T1105",
         "name": "Ingress Tool Transfer / Certutil",
         "tactic": "Command and Control",
-        "keywords": ["certutil", "-urlcache", "-encode", "invoke-webrequest", "92213", "http://"]
+        "keywords": ["certutil", "-urlcache", "-encode", "invoke-webrequest", "bitsadmin /transfer", "92213", "http://"]
       },
       {
         "technique_id": "T1082",
@@ -220,9 +292,9 @@
       },
       {
         "technique_id": "T1021",
-        "name": "Remote Services",
+        "name": "Remote Services / Explicit Credentials",
         "tactic": "Lateral Movement",
-        "keywords": ["net use", "net.exe use", "ipc$", "psexec", "winrm"]
+        "keywords": ["net use", "net.exe use", "ipc$", "psexec", "winrm", "4648", "mstsc"]
       }
     ],
     "linux": [
@@ -269,7 +341,25 @@
         "technique_id": "T1053.003",
         "name": "Scheduled Task/Job: Cron Persistence",
         "tactic": "Persistence",
-        "keywords": ["crontab -e", "crontab -r", "/etc/crontab", "/etc/cron.", "/dev/shm/"]
+        "keywords": ["crontab -e", "crontab -r", "crontab -", "/etc/crontab", "/etc/cron.", "/var/spool/cron", "ueba_persist"]
+      },
+      {
+        "technique_id": "T1098.004",
+        "name": "Account Manipulation: SSH Keys / Chmod +s",
+        "tactic": "Persistence",
+        "keywords": ["authorized_keys", "usermod ", "useradd ", "chmod +s", "chmod 4755", "/etc/systemd/system/"]
+      },
+      {
+        "technique_id": "T1059.004",
+        "name": "Unix Shell Execution from Temp/SHM",
+        "tactic": "Execution",
+        "keywords": ["/dev/shm/", "/tmp/.", "bash /tmp/", "sh /tmp/", "bash /var/tmp/", "sh /var/tmp/", "ueba_temp_exec"]
+      },
+      {
+        "technique_id": "T1027",
+        "name": "Obfuscated Files or Information (Encoded Pipe)",
+        "tactic": "Defense Evasion",
+        "keywords": ["base64 -d", "base64 --decode", "| sh", "| bash"]
       },
       {
         "technique_id": "T1110",
