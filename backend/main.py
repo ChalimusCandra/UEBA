@@ -515,6 +515,7 @@ def create_agent_deploy_token(payload: DeployTokenRequest, request: Request):
     return {
         "status": "success",
         "message": f"One-Time Enrollment Token (TTL {bundle['ttl_minutes']} menit) siap untuk '{bundle['agent_name']}'.",
+        "enrollment_mode": "pre_registered_key_no_1515" if wazuh_connector.is_configured() else "authd_1515",
         **bundle,
     }
 
@@ -527,7 +528,11 @@ def download_bootstrap_by_ott(token: str):
       Windows : irm https://api.domainanda.com/api/v1/agents/bootstrap/<OTT> | iex
     """
     try:
-        script_text, filename, _ = deploy_token_store.consume_token(token, preview_only=False)
+        script_text, filename, meta = deploy_token_store.consume_token(
+            token,
+            preview_only=False,
+            key_provisioner=wazuh_connector.provision_agent_key,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -539,6 +544,7 @@ def download_bootstrap_by_ott(token: str):
         headers={
             "Content-Disposition": f'inline; filename="{filename}"',
             "Cache-Control": "no-store, no-cache, must-revalidate",
+            "X-Wazuh-Enrollment-Mode": str(meta.get("enrollment_mode", "authd_1515")),
         },
     )
 

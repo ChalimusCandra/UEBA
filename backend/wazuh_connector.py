@@ -4,6 +4,7 @@ dan Graceful Offline Fallback ke inventaris SQLite saat VM Wazuh Manager dimatik
 """
 
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -72,29 +73,29 @@ class WazuhAPIConnector:
             self._jwt_expiry = now + 840.0
             return token
 
-    def _request_json(self, method: str, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _request_json(
+        self,
+        method: str,
+        endpoint: str,
+        params: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         url, _, _, verify_ssl = self._get_config()
-        token = self._obtain_jwt(force_refresh=False)
-        headers = {"Authorization": f"Bearer {token}"}
-        resp = requests.request(
-            method,
-            f"{url}{endpoint}",
-            headers=headers,
-            params=params,
-            verify=verify_ssl,
-            timeout=self.timeout,
-        )
-        if resp.status_code == 401:
-            token = self._obtain_jwt(force_refresh=True)
+        resp = None
+        for force_refresh in (False, True):
+            token = self._obtain_jwt(force_refresh=force_refresh)
             headers = {"Authorization": f"Bearer {token}"}
             resp = requests.request(
                 method,
                 f"{url}{endpoint}",
                 headers=headers,
                 params=params,
+                json=json_body,
                 verify=verify_ssl,
                 timeout=self.timeout,
             )
+            if resp.status_code != 401:
+                break
         resp.raise_for_status()
         return resp.json()
 
@@ -391,6 +392,99 @@ class WazuhAPIConnector:
                 "manager": {},
                 "syscollector_agents": [],
                 "detail": f"Gagal mengambil metrik Wazuh API ({url}): {exc.__class__.__name__} ({err_msg})",
+            }
+
+    def provision_agent_key(self, agent_name: str, group_name: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Mendaftarkan agent (atau mengambil ID yang sudah ada) via Wazuh REST API (:55000),
+        memasukkannya ke grup OS, dan mengembalikan Per-Agent Unique Key (Base64) sehingga
+        endpoint baru bisa langsung terhubung via port 1514 tanpa membuka port 1515/authd.
+        """
+        clean_name = str(agent_name or "").strip()
+        clean_group = str(group_name or "").strip()
+        if not clean_name:
+            return {"provisioned": False, "agent_id": None, "agent_key": "", "reason": "empty_agent_name"}
+        if not self.is_configured():
+            return {"provisioned": False, "agent_id": None, "agent_key": "", "reason": "wazuh_api_not_configured"}
+
+        try:
+            agents_payload = self._request_json("GET", "/agents", params={"limit": 500})
+            items: List[Dict[str, Any]] = agents_payload.get("data", {}).get("affected_items", []) or []
+            existing = next(
+                (
+                    ag
+                    for ag in items
+                    if str(ag.get("id", "")).strip() != "000"
+                    and str(ag.get("name", "")).strip() == clean_name
+                ),
+                None,
+            )
+
+            agent_id = ""
+            agent_key = ""
+            reused = False
+            existing_groups: List[str] = []
+
+            if existing is not None:
+                agent_id = str(existing.get("id") or "").strip()
+                reused = True
+                raw_groups = existing.get("group") or []
+                if isinstance(raw_groups, list):
+                    existing_groups = [str(g).strip() for g in raw_groups]
+            else:
+                created = self._request_json("POST", "/agents", json_body={"name": clean_name})
+                cdata = created.get("data") or {}
+                if isinstance(cdata, dict):
+                    agent_id = str(cdata.get("id") or "").strip()
+                    agent_key = str(cdata.get("key") or "").strip()
+
+            if agent_id and not agent_key:
+                key_payload = self._request_json("GET", f"/agents/{agent_id}/key")
+                kdata = key_payload.get("data") or {}
+                kitems = kdata.get("affected_items") if isinstance(kdata, dict) else None
+                if isinstance(kitems, list) and kitems and isinstance(kitems[0], dict):
+                    agent_key = str(kitems[0].get("key") or "").strip()
+                elif isinstance(kdata, dict):
+                    agent_key = str(kdata.get("key") or "").strip()
+
+            if not agent_id or not re.fullmatch(r"[A-Za-z0-9+/=]{16,512}", agent_key):
+                return {
+                    "provisioned": False,
+                    "agent_id": agent_id or None,
+                    "agent_key": "",
+                    "reason": "invalid_or_empty_agent_key",
+                }
+
+            group_assigned = False
+            if clean_group:
+                if clean_group in existing_groups:
+                    group_assigned = True
+                else:
+                    try:
+                        self._request_json("PUT", f"/agents/{agent_id}/group/{clean_group}")
+                        group_assigned = True
+                    except Exception:
+                        try:
+                            self._request_json("POST", "/groups", json_body={"group_id": clean_group})
+                            self._request_json("PUT", f"/agents/{agent_id}/group/{clean_group}")
+                            group_assigned = True
+                        except Exception:
+                            group_assigned = False
+
+            return {
+                "provisioned": True,
+                "agent_id": agent_id,
+                "agent_key": agent_key,
+                "reused_existing": reused,
+                "group_assigned": group_assigned,
+            }
+        except Exception as exc:
+            err_msg = str(exc).strip().replace("\n", " ")[:160]
+            return {
+                "provisioned": False,
+                "agent_id": None,
+                "agent_key": "",
+                "reason": f"{exc.__class__.__name__}: {err_msg}",
             }
 
 
