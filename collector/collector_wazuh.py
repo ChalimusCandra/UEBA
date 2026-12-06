@@ -176,21 +176,122 @@ LINUX_PERSIST_PATHS = (
 LINUX_TEMP_EXEC_PREFIXES = ("/tmp/", "/var/tmp/", "/dev/shm/")
 
 LINUX_IGNORE_TARGET_PREFIXES = (
-    "/lib/",
-    "/lib64/",
+    "/bin/",
+    "/sbin/",
+    "/usr/bin/",
+    "/usr/sbin/",
     "/usr/lib/",
+    "/usr/libexec/",
     "/usr/share/",
     "/usr/include/",
+    "/usr/local/lib/",
+    "/lib/",
+    "/lib64/",
     "/proc/",
     "/sys/",
+    "/run/",
+    "/var/run/",
+    "/snap/",
     "/dev/null",
     "/dev/urandom",
     "/dev/zero",
     "/dev/pts",
+    "/dev/tty",
     "/etc/ld.so",
     "/etc/localtime",
+    "/etc/timezone",
+    "/etc/nsswitch",
+    "/etc/hosts",
+    "/etc/resolv.conf",
+    "/etc/host.conf",
+    "/etc/gai.conf",
+    "/etc/profile",
+    "/etc/bash",
+    "/etc/inputrc",
+    "/etc/terminfo",
+    "/etc/locale",
+    "/etc/ssl/",
+    "/etc/ca-certificates",
+    "/etc/alternatives/",
+    "/etc/update-motd.d",
+    "/etc/motd",
+    "/etc/issue",
+    "/etc/os-release",
+    "/etc/lsb-release",
+    "/etc/legal",
+    "/etc/default/",
+    "/etc/pam",
+    "/etc/security/",
+    "/etc/login.defs",
+    "/etc/gitconfig",
+    "/etc/python",
     "/var/cache/",
+    "/var/lib/apt/",
+    "/var/lib/dpkg/",
+    "/var/log/lastlog",
+    "/tmp/ssh-",
 )
+
+# Biner sistem / PAM / systemd / login-init yang tidak dianggap perintah interaktif user
+LINUX_PLUMBING_BINARIES = {
+    "sleep",
+    "dirname",
+    "basename",
+    "true",
+    "locale",
+    "tput",
+    "sshd",
+    "sshd-session",
+    "systemd",
+    "(systemd)",
+    "(sd-pam)",
+    "sd-pam",
+    "unix_chkpwd",
+    "pam_timestamp_check",
+    "systemd-user-runtime-dir",
+    "systemd-cgroups-agent",
+    "dbus-daemon",
+    "dbus-launch",
+    "gpg-agent",
+    "run-parts",
+    "motd-news",
+    "landscape-sysinfo",
+    "lsb_release",
+    "dircolors",
+    "lesspipe",
+    "locale-check",
+    "mesg",
+    "tty",
+    "clear_console",
+    "groups",
+    "apt-config",
+    "update-notifier",
+    "pk-debconf-helper",
+    "snap",
+    "cut",
+    "tr",
+    "awk",
+}
+
+# Biner OS auth/PAM yang sah membaca /etc/shadow atau /etc/sudoers secara internal
+LINUX_AUTH_PAM_BINARIES = {
+    "sshd",
+    "sshd-session",
+    "unix_chkpwd",
+    "sudo",
+    "su",
+    "passwd",
+    "chfn",
+    "chsh",
+    "login",
+    "(sd-pam)",
+    "sd-pam",
+    "(systemd)",
+    "systemd",
+    "polkit-agent-helper-1",
+    "cron",
+    "crond",
+}
 
 WINDOWS_IGNORE_TARGET_SUBSTRS = (
     "\\windows\\system32\\",
@@ -515,9 +616,9 @@ def default_profile_baseline(os_type: str, user_id: str) -> str:
 
 
 def is_routine_linux_target(path_val: str, user_id: str) -> bool:
-    """Menyaring path rutin milik user (`$HOME/workspace`, library OS) agar `unique_targets` tidak ber-noise."""
+    """Menyaring path rutin milik user (`$HOME/workspace`, library/biner OS, loopback) agar `unique_targets` bebas noise."""
     p = path_val.strip()
-    if not p or p == "(null)":
+    if not p or p == "(null)" or p in _LOOPBACK_IPS:
         return True
     if p.startswith(LINUX_IGNORE_TARGET_PREFIXES):
         return True
@@ -532,6 +633,8 @@ def is_routine_linux_target(path_val: str, user_id: str) -> bool:
             f"/home/{user_id}/.ssh/sim_key",
             f"/home/{user_id}/.gitconfig",
             f"/home/{user_id}/.bash",
+            f"/home/{user_id}/.hushlogin",
+            f"/home/{user_id}/.cache",
         )
         if p.startswith(routine_home_prefixes) or p == f"/home/{user_id}":
             return True
@@ -737,12 +840,39 @@ class CrossOSCollector:
             if not cmd_line:
                 cmd_line = exe
 
-            cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower()
-            # Abaikan sub-helper non-interaktif yang terlalu berisik
-            if cmd_base in {"sleep", "dirname", "basename", "true", "locale", "tput"}:
+            cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower().rstrip(":")
+            cmd_lower = cmd_line.lower()
+
+            # Abaikan proses inisialisasi sesi OS/PAM/MOTD (kecuali bila berjalan dari /tmp atau /dev/shm)
+            is_temp_path = exe.startswith(LINUX_TEMP_EXEC_PREFIXES) or (
+                "/etc/update-motd.d/" not in cmd_lower
+                and any(
+                    f" {p}" in f" {cmd_lower}" and cmd_base in {"bash", "sh", "dash", "zsh", "python", "python3", "perl"}
+                    for p in LINUX_TEMP_EXEC_PREFIXES
+                )
+            )
+            if not is_temp_path and (
+                cmd_base in LINUX_PLUMBING_BINARIES
+                or cmd_base.startswith(("sshd", "(systemd", "(sd-pam"))
+                or (cmd_base == "uname" and cmd_lower.strip() == "uname -r")
+                or "/etc/update-motd.d/" in cmd_lower
+            ):
+                return
+
+            # Abaikan event watch OS internal (mis. sudo/sshd/systemd membaca /etc/shadow atau /etc/sudoers)
+            if audit_key == "ueba_sensitive" and cmd_base in LINUX_AUTH_PAM_BINARIES:
                 return
 
             bucket = self._get_bucket(agent_id, "linux", user_id, dt_local)
+
+            # Deduplikasi audit.id agar 1 syscall auditd tidak terhitung ganda
+            audit_id = str(audit.get("id") or "").strip()
+            if audit_id:
+                aid_key = f"aud:{audit_id}:{audit_key}"
+                if aid_key in bucket.dedup_keys:
+                    return
+                bucket.dedup_keys.append(aid_key)
+
             bucket.add_time(dt_local, self.biz_range)
             if cmd_base:
                 bucket.add_unique(bucket.commands_or_procs, cmd_base)
@@ -751,25 +881,32 @@ class CrossOSCollector:
             if audit_key:
                 bucket.add_unique(bucket.triggered_rules, audit_key)
 
-            # Kumpulkan target path di luar folder kerja rutin user
+            # Kumpulkan target path di luar folder kerja rutin user (abaikan path binary exe sendiri)
             raw_targets: List[str] = []
             for path_holder in (audit.get("file"), audit.get("directory")):
                 if isinstance(path_holder, dict) and path_holder.get("name"):
-                    raw_targets.append(str(path_holder["name"]))
+                    candidate = str(path_holder["name"])
+                    if candidate != exe:
+                        raw_targets.append(candidate)
             for m_path in _POSIX_ABS_PATH_RE.findall(cmd_line):
-                raw_targets.append(m_path)
+                if m_path != exe:
+                    raw_targets.append(m_path)
             for m_url in _URL_HOST_RE.findall(cmd_line):
                 raw_targets.append(m_url)
             for t in raw_targets:
                 if not is_routine_linux_target(t, user_id):
                     bucket.add_unique(bucket.targets, t)
 
-            cmd_lower = cmd_line.lower()
             is_priority = False
 
-            # Deteksi akses sensitif
-            if audit_key == "ueba_sensitive" or any(sp in cmd_lower for sp in LINUX_SENSITIVE_PATHS) or (
-                ".ssh/id_" in cmd_lower and cmd_base in {"cat", "cp", "scp", "tar", "grep", "less", "more", "head", "tail", "python3"}
+            # Deteksi akses sensitif HANYA untuk utilitas pembaca/arsip user (bukan auth/PAM/sudo internal)
+            if cmd_base not in LINUX_AUTH_PAM_BINARIES and (
+                audit_key == "ueba_sensitive"
+                or any(sp in cmd_lower for sp in LINUX_SENSITIVE_PATHS)
+                or (
+                    ".ssh/id_" in cmd_lower
+                    and cmd_base in {"cat", "cp", "scp", "tar", "grep", "less", "more", "head", "tail", "python3"}
+                )
             ):
                 bucket.sensitive_file_access_count += 1
                 is_priority = True
@@ -800,10 +937,15 @@ class CrossOSCollector:
                 if bucket.profile_baseline != "Linux_Sudoer_Admin":
                     is_priority = True
 
-            # Fallback sudo jika tidak tercatat oleh auth.log dalam +/-2 detik
-            if cmd_base == "sudo":
+            # Fallback sudo hanya untuk event execve (bukan watch file /etc/sudoers) dengan dedup 2 detik
+            if cmd_base == "sudo" and audit_key in {"", "ueba_exec"}:
                 ts_sec = int(dt_local.timestamp())
-                if not any(abs(ts_sec - prev_ts) <= 2 for prev_ts in bucket.auth_sudo_times):
+                sudo_dedup = f"sudo:{ts_sec // 2}:{cmd_lower[:60]}"
+                if (
+                    sudo_dedup not in bucket.dedup_keys
+                    and not any(abs(ts_sec - prev_ts) <= 3 for prev_ts in bucket.auth_sudo_times)
+                ):
+                    bucket.dedup_keys.append(sudo_dedup)
                     bucket.sudo_exec_count += 1
 
             bucket.add_command_sample(cmd_line, self.scrubbers, priority=is_priority)
@@ -1204,9 +1346,16 @@ class CrossOSCollector:
         if bucket.ssh_auth_methods:
             auth_ctx["ssh_auth_methods"] = dict(bucket.ssh_auth_methods)
 
+        has_prior_history = int(prof.get("windows_processed", 0)) > 0
+
         if bucket.os_type == "linux":
             known_cmds = set(prof.get("known_commands", []))
-            novel_cmds = [c for c in bucket.commands_or_procs if c not in known_cmds]
+            novel_cmds = (
+                [c for c in bucket.commands_or_procs if c not in known_cmds]
+                if has_prior_history
+                else list(bucket.commands_or_procs)
+            )
+            unseen_count = len(novel_cmds) if has_prior_history else 0
             u_cmds = len(bucket.commands_or_procs)
             total_ev = max(1, bucket.total_events)
             cmd_div = round(min(1.0, u_cmds / total_ev), 4)
@@ -1229,12 +1378,13 @@ class CrossOSCollector:
                 "unseen_source_ip_count": bucket.unseen_source_ip_count,
                 "persistence_or_account_mod_count": bucket.persistence_or_account_mod_count,
                 "exec_from_temp_or_obfuscated_count": bucket.exec_from_temp_or_obfuscated_count,
-                "unseen_command_count": len(novel_cmds),
+                "unseen_command_count": unseen_count,
             }
-            new_vocab = novel_cmds
+            new_vocab = [c for c in bucket.commands_or_procs if c not in known_cmds]
         else:
             known_procs = set(prof.get("known_processes", []))
             novel_procs = [p for p in bucket.commands_or_procs if p not in known_procs]
+            unseen_proc_count = len(novel_procs) if has_prior_history else 0
             u_procs = len(bucket.commands_or_procs)
             total_ev = max(1, bucket.total_events)
             proc_div = round(min(1.0, u_procs / total_ev), 4)
@@ -1257,7 +1407,7 @@ class CrossOSCollector:
                 "remote_or_explicit_logon_count": bucket.remote_or_explicit_logon_count,
                 "persistence_or_account_mod_count": bucket.persistence_or_account_mod_count,
                 "encoded_or_lolbin_count": bucket.encoded_or_lolbin_count,
-                "unseen_process_count": len(novel_procs),
+                "unseen_process_count": unseen_proc_count,
             }
             new_vocab = novel_procs
 
