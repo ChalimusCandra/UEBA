@@ -14,9 +14,10 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional
+from zoneinfo import ZoneInfo
 import pandas as pd
 
 from backend.auth_service import get_default_seed_accounts, hash_password
@@ -664,8 +665,10 @@ def upsert_agent(
     resolved_src = (agent_source or "wazuh_live").strip()
 
     with _db_lock, get_connection(db_path) as conn:
-        existing = conn.execute("SELECT baseline_status FROM agents WHERE agent_id = ?", (aid,)).fetchone()
+        existing = conn.execute("SELECT baseline_status, timezone FROM agents WHERE agent_id = ?", (aid,)).fetchone()
         resolved_bstatus = baseline_status or (existing["baseline_status"] if existing else "NEW")
+        resolved_tz = (timezone_name or (existing["timezone"] if existing else "Asia/Makassar")).strip() or "Asia/Makassar"
+        normalized_keepalive = normalize_ts_to_timezone(last_keepalive, resolved_tz)
         conn.execute(
             """
             INSERT INTO agents (
@@ -686,13 +689,15 @@ def upsert_agent(
             """,
             (
                 aid, aname, os_clean, ip_address, grp,
-                timezone_name, wazuh_status, resolved_bstatus, resolved_src, last_keepalive, now_iso, now_iso,
+                resolved_tz, wazuh_status, resolved_bstatus, resolved_src, normalized_keepalive, now_iso, now_iso,
                 baseline_status, agent_source,
             ),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM agents WHERE agent_id = ?", (aid,)).fetchone()
-    return dict(row)
+    res = dict(row)
+    res["last_keepalive"] = normalize_ts_to_timezone(res.get("last_keepalive"), res.get("timezone") or "Asia/Makassar")
+    return res
 
 
 def prune_stale_live_agents(live_agent_ids: List[str], db_path: Path = DB_PATH) -> int:
@@ -1380,6 +1385,7 @@ def fetch_agents(include_simulated: bool = False, db_path: Path = DB_PATH) -> Li
     out: List[Dict[str, Any]] = []
     for r in rows:
         d = dict(r)
+        d["last_keepalive"] = normalize_ts_to_timezone(d.get("last_keepalive"), d.get("timezone") or "Asia/Makassar")
         has_keepalive = bool(d.get("last_keepalive") and str(d.get("last_keepalive")).strip())
         is_on = str(d.get("wazuh_status", "")).strip().lower() == "active" and has_keepalive
         if str(d.get("wazuh_status", "")).strip().lower() == "active" and not has_keepalive:
@@ -1567,6 +1573,30 @@ ALLOWED_SERVICE_KEY_SCOPES = ("host_metrics_only", "collector_ingest")
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def normalize_ts_to_timezone(raw_ts: Optional[str], tz_name: str = "Asia/Makassar") -> Optional[str]:
+    """Mengonversi stempel waktu ISO/Wazuh (default UTC bila tanpa offset) ke timezone agent (default Asia/Makassar)."""
+    if raw_ts is None:
+        return None
+    clean = str(raw_ts).strip()
+    if not clean:
+        return None
+    iso_str = clean[:-1] + "+00:00" if clean.endswith(("Z", "z")) else clean
+    try:
+        dt = datetime.fromisoformat(iso_str)
+    except ValueError:
+        try:
+            dt = datetime.strptime(clean[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return clean
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        target_tz = ZoneInfo((tz_name or "Asia/Makassar").strip() or "Asia/Makassar")
+    except Exception:
+        target_tz = timezone(timedelta(hours=8))
+    return dt.astimezone(target_tz).replace(microsecond=0).isoformat()
 
 
 def _mask_prefix(prefix: str) -> str:

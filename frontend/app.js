@@ -451,11 +451,49 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-function formatCompactTime(isoStr) {
+const DEFAULT_DISPLAY_TZ = "Asia/Makassar";
+
+function formatTimestampInTz(isoStr, { tzName = DEFAULT_DISPLAY_TZ, compact = false, assumeUtcIfNaive = true } = {}) {
   if (!isoStr) return "";
-  const s = String(isoStr).replace("T", " ");
-  // Ambil MM-DD HH:mm dari YYYY-MM-DD HH:mm:ss
-  return s.length >= 16 ? s.slice(5, 16) : s;
+  let raw = String(isoStr).trim();
+  if (!raw) return "";
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(raw)) {
+    raw = raw.replace(" ", "T");
+  }
+  const hasTzSuffix = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const isoCandidate = (!hasTzSuffix && assumeUtcIfNaive && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw))
+    ? `${raw}Z`
+    : raw;
+  const dt = new Date(isoCandidate);
+  if (Number.isNaN(dt.getTime())) {
+    const clean = String(isoStr).replace("T", " ");
+    return compact ? (clean.length >= 16 ? clean.slice(5, 16) : clean) : clean.slice(0, 19);
+  }
+  try {
+    const formatted = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: tzName || DEFAULT_DISPLAY_TZ,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+      hour12: false,
+    }).format(dt);
+    return compact ? formatted.slice(5, 16) : formatted.slice(0, 19);
+  } catch (_e) {
+    const clean = String(isoStr).replace("T", " ");
+    return compact ? (clean.length >= 16 ? clean.slice(5, 16) : clean) : clean.slice(0, 19);
+  }
+}
+
+function formatCompactTime(isoStr, tzName = DEFAULT_DISPLAY_TZ, assumeUtcIfNaive = true) {
+  return formatTimestampInTz(isoStr, { tzName, compact: true, assumeUtcIfNaive });
+}
+
+function formatFullTime(isoStr, tzName = DEFAULT_DISPLAY_TZ, assumeUtcIfNaive = true) {
+  return formatTimestampInTz(isoStr, { tzName, compact: false, assumeUtcIfNaive });
 }
 
 // ============================================================================
@@ -1254,7 +1292,7 @@ function updateTimelineChart(items, forceUpdate = false) {
               return [
                 `Risiko : ${it.severity_level}`,
                 `Sumber : ${it.detection_source}`,
-                `Waktu  : ${it.window_start}`
+                `Waktu  : ${formatFullTime(it.window_start)}`
               ];
             }
           }
@@ -1356,7 +1394,7 @@ function populateFlyout(item) {
   const itemOs = String(item.os_type || "windows").toUpperCase();
   const itemBState = item.baseline_state_at_eval ? ` · Baseline:${item.baseline_state_at_eval}` : "";
   document.getElementById("insp-meta").textContent =
-    `${item.evaluation_id} · ${itemAgent} [${itemOs}] · ${item.user_id} (${item.profile_baseline || "-"})${itemBState} · ${item.window_start}`;
+    `${item.evaluation_id} · ${itemAgent} [${itemOs}] · ${item.user_id} (${item.profile_baseline || "-"})${itemBState} · ${formatFullTime(item.window_start) || item.window_start}`;
 
   const badge = document.getElementById("insp-badge");
   badge.className = sevBadgeClass(item.severity_level);
@@ -1572,7 +1610,7 @@ function renderForensicsTable() {
 
     tr.innerHTML = `
       <td class="text-slate-400">▸</td>
-      <td class="mono text-xs whitespace-nowrap text-slate-600">${escapeHtml((it.window_start || "").replace("T", " ").slice(0, 19))}</td>
+      <td class="mono text-xs whitespace-nowrap text-slate-600">${escapeHtml(formatFullTime(it.window_start))}</td>
       <td class="mono text-xs text-slate-700">${escapeHtml(it.host_assigned || "WIN-SIM-VM01")}</td>
       <td class="mono font-semibold link">${escapeHtml(it.user_id)}</td>
       <td class="max-w-[300px] truncate mono text-xs text-slate-700" title="${escapeHtml(desc)}">${escapeHtml(desc)}</td>
@@ -2316,8 +2354,9 @@ function updateFleetDetailHeader(ag) {
   if (wazuhEl) wazuhEl.innerHTML = wazuhStatusBadgeHtml(ag);
   if (baseEl) baseEl.innerHTML = baselineBadgeHtml(ag.baseline_status);
   if (metaEl) {
-    const ka = ag.last_keepalive ? String(ag.last_keepalive).replace("T", " ").slice(0, 19) : "Belum ada";
-    metaEl.textContent = `IP: ${ag.ip_address || "-"} · Grup: ${ag.group_name || "-"} · Zona: ${ag.timezone || "Asia/Makassar"} · Keepalive: ${ka}`;
+    const agTz = ag.timezone || DEFAULT_DISPLAY_TZ;
+    const ka = ag.last_keepalive ? formatFullTime(ag.last_keepalive, agTz, true) : "Belum ada";
+    metaEl.textContent = `IP: ${ag.ip_address || "-"} · Grup: ${ag.group_name || "-"} · Zona: ${agTz} · Keepalive: ${ka}`;
   }
   const delBtn = document.getElementById("btn-open-delete-agent");
   if (delBtn) {
@@ -2397,7 +2436,7 @@ async function fetchAgentFleet(syncWazuh = false, { silent = false } = {}) {
 
     const syncNote = document.getElementById("fleet-sync-note");
     if (syncNote && data.wazuh_sync && data.wazuh_sync.detail) {
-      const timeStr = new Date().toLocaleTimeString("id-ID", { hour12: false });
+      const timeStr = new Date().toLocaleTimeString("id-ID", { timeZone: DEFAULT_DISPLAY_TZ, hourCycle: "h23", hour12: false });
       const connected = Boolean(data.wazuh_sync.wazuh_connected);
       const badgeCls = connected
         ? (Number(data.wazuh_sync.synced_count || 0) > 0 ? "text-emerald-700" : "text-amber-700")
@@ -2416,8 +2455,9 @@ async function fetchAgentFleet(syncWazuh = false, { silent = false } = {}) {
           const online = isAgentOnline(ag);
           const cleanW = Number(ag.total_clean_windows || 0);
           const pct = ag.baseline_status === "MATURE" ? 100 : Math.min(100, Math.round((cleanW / 50) * 100));
+          const agTz = ag.timezone || DEFAULT_DISPLAY_TZ;
           const keepAliveTxt = ag.last_keepalive
-            ? `Keepalive: ${String(ag.last_keepalive).replace("T", " ").slice(0, 19)}`
+            ? `Keepalive: ${formatFullTime(ag.last_keepalive, agTz, true)}`
             : "Belum pernah mengirim keepalive";
           const card = document.createElement("div");
           card.className = online ? "agent-card" : "agent-card bg-slate-50/70 opacity-90";
