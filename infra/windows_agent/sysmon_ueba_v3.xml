@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sysmon Konfigurasi Ringan UEBA Sentinel v3.0 (Opsi W-1 · 18F Windows)
+  Target Channel : Microsoft-Windows-Sysmon/Operational
+  Cakupan EID    : 1 (ProcessCreate), 3 (NetworkConnect), 11 (FileCreate), 13 (RegistryEvent), 22 (DnsQuery)
+  Prinsip        : Rendah noise (filter OS/Defender/Wazuh/OpenSSH loopback), tinggi sinyal keamanan.
+-->
+<Sysmon schemaversion="4.50">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation>false</CheckRevocation>
+  <DnsLookup>false</DnsLookup>
+
+  <EventFiltering>
+    <!-- 1. ProcessCreate (EID 1): rekam proses user, saring noise daemon/AV/OS background -->
+    <RuleGroup name="UEBA_ProcessCreate_ExcludeNoise" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <Image condition="end with">\ossec-agent.exe</Image>
+        <Image condition="end with">\wazuh-agent.exe</Image>
+        <Image condition="end with">\manage_agents.exe</Image>
+        <Image condition="end with">\agent-auth.exe</Image>
+        <Image condition="end with">\MsMpEng.exe</Image>
+        <Image condition="end with">\NisSrv.exe</Image>
+        <Image condition="end with">\MpCmdRun.exe</Image>
+        <Image condition="end with">\SecurityHealthService.exe</Image>
+        <Image condition="end with">\SearchIndexer.exe</Image>
+        <Image condition="end with">\SearchProtocolHost.exe</Image>
+        <Image condition="end with">\SearchFilterHost.exe</Image>
+        <Image condition="end with">\CompatTelRunner.exe</Image>
+        <Image condition="end with">\TiWorker.exe</Image>
+        <Image condition="end with">\TrustedInstaller.exe</Image>
+        <Image condition="end with">\audiodg.exe</Image>
+        <Image condition="end with">\conhost.exe</Image>
+        <Image condition="end with">\backgroundTaskHost.exe</Image>
+        <Image condition="end with">\RuntimeBroker.exe</Image>
+        <Image condition="end with">\WmiPrvSE.exe</Image>
+        <Image condition="end with">\taskhostw.exe</Image>
+        <Image condition="end with">\dllhost.exe</Image>
+        <Image condition="end with">\sshd.exe</Image>
+        <Image condition="end with">\sftp-server.exe</Image>
+        <Image condition="begin with">C:\ProgramData\Microsoft\Windows Defender\</Image>
+        <Image condition="begin with">C:\Program Files (x86)\ossec-agent\</Image>
+        <Image condition="begin with">C:\Program Files\ossec-agent\</Image>
+        <Rule groupRelation="and">
+          <User condition="is">NT AUTHORITY\SYSTEM</User>
+          <Image condition="end with">\svchost.exe</Image>
+        </Rule>
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- 2. NetworkConnect (EID 3): rekam koneksi jaringan luar & CLI non-browser, saring loopback/AV/Wazuh -->
+    <RuleGroup name="UEBA_NetworkConnect_ExcludeNoise" groupRelation="or">
+      <NetworkConnect onmatch="exclude">
+        <DestinationIp condition="is">127.0.0.1</DestinationIp>
+        <DestinationIp condition="is">::1</DestinationIp>
+        <DestinationIp condition="begin with">169.254.</DestinationIp>
+        <Image condition="end with">\ossec-agent.exe</Image>
+        <Image condition="end with">\wazuh-agent.exe</Image>
+        <Image condition="end with">\MsMpEng.exe</Image>
+        <Image condition="end with">\NisSrv.exe</Image>
+        <Image condition="end with">\svchost.exe</Image>
+        <Image condition="end with">\sshd.exe</Image>
+        <Image condition="is">System</Image>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- 3. FileCreate (EID 11): tangkap staging workspace Shared/Restricted, direktori Temp/Public/Startup, serta skrip/arsip -->
+    <RuleGroup name="UEBA_FileCreate_IncludeTargets" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="begin with">C:\UEBA-Lab\Shared\</TargetFilename>
+        <TargetFilename condition="begin with">C:\UEBA-Lab\Restricted\</TargetFilename>
+        <TargetFilename condition="contains">\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+        <TargetFilename condition="contains">\Start Menu\Programs\Startup\</TargetFilename>
+        <TargetFilename condition="end with">.zip</TargetFilename>
+        <TargetFilename condition="end with">.7z</TargetFilename>
+        <TargetFilename condition="end with">.rar</TargetFilename>
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+        <TargetFilename condition="end with">.cmd</TargetFilename>
+        <TargetFilename condition="end with">.vbs</TargetFilename>
+        <TargetFilename condition="end with">.hta</TargetFilename>
+        <TargetFilename condition="end with">.exe</TargetFilename>
+      </FileCreate>
+    </RuleGroup>
+
+    <RuleGroup name="UEBA_FileCreate_ExcludeNoise" groupRelation="or">
+      <FileCreate onmatch="exclude">
+        <TargetFilename condition="end with">.pyc</TargetFilename>
+        <TargetFilename condition="contains">\__pycache__\</TargetFilename>
+        <TargetFilename condition="begin with">C:\ProgramData\UEBA-Sim\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Program Files (x86)\ossec-agent\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Program Files\ossec-agent\</TargetFilename>
+        <Image condition="end with">\ossec-agent.exe</Image>
+        <Image condition="end with">\MsMpEng.exe</Image>
+        <Image condition="end with">\TiWorker.exe</Image>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- 4. RegistryEvent (EID 13): perubahan persistence Run/RunOnce/Services/Winlogon -->
+    <RuleGroup name="UEBA_RegistryValueSet_IncludePersistence" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnce</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\</TargetObject>
+        <Rule groupRelation="and">
+          <TargetObject condition="contains">\CurrentControlSet\Services\</TargetObject>
+          <TargetObject condition="end with">\ImagePath</TargetObject>
+        </Rule>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- 5. DnsQuery (EID 22): pantau resolusi DNS non-OS/non-localhost -->
+    <RuleGroup name="UEBA_DnsQuery_ExcludeNoise" groupRelation="or">
+      <DnsQuery onmatch="exclude">
+        <QueryName condition="is">localhost</QueryName>
+        <QueryName condition="end with">.local</QueryName>
+        <QueryName condition="end with">.arpa</QueryName>
+        <QueryName condition="end with">.microsoft.com</QueryName>
+        <QueryName condition="end with">.windowsupdate.com</QueryName>
+        <QueryName condition="end with">.msftconnecttest.com</QueryName>
+        <Image condition="end with">\ossec-agent.exe</Image>
+        <Image condition="end with">\MsMpEng.exe</Image>
+        <Image condition="end with">\svchost.exe</Image>
+      </DnsQuery>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>

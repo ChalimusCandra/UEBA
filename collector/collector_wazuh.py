@@ -92,6 +92,7 @@ WINDOWS_SYSTEM_NOISE_USERS = {
     "umfd-1",
     "umfd-2",
     "trustedinstaller",
+    "sshd",
 }
 
 WINDOWS_BROWSERS = {
@@ -335,7 +336,25 @@ WINDOWS_IGNORE_TARGET_SUBSTRS = (
     "\\windows\\fonts\\",
     "\\program files\\ossec-agent\\",
     "\\program files (x86)\\ossec-agent\\",
+    "\\program files\\openssh\\",
+    "\\programdata\\ssh\\",
 )
+
+WINDOWS_PLUMBING_PROCS = {
+    "conhost.exe",
+    "sshd.exe",
+    "sshd-session.exe",
+    "sftp-server.exe",
+    "werfault.exe",
+    "dllhost.exe",
+    "backgroundtaskhost.exe",
+    "runtimebroker.exe",
+    "smartscreen.exe",
+    "ossec-agent.exe",
+    "wazuh-agent.exe",
+    "msmpeng.exe",
+    "nissrv.exe",
+}
 
 _LOOPBACK_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "-", ""}
 _TS_FRAC_RE = re.compile(r"(\.\d{6})\d+")
@@ -1180,6 +1199,9 @@ class CrossOSCollector:
         image_raw = str(ev.get("newProcessName") or ev.get("image") or "").strip()
         proc_name = Path(image_raw.replace("\\", "/")).name.lower() if image_raw else ""
         cmd_line = str(ev.get("commandLine") or image_raw or "").strip()
+        is_temp_win_early = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
+        if eid in {"4688", "1"} and proc_name in WINDOWS_PLUMBING_PROCS and not is_temp_win_early:
+            return
 
         bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
         if eid in {"4688", "1"} and proc_name:
