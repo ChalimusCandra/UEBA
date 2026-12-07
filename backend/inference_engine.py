@@ -375,7 +375,7 @@ class UEBAInferenceEngine:
             risk += 45.0 + min(30.0, (failed_val - 3) * 4.0)
             triggered_hi.append(failed_key)
         if not is_admin and priv_val >= 1:
-            risk += 50.0 + min(25.0, (priv_val - 1) * 10.0)
+            risk += 68.0 + min(20.0, (priv_val - 1) * 10.0)
             triggered_hi.append(priv_key)
         elif is_admin and priv_val >= 12:
             risk += 25.0

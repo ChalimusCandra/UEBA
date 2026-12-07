@@ -225,14 +225,36 @@ LINUX_IGNORE_TARGET_PREFIXES = (
     "/etc/login.defs",
     "/etc/gitconfig",
     "/etc/python",
+    "/etc/apt/",
+    "/etc/dpkg/",
+    "/etc/gnupg/",
     "/var/cache/",
     "/var/lib/apt/",
     "/var/lib/dpkg/",
+    "/var/lib/command-not-found",
+    "/var/lib/update-notifier/",
+    "/var/log/apt/",
     "/var/log/lastlog",
     "/tmp/ssh-",
 )
 
-# Biner sistem / PAM / systemd / login-init yang tidak dianggap perintah interaktif user
+# Direktori biner helper internal OS/systemd/APT/dpkg yang tidak dihitung sebagai aktivitas interaktif user
+LINUX_SYSTEM_HELPER_EXE_PREFIXES = (
+    "/usr/lib/systemd/",
+    "/lib/systemd/",
+    "/usr/lib/apt/",
+    "/usr/libexec/apt/",
+    "/usr/lib/dpkg/",
+    "/usr/libexec/dpkg/",
+    "/usr/lib/gnupg/",
+    "/usr/lib/update-notifier/",
+    "/usr/lib/command-not-found",
+    "/usr/lib/ubuntu-advantage/",
+    "/usr/lib/ubuntu-release-upgrader/",
+    "/usr/lib/openssh/",
+)
+
+# Biner sistem / PAM / systemd / login-init / APT internal yang tidak dianggap perintah interaktif user
 LINUX_PLUMBING_BINARIES = {
     "sleep",
     "dirname",
@@ -254,6 +276,18 @@ LINUX_PLUMBING_BINARIES = {
     "dbus-daemon",
     "dbus-launch",
     "gpg-agent",
+    "gpgv",
+    "dpkg-query",
+    "dpkg-architecture",
+    "dpkg-divert",
+    "apt-key",
+    "apt-helper",
+    "appstreamcli",
+    "cnf-update-db",
+    "update-command-not-found",
+    "deb-systemd-helper",
+    "needrestart",
+    "gdbus",
     "run-parts",
     "motd-news",
     "landscape-sysinfo",
@@ -340,6 +374,8 @@ _PAM_SUDO_AUTH_FAIL_RE = re.compile(
 )
 _AUDIT_AUID_RE = re.compile(r'\bauid=(\d+)|AUID="([^"]+)"')
 _AUDIT_KEY_RE = re.compile(r'\bkey="([^"]+)"')
+_AUDIT_PID_RE = re.compile(r"\bpid=(\d+)")
+_AUDIT_PPID_RE = re.compile(r"\bppid=(\d+)")
 _AUDIT_PROCTITLE_RE = re.compile(r"\bproctitle=([0-9a-fA-F]+)")
 _ENCODED_CMD_RE = re.compile(
     r"(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[A-Za-z0-9+/=]{12,}",
@@ -709,6 +745,31 @@ class CrossOSCollector:
             k: WindowBucket.from_dict(v)
             for k, v in self.state.get("open_buckets", {}).items()
         }
+        # Melacak PID sementara (TTL 120s) untuk proses induk paket/MOTD internal agar cucu helpernya tidak membanjiri telemetri
+        self._noise_parent_pids: Dict[Tuple[str, str], float] = {}
+
+    def _track_noise_parent_pid(self, agent_id: str, pid: str, event_ts: float, ttl_sec: float = 120.0) -> None:
+        if not pid or pid == "0":
+            return
+        stale = [k for k, exp in self._noise_parent_pids.items() if event_ts > exp or (exp - event_ts) > 300.0]
+        for k in stale:
+            self._noise_parent_pids.pop(k, None)
+        if len(self._noise_parent_pids) >= 2048:
+            oldest = next(iter(self._noise_parent_pids))
+            self._noise_parent_pids.pop(oldest, None)
+        self._noise_parent_pids[(agent_id, pid)] = event_ts + ttl_sec
+
+    def _is_noise_descendant_pid(self, agent_id: str, ppid: str, event_ts: float) -> bool:
+        if not ppid or ppid == "0" or ppid == "1":
+            return False
+        key = (agent_id, ppid)
+        exp = self._noise_parent_pids.get(key)
+        if exp is None:
+            return False
+        if event_ts > exp or (exp - event_ts) > 300.0:
+            self._noise_parent_pids.pop(key, None)
+            return False
+        return True
 
     def _default_state(self) -> Dict[str, Any]:
         return {
@@ -850,8 +911,19 @@ class CrossOSCollector:
 
             cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower().strip('":\' ')
             cmd_lower = cmd_line.lower()
+            pid = str(audit.get("pid") or "").strip()
+            if not pid:
+                mpid = _AUDIT_PID_RE.search(full_log)
+                if mpid:
+                    pid = mpid.group(1)
+            ppid = str(audit.get("ppid") or "").strip()
+            if not ppid:
+                mppid = _AUDIT_PPID_RE.search(full_log)
+                if mppid:
+                    ppid = mppid.group(1)
+            event_ts = dt_local.timestamp()
 
-            # Abaikan proses inisialisasi sesi OS/PAM/systemd/MOTD (kecuali bila berjalan dari /tmp atau /dev/shm)
+            # Abaikan proses inisialisasi sesi OS/PAM/systemd/MOTD/APT (kecuali bila berjalan dari /tmp atau /dev/shm)
             is_temp_path = exe.startswith(LINUX_TEMP_EXEC_PREFIXES) or (
                 "/etc/update-motd.d" not in cmd_lower
                 and any(
@@ -859,20 +931,40 @@ class CrossOSCollector:
                     for p in LINUX_TEMP_EXEC_PREFIXES
                 )
             )
-            is_systemd_helper = exe.startswith(("/usr/lib/systemd/", "/lib/systemd/")) or (
+            has_security_signal = (
+                is_temp_path
+                or audit_key not in {"", "ueba_exec"}
+                or _OBFUSCATED_LINUX_RE.search(cmd_line) is not None
+                or any(sp in cmd_lower for sp in LINUX_SENSITIVE_PATHS)
+                or any(pp in cmd_lower for pp in LINUX_PERSIST_PATHS)
+            )
+            is_systemd_helper = exe.startswith(LINUX_SYSTEM_HELPER_EXE_PREFIXES) or (
                 cmd_base == "systemctl" and "--user" in cmd_lower.split()
             )
-            is_motd_helper = "/etc/update-motd.d" in cmd_lower or (
-                cmd_base == "uname"
-                and cmd_lower.strip() in {"uname -r", "uname -m", "uname -o", "uname -s", "uname -v", "uname -p", "uname -i", "uname -n"}
+            is_motd_helper = (
+                "/etc/update-motd.d" in cmd_lower
+                or cmd_lower.strip() == "grep -c ^processor /proc/cpuinfo"
+                or (
+                    cmd_base == "uname"
+                    and cmd_lower.strip() in {"uname -r", "uname -m", "uname -o", "uname -s", "uname -v", "uname -p", "uname -i", "uname -n"}
+                )
             )
+            if not has_security_signal and self._is_noise_descendant_pid(agent_id, ppid, event_ts):
+                self._track_noise_parent_pid(agent_id, pid, event_ts)
+                return
             if not is_temp_path and (
                 is_systemd_helper
                 or is_motd_helper
                 or cmd_base in LINUX_PLUMBING_BINARIES
                 or cmd_base.startswith(("sshd", "systemd", "(systemd", "(sd-pam"))
             ):
+                if is_motd_helper and not has_security_signal:
+                    self._track_noise_parent_pid(agent_id, pid, event_ts)
                 return
+            if not has_security_signal and cmd_base in {"apt-get", "apt"} and any(
+                tok in cmd_lower.split() for tok in ("update", "upgrade")
+            ):
+                self._track_noise_parent_pid(agent_id, pid, event_ts)
 
             # Abaikan event watch OS internal (mis. sudo/sshd/systemd membaca /etc/shadow atau /etc/sudoers)
             if audit_key == "ueba_sensitive" and cmd_base in LINUX_AUTH_PAM_BINARIES:
@@ -1031,11 +1123,16 @@ class CrossOSCollector:
                     return
                 cmd_part = ok_sudo_m.group("cmd").strip()
                 bucket = self._get_bucket(agent_id, "linux", actor, dt_local)
-                bucket.add_time(dt_local, self.biz_range)
-                bucket.sudo_exec_count += 1
-                bucket.auth_sudo_times.append(int(dt_local.timestamp()))
                 if rule_id:
                     bucket.add_unique(bucket.triggered_rules, rule_id)
+                ts_sec = int(dt_local.timestamp())
+                sudo_auth_dedup = f"sudo_auth:{ts_sec // 2}:{cmd_part.lower()[:60]}"
+                if sudo_auth_dedup in bucket.dedup_keys:
+                    return
+                bucket.dedup_keys.append(sudo_auth_dedup)
+                bucket.add_time(dt_local, self.biz_range)
+                bucket.sudo_exec_count += 1
+                bucket.auth_sudo_times.append(ts_sec)
                 cmd_base = Path(cmd_part.split(" ", 1)[0]).name.lower()
                 if cmd_base:
                     bucket.add_unique(bucket.commands_or_procs, cmd_base)

@@ -302,7 +302,7 @@
         "technique_id": "T1548.003",
         "name": "Sudo and Sudo Caching",
         "tactic": "Privilege Escalation",
-        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "5403", "5404", "5405"]
+        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "5404", "5405"]
       },
       {
         "technique_id": "T1003.008",

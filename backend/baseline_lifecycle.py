@@ -13,7 +13,7 @@ import numpy as np
 from backend.database import DB_PATH, _db_lock, get_connection
 
 CRITICAL_WAZUH_RULES = {
-    "5403", "5404", "5405", "5551", "5712", "5763",
+    "5404", "5405", "5551", "5712", "5763",
     "60109", "60122", "92032", "92039", "92041",
 }
 
