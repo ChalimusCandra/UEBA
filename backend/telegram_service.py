@@ -189,6 +189,10 @@ class TelegramTwoWayBot:
     def stop(self) -> None:
         self._stop_event.set()
 
+    @staticmethod
+    def _auth_headers() -> Dict[str, str]:
+        return {"X-API-Key": get_expected_api_key()}
+
     def _handle_command(self, token: str, chat_id: str, text: str) -> None:
         cmd_parts = text.strip().split()
         if not cmd_parts:
@@ -199,7 +203,7 @@ class TelegramTwoWayBot:
             reply = (
                 "<b>UEBA Wazuh — Panduan Perintah Bot SOC</b>\n\n"
                 "<b>Pemantauan</b>\n"
-                "<code>/status &lt;user_id&gt;</code> — Cek profil risiko akun (contoh: <code>/status user_02</code>)\n"
+                "<code>/status &lt;user_id&gt; [agent_id]</code> — Cek profil risiko akun (contoh: <code>/status lin_user03</code> atau <code>/status user_02</code>)\n"
                 "<code>/alerts</code> — Tampilkan 5 peringatan terbaru\n\n"
                 "<b>Tindak Lanjut Alert</b>\n"
                 "<code>/ack &lt;id&gt; [catatan]</code> — Ubah status ke Dalam Investigasi\n"
@@ -244,7 +248,7 @@ class TelegramTwoWayBot:
             try:
                 r = requests.patch(
                     f"{self.api_base_url}/api/v1/events/{ev_id}/triage",
-                    headers={"X-API-Key": get_expected_api_key()},
+                    headers=self._auth_headers(),
                     json={
                         "triage_status": target_status,
                         "analyst_notes": note,
@@ -298,7 +302,7 @@ class TelegramTwoWayBot:
             try:
                 r = requests.patch(
                     f"{self.api_base_url}/api/v1/alerts/{aid}/triage",
-                    headers={"X-API-Key": get_expected_api_key()},
+                    headers=self._auth_headers(),
                     json={
                         "triage_status": target_status,
                         "analyst_notes": note,
@@ -335,33 +339,52 @@ class TelegramTwoWayBot:
                 send_telegram_message(
                     token,
                     chat_id,
-                    "Format perintah: <code>/status user_01</code> s/d <code>/status user_05</code>",
+                    "Format perintah: <code>/status &lt;user_id&gt; [agent_id]</code>\n"
+                    "Contoh: <code>/status lin_user03</code> atau <code>/status user_01</code>",
                 )
                 return
             uid = cmd_parts[1].strip().lower()
+            target_agent = cmd_parts[2].strip() if len(cmd_parts) >= 3 else None
+            params = {"agent_id": target_agent} if target_agent else None
             try:
-                r = requests.get(f"{self.api_base_url}/api/v1/users/{uid}/history", timeout=3.0)
+                r = requests.get(
+                    f"{self.api_base_url}/api/v1/users/{uid}/history",
+                    headers=self._auth_headers(),
+                    params=params,
+                    timeout=3.0,
+                )
                 if r.status_code == 404:
                     send_telegram_message(token, chat_id, f"Akun <code>{_esc(uid)}</code> tidak ditemukan.")
                     return
+                if r.status_code != 200:
+                    send_telegram_message(
+                        token,
+                        chat_id,
+                        f"Gagal mengambil profil <code>{_esc(uid)}</code> (HTTP {r.status_code}).",
+                    )
+                    return
                 data = r.json()
-                prof = data["profile"]
-                hist = data["history"]
+                prof = data.get("profile") or {}
+                hist = data.get("history") or []
                 latest = hist[0] if hist else None
+                b_stat = prof.get("baseline_status", "NEW")
+                clean_w = int(prof.get("clean_window_count", 0) or 0)
+                quar_w = int(prof.get("quarantined_window_count", 0) or 0)
                 msg = (
-                    f"<b>Profil Risiko Akun — {_esc(prof['user_id'])}</b>\n\n"
-                    f"<b>Profil</b>      : <code>{_esc(prof['profile_baseline'])}</code>\n"
-                    f"<b>Host</b>        : <code>{_esc(prof['host_assigned'])}</code>\n"
-                    f"<b>Status Akun</b> : <b>{_esc(prof['account_status'])}</b>\n"
-                    f"<b>Skor Risiko</b> : <b>{float(prof['latest_risk_score']):.2f} / 100</b>\n"
+                    f"<b>Profil Risiko Akun — {_esc(prof.get('user_id', uid))}</b>\n\n"
+                    f"<b>Profil</b>      : <code>{_esc(prof.get('profile_baseline', '-'))}</code>\n"
+                    f"<b>Host</b>        : <code>{_esc(prof.get('agent_id') or prof.get('host_assigned') or '-')}</code>\n"
+                    f"<b>Status Akun</b> : <b>{_esc(prof.get('account_status', 'NORMAL'))}</b>\n"
+                    f"<b>Baseline</b>    : <code>{_esc(b_stat)}</code> (Clean: {clean_w} | Karantina: {quar_w})\n"
+                    f"<b>Skor Risiko</b> : <b>{float(prof.get('latest_risk_score', 0.0) or 0.0):.2f} / 100</b>\n"
                 )
                 if latest:
                     msg += (
                         f"\n<b>Evaluasi Terakhir</b>\n"
-                        f"<b>Event ID</b> : <code>{_esc(latest['evaluation_id'])}</code>\n"
-                        f"<b>Level</b>    : <b>{_esc(latest['severity_level'])}</b> ({_esc(latest.get('triage_status', 'AUTO_CLEARED'))})\n"
-                        f"<b>Deteksi</b>  : <code>{_esc(latest['detection_source'])}</code>\n"
-                        f"<b>Rincian</b>  : IF <code>{_esc(latest['if_risk_score'])}</code> | XGB <code>{_esc(latest['xgb_risk_score'])}</code>"
+                        f"<b>Event ID</b> : <code>{_esc(latest.get('evaluation_id', '-'))}</code>\n"
+                        f"<b>Level</b>    : <b>{_esc(latest.get('severity_level', '-'))}</b> ({_esc(latest.get('triage_status', 'AUTO_CLEARED'))})\n"
+                        f"<b>Deteksi</b>  : <code>{_esc(latest.get('detection_source', '-'))}</code>\n"
+                        f"<b>Rincian</b>  : IF <code>{_esc(latest.get('if_risk_score', '-'))}</code> | XGB <code>{_esc(latest.get('xgb_risk_score', '-'))}</code>"
                     )
                 send_telegram_message(token, chat_id, msg)
             except Exception as e:
@@ -369,7 +392,14 @@ class TelegramTwoWayBot:
 
         elif cmd == "/alerts":
             try:
-                r = requests.get(f"{self.api_base_url}/api/v1/alerts/recent?limit=5", timeout=3.0)
+                r = requests.get(
+                    f"{self.api_base_url}/api/v1/alerts/recent?limit=5",
+                    headers=self._auth_headers(),
+                    timeout=3.0,
+                )
+                if r.status_code != 200:
+                    send_telegram_message(token, chat_id, f"Gagal mengambil daftar alert (HTTP {r.status_code}).")
+                    return
                 alerts = r.json().get("alerts", [])
                 if not alerts:
                     send_telegram_message(token, chat_id, "Belum ada peringatan insiden yang tercatat.")
@@ -377,8 +407,9 @@ class TelegramTwoWayBot:
                 lines = ["<b>5 Peringatan Insiden Terbaru</b>\n"]
                 for a in alerts:
                     triage = a.get("triage_status", "UNREVIEWED")
+                    ag_id = a.get("agent_id") or "-"
                     lines.append(
-                        f"- <b>#{a['alert_id']}</b> <code>{_esc(a['user_id'])}</code> · "
+                        f"- <b>#{a['alert_id']}</b> <code>{_esc(ag_id)}/{_esc(a['user_id'])}</code> · "
                         f"<b>{_esc(a['severity_level'])}</b> ({float(a['risk_score']):.1f}) · "
                         f"Status: <code>{_esc(triage)}</code>"
                     )
