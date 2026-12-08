@@ -9,6 +9,7 @@ TAHAP 1 (v3.0): Lapisan Persistensi SQLite Multi-Agent (5 Tabel Relasional)
 
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 import threading
@@ -16,7 +17,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 import pandas as pd
 
@@ -1417,14 +1418,15 @@ def fetch_agents(include_simulated: bool = False, db_path: Path = DB_PATH) -> Li
     out: List[Dict[str, Any]] = []
     for r in rows:
         d = dict(r)
-        d["last_keepalive"] = normalize_ts_to_timezone(d.get("last_keepalive"), d.get("timezone") or "Asia/Makassar")
-        has_keepalive = bool(d.get("last_keepalive") and str(d.get("last_keepalive")).strip())
-        is_on = str(d.get("wazuh_status", "")).strip().lower() == "active" and has_keepalive
-        if str(d.get("wazuh_status", "")).strip().lower() == "active" and not has_keepalive:
-            d["wazuh_status"] = "never_connected"
+        raw_ka = d.get("last_keepalive")
+        d["last_keepalive"] = normalize_ts_to_timezone(raw_ka, d.get("timezone") or "Asia/Makassar")
+        effective_status, is_on, ka_age = resolve_live_agent_status(d.get("wazuh_status"), raw_ka)
+        d["wazuh_status"] = effective_status
         d["is_online"] = is_on
         d["power_state"] = "ON" if is_on else "OFF"
+        d["keepalive_age_seconds"] = ka_age
         out.append(d)
+    out.sort(key=lambda a: (0 if a["is_online"] else 1, str(a.get("agent_id") or "")))
     return out
 
 
@@ -1603,12 +1605,19 @@ def fetch_recent_alerts(limit: int = 20, agent_id: Optional[str] = None, db_path
 ALLOWED_SERVICE_KEY_SCOPES = ("host_metrics_only", "collector_ingest")
 
 
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+DEFAULT_AGENT_KEEPALIVE_STALE_SECONDS = 90
 
 
-def normalize_ts_to_timezone(raw_ts: Optional[str], tz_name: str = "Asia/Makassar") -> Optional[str]:
-    """Mengonversi stempel waktu ISO/Wazuh (default UTC bila tanpa offset) ke timezone agent (default Asia/Makassar)."""
+def get_keepalive_stale_seconds() -> int:
+    """Ambang batas kedaluwarsa heartbeat agent Wazuh (detik) agar VM mati cepat terdeteksi OFF."""
+    raw = os.getenv("UEBA_AGENT_KEEPALIVE_STALE_SECONDS", str(DEFAULT_AGENT_KEEPALIVE_STALE_SECONDS)).strip()
+    try:
+        return max(30, int(raw))
+    except ValueError:
+        return DEFAULT_AGENT_KEEPALIVE_STALE_SECONDS
+
+
+def _parse_ts_utc(raw_ts: Optional[str]) -> Optional[datetime]:
     if raw_ts is None:
         return None
     clean = str(raw_ts).strip()
@@ -1621,9 +1630,52 @@ def normalize_ts_to_timezone(raw_ts: Optional[str], tz_name: str = "Asia/Makassa
         try:
             dt = datetime.strptime(clean[:19], "%Y-%m-%d %H:%M:%S")
         except ValueError:
-            return clean
+            return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def resolve_live_agent_status(
+    raw_status: Optional[str],
+    last_keepalive: Optional[str],
+    stale_seconds: Optional[int] = None,
+    now_utc: Optional[datetime] = None,
+) -> Tuple[str, bool, Optional[int]]:
+    """
+    Menentukan status efektif agent (status, is_online, keepalive_age_seconds)
+    dengan memvalidasi kesegaran timestamp lastKeepAlive, tidak sekadar string
+    'active' dari Wazuh Manager (yang baru timeout setelah 15 menit).
+    """
+    status = str(raw_status or "disconnected").strip().lower() or "disconnected"
+    ka_dt = _parse_ts_utc(last_keepalive)
+    ref_now = now_utc.astimezone(timezone.utc) if now_utc is not None else datetime.now(timezone.utc)
+    ka_age = int(max(0.0, (ref_now - ka_dt).total_seconds())) if ka_dt is not None else None
+    threshold = max(30, int(stale_seconds)) if stale_seconds is not None else get_keepalive_stale_seconds()
+
+    if status == "active":
+        if ka_dt is None:
+            return "never_connected", False, None
+        if ka_age is not None and ka_age > threshold:
+            return "disconnected", False, ka_age
+        return "active", True, ka_age
+    return status, False, ka_age
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def normalize_ts_to_timezone(raw_ts: Optional[str], tz_name: str = "Asia/Makassar") -> Optional[str]:
+    """Mengonversi stempel waktu ISO/Wazuh (default UTC bila tanpa offset) ke timezone agent (default Asia/Makassar)."""
+    if raw_ts is None:
+        return None
+    clean = str(raw_ts).strip()
+    if not clean:
+        return None
+    dt = _parse_ts_utc(clean)
+    if dt is None:
+        return clean
     try:
         target_tz = ZoneInfo((tz_name or "Asia/Makassar").strip() or "Asia/Makassar")
     except Exception:
@@ -2112,8 +2164,7 @@ def get_agent_deletion_preview(
         if row is None:
             return None
         d = dict(row)
-        has_keepalive = bool(d.get("last_keepalive") and str(d.get("last_keepalive")).strip())
-        is_online = str(d.get("wazuh_status", "")).strip().lower() == "active" and has_keepalive
+        effective_status, is_online, ka_age = resolve_live_agent_status(d.get("wazuh_status"), d.get("last_keepalive"))
         users_cnt = int(conn.execute("SELECT COUNT(*) FROM users_profile WHERE agent_id = ?", (clean_id,)).fetchone()[0])
         evals_cnt = int(conn.execute("SELECT COUNT(*) FROM telemetry_evaluations WHERE agent_id = ?", (clean_id,)).fetchone()[0])
         alerts_cnt = int(
@@ -2129,8 +2180,9 @@ def get_agent_deletion_preview(
         "agent_id": d["agent_id"],
         "os_type": d.get("os_type", "windows"),
         "agent_source": d.get("agent_source", "wazuh_live"),
-        "wazuh_status": d.get("wazuh_status", "disconnected"),
+        "wazuh_status": effective_status,
         "is_online": is_online,
+        "keepalive_age_seconds": ka_age,
         "is_protected": is_protected,
         "users_count": users_cnt,
         "evaluations_count": evals_cnt,

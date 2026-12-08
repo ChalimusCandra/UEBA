@@ -13,7 +13,7 @@ import requests
 import urllib3
 from dotenv import load_dotenv
 
-from backend.database import DB_PATH, prune_stale_live_agents, upsert_agent
+from backend.database import DB_PATH, prune_stale_live_agents, resolve_live_agent_status, upsert_agent
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -144,10 +144,12 @@ class WazuhAPIConnector:
                 default_grp = "macos-group" if os_t == "macos" else ("linux-group" if os_t == "linux" else "windows-group")
                 grp_name = str(groups[0]) if isinstance(groups, list) and groups else default_grp
                 ip_addr = str(ag.get("ip") or ag.get("registerIP") or "127.0.0.1")
-                status = str(ag.get("status") or "disconnected").lower()
+                raw_status = str(ag.get("status") or "disconnected").lower()
                 keepalive = ag.get("lastKeepAlive")
+                keepalive_str = str(keepalive) if keepalive else None
+                status, is_on, _ = resolve_live_agent_status(raw_status, keepalive_str)
 
-                if status == "active":
+                if is_on:
                     online_count += 1
                 else:
                     offline_count += 1
@@ -159,7 +161,7 @@ class WazuhAPIConnector:
                     ip_address=ip_addr,
                     group_name=grp_name,
                     wazuh_status=status,
-                    last_keepalive=str(keepalive) if keepalive else None,
+                    last_keepalive=keepalive_str,
                     agent_source="wazuh_live",
                     db_path=db_path,
                 )
@@ -298,7 +300,11 @@ class WazuhAPIConnector:
                     break
 
                 ag_name = str(ag.get("name") or num_id).strip()
-                ag_status = str(ag.get("status") or "disconnected").lower()
+                ag_keepalive = ag.get("lastKeepAlive")
+                ag_status, ag_online, _ = resolve_live_agent_status(
+                    ag.get("status"),
+                    str(ag_keepalive) if ag_keepalive else None,
+                )
                 ag_ip = str(ag.get("ip") or ag.get("registerIP") or "127.0.0.1")
                 groups = ag.get("group") or []
                 os_family = self._normalize_os(ag.get("os") or {}, groups=groups if isinstance(groups, list) else [])
@@ -352,6 +358,7 @@ class WazuhAPIConnector:
                         "agent_name": ag_name,
                         "ip_address": ag_ip,
                         "wazuh_status": ag_status,
+                        "is_online": ag_online,
                         "os_family": os_family,
                         "os_label": os_label,
                         "architecture": sys_os.get("architecture") or os_raw.get("arch"),

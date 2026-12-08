@@ -2274,23 +2274,27 @@ function isDummyOrSeedAgent(ag) {
   return false;
 }
 
-function isAgentOnline(agOrStatus) {
-  if (typeof agOrStatus === "object" && agOrStatus !== null) {
-    const st = String(agOrStatus.wazuh_status || "").trim().toLowerCase();
-    const hasKeepalive = Boolean(agOrStatus.last_keepalive && String(agOrStatus.last_keepalive).trim());
-    if (!hasKeepalive) return false;
-    if (agOrStatus.is_online !== undefined) return Boolean(agOrStatus.is_online) && st === "active";
-    return st === "active";
+function resolveEffectiveWazuhStatus(agOrStatus) {
+  const isObj = typeof agOrStatus === "object" && agOrStatus !== null;
+  const rawStatus = isObj ? agOrStatus.wazuh_status : agOrStatus;
+  let s = String(rawStatus || "disconnected").trim().toLowerCase() || "disconnected";
+  if (!isObj) return s;
+
+  const hasKeepalive = Boolean(agOrStatus.last_keepalive && String(agOrStatus.last_keepalive).trim());
+  if (s === "active" && !hasKeepalive) return "never_connected";
+  if (s === "active" && agOrStatus.is_online === false) return "disconnected";
+  if (s === "active" && agOrStatus.keepalive_age_seconds != null && Number(agOrStatus.keepalive_age_seconds) > 90) {
+    return "disconnected";
   }
-  return String(agOrStatus || "").trim().toLowerCase() === "active";
+  return s;
+}
+
+function isAgentOnline(agOrStatus) {
+  return resolveEffectiveWazuhStatus(agOrStatus) === "active";
 }
 
 function wazuhStatusBadgeHtml(agOrStatus) {
-  const isObj = typeof agOrStatus === "object" && agOrStatus !== null;
-  const rawStatus = isObj ? agOrStatus.wazuh_status : agOrStatus;
-  const hasKeepalive = isObj ? Boolean(agOrStatus.last_keepalive && String(agOrStatus.last_keepalive).trim()) : true;
-  let s = String(rawStatus || "disconnected").trim().toLowerCase();
-  if (s === "active" && !hasKeepalive) s = "never_connected";
+  const s = resolveEffectiveWazuhStatus(agOrStatus);
 
   if (s === "active") {
     return `<span class="sev sev-normal"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>ON · Active</span>`;
@@ -3679,7 +3683,7 @@ function renderWazuhObservability(obs) {
     return;
   }
   tbody.innerHTML = agents.map(ag => {
-    const isOnline = ag.wazuh_status === "active";
+    const isOnline = ag.is_online !== undefined ? Boolean(ag.is_online) : ag.wazuh_status === "active";
     const statusPill = isOnline
       ? `<span class="sev sev-normal">ON</span>`
       : `<span class="sev border-slate-200 bg-slate-100 text-slate-500">OFF</span>`;
