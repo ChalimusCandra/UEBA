@@ -54,6 +54,37 @@ jobs:
               sudo systemctl daemon-reload || true
               sudo systemctl restart ueba-collector || true
             fi
+            WAZUH_SYNCED=0
+            if sudo test -d /var/ossec/etc/shared; then
+              sync_wazuh_conf() {
+                local grp="$1"
+                local src="$2"
+                local dst="/var/ossec/etc/shared/${grp}/agent.conf"
+                [ -f "$src" ] || return 0
+                if sudo test ! -d "/var/ossec/etc/shared/${grp}"; then
+                  sudo /var/ossec/bin/agent_groups -a -g "$grp" -q >/dev/null 2>&1 || true
+                  sudo mkdir -p "/var/ossec/etc/shared/${grp}"
+                fi
+                if sudo test ! -f "$dst" || ! sudo diff -u "$dst" "$src"; then
+                  echo "[CI/CD] Updating ${dst} from ${src}..."
+                  sudo cp "$src" "$dst"
+                  sudo chown wazuh:wazuh "$dst"
+                  sudo chmod 660 "$dst"
+                  WAZUH_SYNCED=1
+                else
+                  echo "[CI/CD] ${dst} already up to date."
+                fi
+              }
+              sync_wazuh_conf "windows-group" "/opt/ueba-wazuh-system/infra/wazuh_manager/windows_agent.conf"
+              sync_wazuh_conf "linux-group" "/opt/ueba-wazuh-system/infra/wazuh_manager/linux_agent.conf"
+              if [ "$WAZUH_SYNCED" -eq 1 ]; then
+                echo "[CI/CD] Restarting wazuh-manager..."
+                if ! sudo systemctl restart wazuh-manager || ! sudo systemctl is-active --quiet wazuh-manager; then
+                  sudo journalctl -u wazuh-manager -n 20 --no-pager || true
+                  exit 1
+                fi
+              fi
+            fi
             for i in $(seq 1 15); do
               if RESP=$(curl -fsS http://127.0.0.1:8000/api/v1/health 2>/dev/null); then
                 echo "${RESP:0:300}"
