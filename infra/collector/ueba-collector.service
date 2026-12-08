@@ -9,7 +9,7 @@ User=root
 WorkingDirectory=/opt/ueba-wazuh-system
 Environment=TZ=Asia/Makassar
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 /opt/ueba-wazuh-system/collector/collector_wazuh.py --daemon --interval 120 --include-current-hour --local-file /var/ossec/logs/archives/archives.json --api-url http://127.0.0.1:8000 --exclude-users lin-azure-01,uid_1000,azureuser
+ExecStart=/usr/bin/python3 /opt/ueba-wazuh-system/collector/collector_wazuh.py --daemon --interval 120 --include-current-hour --local-file /var/ossec/logs/archives/archives.json --api-url http://127.0.0.1:8000 --exclude-users lin-azure-01,uid_1000,azureuser,vboxuser
 Restart=always
 RestartSec=10
 MemoryMax=64M

@@ -1084,6 +1084,38 @@ def save_evaluation_record(
     return effective_eval_id
 
 
+def get_latest_alert_for_evaluation(
+    evaluation_id: str,
+    db_path: Path = DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    with _db_lock, get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT alert_id, severity_level, risk_score, triage_status
+            FROM incident_alerts
+            WHERE evaluation_id = ?
+            ORDER BY alert_id DESC
+            LIMIT 1
+            """,
+            (evaluation_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def refresh_existing_alert_snapshot(
+    alert_id: int,
+    risk_score: float,
+    message_preview: str,
+    db_path: Path = DB_PATH,
+) -> None:
+    with _db_lock, get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE incident_alerts SET risk_score = ?, message_preview = ? WHERE alert_id = ?",
+            (risk_score, message_preview, alert_id),
+        )
+        conn.commit()
+
+
 def insert_alert_record(
     evaluation_id: str,
     user_id: str,

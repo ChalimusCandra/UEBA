@@ -59,9 +59,11 @@ from backend.database import (
     fetch_user_history,
     fetch_users_profiles,
     get_agent_deletion_preview,
+    get_latest_alert_for_evaluation,
     insert_alert_record,
     insert_audit_log,
     list_service_api_keys,
+    refresh_existing_alert_snapshot,
     reset_to_baseline,
     revoke_service_api_key,
     rotate_service_api_key,
@@ -794,30 +796,54 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     )
 
     should_alert = payload.trigger_alert and ens_sev in {"CRITICAL", "WARNING"}
+    sev_rank = {"NORMAL": 0, "NOTICE": 1, "WARNING": 2, "CRITICAL": 3}
 
     if should_alert:
-        alert_id = insert_alert_record(
-            evaluation_id=effective_eval_id,
-            agent_id=agent_id,
-            user_id=payload.user_id,
-            severity_level=ens_sev,
-            risk_score=ens_score,
-            delivery_status="DISPATCHED_ASYNC",
-            message_preview=f"[{ens_sev}] {agent_id}/{payload.user_id} ({ens_score:.2f})",
-            db_path=DB_PATH,
+        existing_alert = get_latest_alert_for_evaluation(effective_eval_id, db_path=DB_PATH)
+        already_same_or_higher = (
+            existing_alert is not None
+            and sev_rank.get(str(existing_alert.get("severity_level", "")).upper(), 0) >= sev_rank.get(ens_sev, 0)
         )
-        msg_text = format_critical_alert_message(
-            user_id=payload.user_id,
-            profile_baseline=payload.profile_baseline,
-            host=agent_id,
-            pred=pred,
-            forensic=forensic_dict,
-            mitre_techniques=mitre_techniques,
-            alert_id=alert_id,
-        )
-        update_alert_preview(alert_id, msg_text[:300], db_path=DB_PATH)
-        background_tasks.add_task(dispatch_alert_background, alert_id, msg_text)
-        telegram_status = "DISPATCHED_ASYNC"
+        if already_same_or_higher:
+            msg_text = format_critical_alert_message(
+                user_id=payload.user_id,
+                profile_baseline=payload.profile_baseline,
+                host=agent_id,
+                pred=pred,
+                forensic=forensic_dict,
+                mitre_techniques=mitre_techniques,
+                alert_id=int(existing_alert["alert_id"]),
+            )
+            refresh_existing_alert_snapshot(
+                int(existing_alert["alert_id"]),
+                risk_score=ens_score,
+                message_preview=msg_text[:300],
+                db_path=DB_PATH,
+            )
+            telegram_status = "ALREADY_ALERTED_FOR_WINDOW"
+        else:
+            alert_id = insert_alert_record(
+                evaluation_id=effective_eval_id,
+                agent_id=agent_id,
+                user_id=payload.user_id,
+                severity_level=ens_sev,
+                risk_score=ens_score,
+                delivery_status="DISPATCHED_ASYNC",
+                message_preview=f"[{ens_sev}] {agent_id}/{payload.user_id} ({ens_score:.2f})",
+                db_path=DB_PATH,
+            )
+            msg_text = format_critical_alert_message(
+                user_id=payload.user_id,
+                profile_baseline=payload.profile_baseline,
+                host=agent_id,
+                pred=pred,
+                forensic=forensic_dict,
+                mitre_techniques=mitre_techniques,
+                alert_id=alert_id,
+            )
+            update_alert_preview(alert_id, msg_text[:300], db_path=DB_PATH)
+            background_tasks.add_task(dispatch_alert_background, alert_id, msg_text)
+            telegram_status = "DISPATCHED_ASYNC"
     else:
         telegram_status = "SKIPPED"
 

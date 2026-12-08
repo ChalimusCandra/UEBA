@@ -37,6 +37,20 @@
         <Image condition="end with">\dllhost.exe</Image>
         <Image condition="end with">\sshd.exe</Image>
         <Image condition="end with">\sftp-server.exe</Image>
+        <Image condition="end with">\tailscale-ipn.exe</Image>
+        <Image condition="end with">\tailscaled.exe</Image>
+        <Image condition="end with">\OneDrive.exe</Image>
+        <Image condition="end with">\OneDrive.Sync.Service.exe</Image>
+        <Image condition="end with">\OneDrive.StandaloneUpdater.exe</Image>
+        <Image condition="end with">\StoreDesktopExtension.exe</Image>
+        <Image condition="end with">\SearchHost.exe</Image>
+        <Image condition="end with">\SearchApp.exe</Image>
+        <Image condition="end with">\Widgets.exe</Image>
+        <Image condition="end with">\WidgetService.exe</Image>
+        <Image condition="end with">\VBoxService.exe</Image>
+        <Image condition="end with">\VBoxTray.exe</Image>
+        <Image condition="end with">\MicrosoftEdgeUpdate.exe</Image>
+        <Image condition="begin with">C:\Program Files\WindowsApps\</Image>
         <Image condition="begin with">C:\ProgramData\Microsoft\Windows Defender\</Image>
         <Image condition="begin with">C:\Program Files (x86)\ossec-agent\</Image>
         <Image condition="begin with">C:\Program Files\ossec-agent\</Image>
@@ -59,6 +73,17 @@
         <Image condition="end with">\NisSrv.exe</Image>
         <Image condition="end with">\svchost.exe</Image>
         <Image condition="end with">\sshd.exe</Image>
+        <Image condition="end with">\tailscale-ipn.exe</Image>
+        <Image condition="end with">\tailscaled.exe</Image>
+        <Image condition="end with">\OneDrive.exe</Image>
+        <Image condition="end with">\OneDrive.Sync.Service.exe</Image>
+        <Image condition="end with">\OneDrive.StandaloneUpdater.exe</Image>
+        <Image condition="end with">\BackgroundTaskHost.exe</Image>
+        <Image condition="end with">\SearchHost.exe</Image>
+        <Image condition="end with">\SearchApp.exe</Image>
+        <Image condition="end with">\Widgets.exe</Image>
+        <Image condition="end with">\WidgetService.exe</Image>
+        <Image condition="end with">\MicrosoftEdgeUpdate.exe</Image>
         <Image condition="is">System</Image>
       </NetworkConnect>
     </RuleGroup>

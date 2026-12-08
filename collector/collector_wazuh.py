@@ -104,6 +104,7 @@ WINDOWS_BROWSERS = {
     "brave.exe",
     "svchost.exe",
     "wazuh-agent.exe",
+    "ossec-agent.exe",
 }
 
 WINDOWS_RECON_ADMIN_PROCS = {
@@ -338,6 +339,10 @@ WINDOWS_IGNORE_TARGET_SUBSTRS = (
     "\\program files (x86)\\ossec-agent\\",
     "\\program files\\openssh\\",
     "\\programdata\\ssh\\",
+    "\\program files\\windowsapps\\",
+    "\\appdata\\local\\packages\\",
+    "\\program files\\tailscale\\",
+    "\\program files\\oracle\\virtualbox guest additions\\",
 )
 
 WINDOWS_PLUMBING_PROCS = {
@@ -354,7 +359,33 @@ WINDOWS_PLUMBING_PROCS = {
     "wazuh-agent.exe",
     "msmpeng.exe",
     "nissrv.exe",
+    "tailscale-ipn.exe",
+    "tailscaled.exe",
+    "onedrive.exe",
+    "onedrive.sync.service.exe",
+    "onedrive.standaloneupdater.exe",
+    "storedesktopextension.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "widgets.exe",
+    "widgetservice.exe",
+    "vboxservice.exe",
+    "vboxtray.exe",
+    "microsoftedgeupdate.exe",
+    "applicationframehost.exe",
+    "systemsettings.exe",
+    "startmenuexperiencehost.exe",
+    "shellhost.exe",
+    "ctfmon.exe",
+    "sihost.exe",
+    "taskhostw.exe",
+    "tiworker.exe",
+    "trustedinstaller.exe",
+    "compattelrunner.exe",
+    "mousocoreworker.exe",
 }
+
+_WIN_SSHD_VIRTUAL_USER_RE = re.compile(r"^sshd(?:_\d+)?$")
 
 _LOOPBACK_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "-", ""}
 _TS_FRAC_RE = re.compile(r"(\.\d{6})\d+")
@@ -516,11 +547,17 @@ def normalize_win_user(raw_user: Any) -> str:
     if lowered in WINDOWS_SYSTEM_NOISE_USERS or lowered.endswith("$"):
         return ""
     if "\\" in lowered:
-        domain, acct = lowered.split("\\", 1)
-        if domain in {"nt authority", "nt service", "window manager", "font driver host"}:
+        domain = lowered.split("\\", 1)[0].strip()
+        if domain in {"nt authority", "nt service", "window manager", "font driver host", "virtual users"}:
             return ""
-        lowered = acct
-    if lowered in WINDOWS_SYSTEM_NOISE_USERS or lowered.endswith("$"):
+        lowered = lowered.rsplit("\\", 1)[-1]
+    lowered = lowered.lstrip("\\").strip()
+    if (
+        not lowered
+        or lowered in WINDOWS_SYSTEM_NOISE_USERS
+        or lowered.endswith("$")
+        or _WIN_SSHD_VIRTUAL_USER_RE.match(lowered)
+    ):
         return ""
     return lowered
 
@@ -1200,8 +1237,12 @@ class CrossOSCollector:
         proc_name = Path(image_raw.replace("\\", "/")).name.lower() if image_raw else ""
         cmd_line = str(ev.get("commandLine") or image_raw or "").strip()
         is_temp_win_early = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
-        if eid in {"4688", "1"} and proc_name in WINDOWS_PLUMBING_PROCS and not is_temp_win_early:
+        if eid in {"4688", "1", "3", "11", "22"} and proc_name in WINDOWS_PLUMBING_PROCS and not is_temp_win_early:
             return
+        if eid in {"4656", "4663"}:
+            kw_lower = str(sys_meta.get("keywords") or "").lower()
+            if ("audit success" in kw_lower or "0x80200000" in kw_lower) and "failure" not in kw_lower:
+                return
 
         bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
         if eid in {"4688", "1"} and proc_name:
