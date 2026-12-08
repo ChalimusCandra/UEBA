@@ -19,13 +19,30 @@ def _infer_os_type(features_dict: Optional[Dict[str, Any]], explicit_os: Optiona
     return "windows"
 
 
-def _rule_matches_corpus(rule: Dict[str, Any], corpus: str) -> Optional[str]:
+def _rule_matches_corpus(rule: Dict[str, Any], corpus: str, cmd_lines: Optional[List[str]] = None) -> Optional[str]:
     keywords = [str(k).lower() for k in rule.get("keywords", [])]
     req_ctx = [str(c).lower() for c in rule.get("required_any_context", [])]
     excl_ctx = [str(x).lower() for x in rule.get("exclude_patterns", [])]
     regex_list = [str(rx) for rx in rule.get("regex_patterns", [])]
 
     if excl_ctx and any(ex in corpus for ex in excl_ctx):
+        return None
+
+    if req_ctx and cmd_lines:
+        # Cocokkan keyword & konteks dalam baris perintah yang sama agar flag perintah A tidak bocor ke perintah B
+        for line in cmd_lines:
+            line_lower = line.lower()
+            if excl_ctx and any(ex in line_lower for ex in excl_ctx):
+                continue
+            hit_kw = next((kw for kw in keywords if kw in line_lower), None)
+            if hit_kw:
+                ctx_hit = next((ctx for ctx in req_ctx if ctx in line_lower), None)
+                if ctx_hit:
+                    return f"{hit_kw.strip()} + {ctx_hit.strip()}"
+        for rx in regex_list:
+            m = re.search(rx, corpus, flags=re.IGNORECASE)
+            if m:
+                return m.group(0).strip()[:64]
         return None
 
     hit_kw = next((kw for kw in keywords if kw in corpus), None)
@@ -68,7 +85,7 @@ def map_forensic_to_mitre(
     seen_ids = set()
 
     for rule in active_rules:
-        indicator = _rule_matches_corpus(rule, corpus)
+        indicator = _rule_matches_corpus(rule, corpus, cmd_lines=cmds)
         tech_id = str(rule["technique_id"])
         if indicator and tech_id not in seen_ids:
             seen_ids.add(tech_id)

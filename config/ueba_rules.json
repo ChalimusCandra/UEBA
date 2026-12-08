@@ -342,7 +342,7 @@
         "name": "Exfiltration Over Network / HTTP POST / SCP",
         "tactic": "Exfiltration",
         "keywords": ["curl ", "/usr/bin/curl", "wget ", "scp ", "rsync "],
-        "required_any_context": ["-x post", "--data", "-d @", "-f ", "file=@", "--upload-file", "/upload", "/dev/shm/", "/tmp/", "@198.51.", "@203.0."]
+        "required_any_context": ["-x post", "--data", "--data-binary", "--data-raw", "-d @", "file=@", "--upload-file", "/upload", "/dev/shm/", "/tmp/", "@198.51.", "@203.0."]
       },
       {
         "technique_id": "T1105",
