@@ -110,6 +110,8 @@
 
     <RuleGroup name="UEBA_FileCreate_ExcludeNoise" groupRelation="or">
       <FileCreate onmatch="exclude">
+        <TargetFilename condition="contains">__PSScriptPolicyTest_</TargetFilename>
+        <TargetFilename condition="contains">\msedge_chrome_Unpacker_</TargetFilename>
         <TargetFilename condition="end with">.pyc</TargetFilename>
         <TargetFilename condition="contains">\__pycache__\</TargetFilename>
         <TargetFilename condition="begin with">C:\ProgramData\UEBA-Sim\</TargetFilename>
@@ -118,6 +120,11 @@
         <Image condition="end with">\ossec-agent.exe</Image>
         <Image condition="end with">\MsMpEng.exe</Image>
         <Image condition="end with">\TiWorker.exe</Image>
+        <Rule groupRelation="and">
+          <Image condition="end with">\powershell.exe</Image>
+          <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+          <TargetFilename condition="end with">.tmp</TargetFilename>
+        </Rule>
       </FileCreate>
     </RuleGroup>
 

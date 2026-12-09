@@ -570,6 +570,51 @@ def normalize_linux_user(raw_user: Any) -> str:
     return val
 
 
+_SAFE_SESSION_WORKER_SUSPICIOUS_TOKENS = (
+    "-enc",
+    "-encodedcommand",
+    "frombase64string",
+    "whoami",
+    "net user",
+    "net localgroup",
+    "certutil",
+    "bitsadmin",
+    "mshta",
+    "schtasks",
+    "reg add",
+    "curl",
+    "invoke-webrequest",
+    "\\temp\\",
+    "\\users\\public\\",
+)
+
+
+def _is_safe_win_session_worker(proc_name: str, cmd_line: str) -> bool:
+    """Mengenali wrapper OpenSSH sah (sshd -> cmd /c python ueba_windows_daemon.py --session-worker)."""
+    if proc_name not in {"cmd.exe", "python.exe", "python3.exe"}:
+        return False
+    low = str(cmd_line or "").lower()
+    if "ueba_windows_daemon.py" not in low or "--session-worker" not in low:
+        return False
+    return not any(tok in low for tok in _SAFE_SESSION_WORKER_SUSPICIOUS_TOKENS)
+
+
+def _is_benign_win_eid11_noise(proc_name: str, target_val: str) -> bool:
+    """Menyaring file sementara internal PowerShell (__PSScriptPolicyTest_ / .tmp) & cache Edge agar tidak memicu 92213 palsu."""
+    low = str(target_val or "").strip().lower()
+    if not low:
+        return False
+    if "__psscriptpolicytest_" in low:
+        return True
+    if proc_name == "powershell.exe" and "\\appdata\\local\\temp\\" in low and low.endswith(".tmp"):
+        return True
+    if proc_name in WINDOWS_BROWSERS and any(m in low for m in ("\\msedge_chrome_unpacker", "\\appdata\\local\\temp\\scoped_dir", "\\appdata\\local\\temp\\edge_")):
+        exec_exts = (".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".hta", ".msi")
+        if not low.endswith(exec_exts):
+            return True
+    return False
+
+
 @dataclass
 class WindowBucket:
     """Akumulator telemetri 1 jam untuk 1 entitas `(agent_id, os_type, user_id, window_start)`."""
@@ -1243,19 +1288,26 @@ class CrossOSCollector:
             kw_lower = str(sys_meta.get("keywords") or "").lower()
             if ("audit success" in kw_lower or "0x80200000" in kw_lower) and "failure" not in kw_lower:
                 return
+        if eid == "11":
+            target_early = str(ev.get("targetFilename") or "").strip()
+            if _is_benign_win_eid11_noise(proc_name, target_early):
+                return
+
+        is_safe_worker = eid in {"4688", "1"} and _is_safe_win_session_worker(proc_name, cmd_line)
+        suppress_wrapper_rule = is_safe_worker and rule_id in {"92032", "92052"}
 
         bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
         if eid in {"4688", "1"} and proc_name:
             norm_cmd = re.sub(r"\s+", " ", cmd_line.lower())[:120]
             dedup_id = f"{int(dt_local.timestamp()) // 2}|{proc_name}|{norm_cmd}"
             if dedup_id in bucket.dedup_keys:
-                if rule_id:
+                if rule_id and not suppress_wrapper_rule:
                     bucket.add_unique(bucket.triggered_rules, rule_id)
                 return
             bucket.dedup_keys.append(dedup_id)
 
         bucket.add_time(dt_local, self.biz_range)
-        if rule_id:
+        if rule_id and not suppress_wrapper_rule:
             bucket.add_unique(bucket.triggered_rules, rule_id)
 
         if eid == "4624":
@@ -1315,7 +1367,7 @@ class CrossOSCollector:
                 bucket.add_unique(bucket.commands_or_procs, proc_name)
             cmd_lower = cmd_line.lower()
             is_priority = False
-            if proc_name in WINDOWS_RECON_ADMIN_PROCS:
+            if proc_name in WINDOWS_RECON_ADMIN_PROCS and not is_safe_worker:
                 bucket.recon_or_admin_cmd_count += 1
                 is_priority = True
             if proc_name in WINDOWS_ARCHIVE_PROCS or "compress-archive" in cmd_lower or ".zip" in cmd_lower or ".7z" in cmd_lower:
