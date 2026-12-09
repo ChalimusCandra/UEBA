@@ -461,6 +461,252 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+// ============================================================================
+// KAMUS CATATAN INTERAKTIF (SUMBER DETEKSI, ATURAN WAZUH, MITRE, & KONTEKS)
+// ============================================================================
+const DETECTION_SOURCE_GLOSSARY = [
+  {
+    prefix: "PROFILING_BASELINE_INGESTION",
+    title: "Profiling Baseline Ingestion (Fase Kalibrasi Awal)",
+    body: "Akun belum mencapai status MATURE. Jendela aktivitas ini lolos pemeriksaan keamanan dasar dan sedang direkam untuk membangun profil perilaku normal akun.",
+  },
+  {
+    prefix: "COLD_START_GUARD",
+    title: "Cold-Start Guard (Aturan Heuristik + MITRE)",
+    body: "Karena baseline akun masih dibangun, skor tidak hanya mengandalkan ML penuh tetapi dijaga aturan fitur berisiko tinggi (gagal login, akses sensitif, LOLBin) & signature MITRE ATT&CK.",
+  },
+  {
+    prefix: "CONVERGENT_THREAT",
+    title: "Convergent Threat (IForest + XGBoost Sepakat)",
+    body: "Kedua model — deteksi anomali (Isolation Forest) dan klasifikasi serangan berlabel (XGBoost) — sama-sama memberi skor ancaman tinggi pada jendela ini.",
+  },
+  {
+    prefix: "KNOWN_SIGNATURE",
+    title: "Known Signature (XGBoost Dominan)",
+    body: "Pola fitur sangat menyerupai skenario serangan berlabel yang sudah dipelajari XGBoost (bobot 85% XGBoost + 15% Isolation Forest).",
+  },
+  {
+    prefix: "NOVEL_BEHAVIOR_ANOMALY",
+    title: "Novel Behavior Anomaly (Isolation Forest Dominan)",
+    body: "Perilaku menyimpang tajam dari baseline normal menurut Isolation Forest disertai indikator berdampak tinggi (High-Impact Z > 3 atau MITRE), berpotensi ancaman zero-day.",
+  },
+  {
+    prefix: "BENIGN_BEHAVIOR_DRIFT",
+    title: "Impact-Aware Benign Guard (False-Positive Suppression)",
+    body: "Volume atau aktivitas dokumen berbeda dari kebiasaan, tetapi 0 fitur High-Impact yang menyimpang dan 0 indikator MITRE; skor diredam ke zona aman (NORMAL <= 55.0).",
+  },
+  {
+    prefix: "EARLY_BEHAVIOR_DRIFT",
+    title: "Early Behavior Drift (Zona Pengawasan Notice)",
+    body: "Terdapat penyimpangan perilaku ringan–sedang (65.0–78.4) yang dicatat pada zona Notice untuk pemantauan tanpa memicu peringatan kritis.",
+  },
+  {
+    prefix: "NORMAL_BASELINE",
+    title: "Baseline Perilaku Normal",
+    body: "Aktivitas berada dalam rentang wajar profil pengguna menurut Isolation Forest maupun XGBoost.",
+  },
+];
+
+const WAZUH_RULE_GLOSSARY = {
+  "5402": "Linux Sudo: eksekusi sudo menuju hak root berhasil dijalankan (syslog_rules).",
+  "5403": "Linux Sudo: pengguna menjalankan sudo untuk pertama kali pada host ini.",
+  "5404": "Linux Sudo: tiga kali percobaan gagal menjalankan perintah sudo.",
+  "5405": "Linux Sudo: pengguna tidak berizin mencoba menjalankan perintah sudo.",
+  "5501": "Linux PAM: sesi login pengguna baru dibuka.",
+  "5503": "Linux PAM: kegagalan autentikasi login pengguna.",
+  "5551": "Linux PAM: beberapa kali login gagal dalam rentang waktu singkat.",
+  "5710": "OpenSSH (sshd): percobaan login memakai nama pengguna yang tidak ada.",
+  "5712": "OpenSSH (sshd): pola brute-force SSH memakai akun yang tidak valid.",
+  "5715": "OpenSSH (sshd): autentikasi SSH berhasil (kunci publik atau kata sandi).",
+  "5763": "OpenSSH (sshd): pola brute-force SSH dengan autentikasi gagal berulang.",
+  "80784": "Linux Auditd Watch: akses baca/tulis pada berkas atau direktori yang dipantau.",
+  "80792": "Linux Auditd Command: eksekusi program atau perintah terminal tercatat oleh auditd (SYSCALL/EXECVE).",
+  "60106": "Windows Security (EID 4624): Windows Logon Success.",
+  "60109": "Windows Security: akun pengguna diaktifkan atau baru dibuat.",
+  "60118": "Windows Security (EID 4624): Windows Workstation Logon Success.",
+  "60119": "Windows Security: login pertama kali pengguna pada sistem Windows ini.",
+  "60122": "Windows Security (EID 4625): kegagalan logon Windows (akun tidak dikenal atau kata sandi salah).",
+  "60137": "Windows Security (EID 4634): sesi pengguna Windows berakhir (Logoff).",
+  "61603": "Windows Sysmon (EID 1): pembuatan proses baru beserta jalur executable & baris perintah.",
+  "61605": "Windows Sysmon (EID 3): koneksi jaringan keluar/masuk terdeteksi pada proses endpoint.",
+  "67023": "Windows Security Baseline: akun non-service melakukan logoff.",
+  "67027": "Windows Security (EID 4688): proses baru dibuat oleh sistem/pengguna.",
+  "67028": "Windows Security (EID 4672): hak istimewa khusus (Special Privileges) diberikan pada logon baru.",
+  "92032": "Wazuh Sysmon Detection: eksekusi shell cmd/PowerShell Windows yang mencurigakan.",
+  "92036": "Wazuh Sysmon Detection: biner dijalankan melalui Windows cmd shell.",
+  "92041": "Wazuh Sysmon Detection: nilai berpola Base64/enkripsi ditambahkan ke kunci Registry atau transfer mencurigakan.",
+  "92052": "Wazuh Sysmon Detection: Windows command prompt dijalankan oleh proses induk tidak lazim.",
+  "92213": "Wazuh Sysmon EID 11: berkas executable dibuat di direktori rawan malware (mis. Temp/AppData).",
+  "ueba_exec": "Kunci Auditd UEBA: pemantauan eksekusi biner & perintah shell interaktif di Linux.",
+  "ueba_sensitive": "Kunci Auditd UEBA: pemantauan akses terhadap berkas sensitif (/etc/shadow, /etc/sudoers, kunci SSH).",
+  "ueba_persist": "Kunci Auditd UEBA: pemantauan modifikasi mekanisme persistensi (cron, systemd, atau otorisasi akun).",
+  "ueba_temp_exec": "Kunci Auditd UEBA: pemantauan eksekusi program dari folder sementara (/tmp, /var/tmp, /dev/shm).",
+};
+
+const MITRE_TACTIC_NOTES = {
+  "Credential Access": "Upaya mencuri, menebak (brute force), atau membaca berkas/kunci kredensial sistem.",
+  "Execution": "Eksekusi kode, skrip PowerShell, atau shell interpreter berbahaya pada endpoint.",
+  "Persistence": "Mempertahankan akses jangka panjang lewat cron, Scheduled Task, Service, Registry Run, atau akun baru.",
+  "Privilege Escalation": "Meningkatkan hak akses (mis. penyalahgunaan sudo atau akun istimewa).",
+  "Defense Evasion": "Menghindari deteksi melalui obfuskasi, Base64/EncodedCommand, atau eksekusi dari direktori tersembunyi.",
+  "Discovery": "Enumerasi sistem, akun, jaringan, atau direktori untuk memetakan lingkungan target.",
+  "Collection": "Mengumpulkan & mengarsipkan berkas sensitif (tar/zip) sebelum dipindahkan.",
+  "Exfiltration": "Mengirim/membocorkan data keluar host (mis. HTTP POST atau transfer jaringan).",
+  "Command and Control": "Mengunduh payload/tool lanjutan atau berkomunikasi dengan server kendali eksternal.",
+  "Lateral Movement": "Berpindah ke host lain menggunakan kredensial eksplisit atau layanan remote.",
+};
+
+function describeDetectionSource(src) {
+  const clean = String(src || "").trim();
+  if (!clean || clean === "--") {
+    return { cat: "Sumber Deteksi", title: "Belum Tersedia", body: "Belum ada sumber deteksi tercatat pada evaluasi ini." };
+  }
+  const hit = DETECTION_SOURCE_GLOSSARY.find(item => clean.toUpperCase().startsWith(item.prefix));
+  if (hit) {
+    return { cat: "Sumber Deteksi", title: hit.title, body: hit.body };
+  }
+  return {
+    cat: "Sumber Deteksi",
+    title: clean,
+    body: "Jalur keputusan model yang menghasilkan skor risiko gabungan pada jendela waktu 1 jam ini.",
+  };
+}
+
+function describeWazuhRule(ruleCode) {
+  const code = String(ruleCode || "").trim();
+  if (!code) {
+    return { cat: "Aturan Wazuh", title: "Tanpa Rule Spesifik", body: "Tidak ada rule ID Wazuh atau kunci auditd khusus yang dilampirkan." };
+  }
+  if (WAZUH_RULE_GLOSSARY[code]) {
+    return { cat: code.startsWith("ueba_") ? "Auditd Key" : `Rule Wazuh #${code}`, title: code, body: WAZUH_RULE_GLOSSARY[code] };
+  }
+  if (/^616\d{2}$/.test(code)) {
+    return { cat: `Rule Wazuh #${code}`, title: `Sysmon Event (${code})`, body: "Aturan bawaan Wazuh untuk telemetri Microsoft Sysmon pada endpoint Windows." };
+  }
+  if (/^(601|670)\d{2}$/.test(code)) {
+    return { cat: `Rule Wazuh #${code}`, title: `Windows Security (${code})`, body: "Aturan bawaan Wazuh untuk EventLog Security Windows (EventChannel)." };
+  }
+  if (/^92\d{3}$/.test(code)) {
+    return { cat: `Rule Wazuh #${code}`, title: `Windows Threat Hunting (${code})`, body: "Aturan analitik lanjutan Wazuh untuk perilaku Sysmon berisiko di Windows." };
+  }
+  if (/^807\d{2}$/.test(code)) {
+    return { cat: `Rule Wazuh #${code}`, title: `Linux Auditd (${code})`, body: "Aturan Wazuh untuk pencatatan aktivitas kernel Linux auditd." };
+  }
+  if (/^57\d{2}$/.test(code)) {
+    return { cat: `Rule Wazuh #${code}`, title: `Linux OpenSSH (${code})`, body: "Aturan Wazuh untuk pemantauan koneksi dan autentikasi daemon SSH (sshd)." };
+  }
+  if (/^(54|55)\d{2}$/.test(code)) {
+    return { cat: `Rule Wazuh #${code}`, title: `Linux Auth / Sudo (${code})`, body: "Aturan Wazuh untuk aktivitas autentikasi PAM atau eskalasi perintah sudo di Linux." };
+  }
+  return {
+    cat: "Aturan Wazuh",
+    title: code,
+    body: "Kode aturan Wazuh / tag pemantauan endpoint yang ikut terekam di jendela evaluasi ini.",
+  };
+}
+
+function describeMitreBadge(mitreObj) {
+  const tactic = String(mitreObj.tactic || "");
+  const tacticNote = MITRE_TACTIC_NOTES[tactic] || "Teknik perilaku yang dipetakan secara kontekstual oleh UEBA.";
+  return {
+    cat: `MITRE ATT&CK · ${tactic || "Teknik"}`,
+    title: `${mitreObj.technique_id} — ${mitreObj.name}`,
+    body: `${tacticNote} | Indikator terpicu: ${mitreObj.matched_indicator || "-"}`,
+  };
+}
+
+function setTipAttributes(el, info) {
+  if (!el || !info) return;
+  el.classList.add("ueba-tip-trigger");
+  el.setAttribute("tabindex", "0");
+  el.setAttribute("data-tip-cat", info.cat || "Catatan");
+  el.setAttribute("data-tip-title", info.title || "");
+  el.setAttribute("data-tip-body", info.body || "");
+  el.removeAttribute("title");
+}
+
+function tipAttrsHtml(info) {
+  return `data-tip-cat="${escapeHtml(info.cat || "Catatan")}" data-tip-title="${escapeHtml(info.title || "")}" data-tip-body="${escapeHtml(info.body || "")}" tabindex="0"`;
+}
+
+let activeTipTrigger = null;
+
+function hideForensicPopover() {
+  const pop = document.getElementById("ueba-popover");
+  if (!pop) return;
+  pop.classList.remove("visible");
+  pop.setAttribute("aria-hidden", "true");
+  activeTipTrigger = null;
+}
+
+function showForensicPopover(triggerEl) {
+  const pop = document.getElementById("ueba-popover");
+  if (!pop || !triggerEl) return;
+  const cat = triggerEl.getAttribute("data-tip-cat") || "";
+  const title = triggerEl.getAttribute("data-tip-title") || "";
+  const body = triggerEl.getAttribute("data-tip-body") || "";
+  if (!body && !title) return;
+
+  pop.innerHTML = `
+    ${cat ? `<div class="mono text-[10px] uppercase tracking-wider text-sky-300 font-semibold mb-0.5">${escapeHtml(cat)}</div>` : ""}
+    ${title ? `<div class="font-semibold text-white mb-1">${escapeHtml(title)}</div>` : ""}
+    <div class="text-slate-300 leading-relaxed">${escapeHtml(body)}</div>
+  `;
+  pop.classList.add("visible");
+  pop.setAttribute("aria-hidden", "false");
+  activeTipTrigger = triggerEl;
+
+  const rect = triggerEl.getBoundingClientRect();
+  const popRect = pop.getBoundingClientRect();
+  const margin = 10;
+  let left = rect.left + (rect.width / 2) - (popRect.width / 2);
+  left = Math.max(margin, Math.min(window.innerWidth - popRect.width - margin, left));
+
+  let top = rect.top - popRect.height - 8;
+  if (top < margin) {
+    top = rect.bottom + 8;
+  }
+  top = Math.max(margin, Math.min(window.innerHeight - popRect.height - margin, top));
+
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function initForensicPopovers() {
+  if (window.__uebaPopoversBound) return;
+  window.__uebaPopoversBound = true;
+
+  document.addEventListener("mouseover", e => {
+    const trig = e.target?.closest?.(".ueba-tip-trigger");
+    if (trig) showForensicPopover(trig);
+  });
+  document.addEventListener("mouseout", e => {
+    const trig = e.target?.closest?.(".ueba-tip-trigger");
+    if (trig && (!e.relatedTarget || !trig.contains(e.relatedTarget))) {
+      hideForensicPopover();
+    }
+  });
+  document.addEventListener("focusin", e => {
+    const trig = e.target?.closest?.(".ueba-tip-trigger");
+    if (trig) showForensicPopover(trig);
+  });
+  document.addEventListener("focusout", e => {
+    const trig = e.target?.closest?.(".ueba-tip-trigger");
+    if (trig) hideForensicPopover();
+  });
+  document.addEventListener("click", e => {
+    const trig = e.target?.closest?.(".ueba-tip-trigger");
+    if (trig && trig.closest("#flyout")) {
+      e.stopPropagation();
+      if (activeTipTrigger === trig) hideForensicPopover();
+      else showForensicPopover(trig);
+    } else if (!trig) {
+      hideForensicPopover();
+    }
+  });
+  document.addEventListener("scroll", hideForensicPopover, true);
+}
+
 const DEFAULT_DISPLAY_TZ = "Asia/Makassar";
 
 function formatTimestampInTz(isoStr, { tzName = DEFAULT_DISPLAY_TZ, compact = false, assumeUtcIfNaive = true } = {}) {
@@ -731,6 +977,7 @@ function openFlyout(item) {
 }
 
 function closeFlyout() {
+  hideForensicPopover();
   const flyout = document.getElementById("flyout");
   const backdrop = document.getElementById("flyout-backdrop");
   if (flyout) flyout.classList.remove("open");
@@ -1434,17 +1681,38 @@ function populateFlyout(item) {
   document.getElementById("insp-ens").textContent = Number(item.ensemble_risk_score).toFixed(2);
   document.getElementById("insp-if").textContent = Number(item.if_risk_score).toFixed(2);
   document.getElementById("insp-xgb").textContent = Number(item.xgb_risk_score).toFixed(2);
-  document.getElementById("insp-source").textContent = item.detection_source || "--";
+  const srcEl = document.getElementById("insp-source");
+  if (srcEl) {
+    srcEl.innerHTML = "";
+    const srcText = item.detection_source || "--";
+    const srcPill = document.createElement("span");
+    srcPill.className = "inline-flex items-center gap-1.5 mono text-[13px] font-semibold text-blue-700 border-b border-dotted border-blue-400 pb-0.5";
+    srcPill.innerHTML = `<span>${escapeHtml(srcText)}</span><span class="text-[10.5px] text-blue-500 font-normal">ⓘ</span>`;
+    setTipAttributes(srcPill, describeDetectionSource(srcText));
+    srcEl.appendChild(srcPill);
+  }
 
   const fe = item.forensic_evidence || {};
   const rulesWrap = document.getElementById("insp-rules");
-  rulesWrap.innerHTML = "";
-  (fe.triggered_wazuh_rules || []).forEach(r => {
-    const sp = document.createElement("span");
-    sp.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700";
-    sp.textContent = r;
-    rulesWrap.appendChild(sp);
-  });
+  if (rulesWrap) {
+    rulesWrap.innerHTML = "";
+    const ruleList = fe.triggered_wazuh_rules || [];
+    if (ruleList.length === 0) {
+      const spEmpty = document.createElement("span");
+      spEmpty.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500";
+      spEmpty.textContent = "Tidak ada rule Wazuh spesifik ⓘ";
+      setTipAttributes(spEmpty, describeWazuhRule(""));
+      rulesWrap.appendChild(spEmpty);
+    } else {
+      ruleList.forEach(r => {
+        const sp = document.createElement("span");
+        sp.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 hover:border-blue-300";
+        sp.textContent = `${r} ⓘ`;
+        setTipAttributes(sp, describeWazuhRule(r));
+        rulesWrap.appendChild(sp);
+      });
+    }
+  }
 
   const mitreWrap = document.getElementById("insp-mitre");
   const isElevatedEvent =
@@ -1456,19 +1724,36 @@ function populateFlyout(item) {
     const mitreList = item.mitre_techniques || [];
     if (mitreList.length === 0) {
       if (isElevatedEvent) {
-        mitreWrap.innerHTML = `
-          <span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">STATISTICAL / BEHAVIORAL DEVIATION</span>
-          <span class="text-xs text-slate-500 w-full mt-1">Skor dipicu oleh deviasi statistik perilaku terhadap baseline profil tanpa kecocokan signature MITRE ATT&amp;CK.</span>
-        `;
+        const devTag = document.createElement("span");
+        devTag.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800";
+        devTag.textContent = "STATISTICAL / BEHAVIORAL DEVIATION ⓘ";
+        setTipAttributes(devTag, {
+          cat: "MITRE ATT&CK",
+          title: "Penyimpangan Statistik Murni (Tanpa Signature)",
+          body: "Skor risiko meningkat karena pola perilaku (jumlah/keragaman aktivitas atau fitur profil) menyimpang dari baseline akun meskipun tidak cocok dengan aturan serangan MITRE ATT&CK.",
+        });
+        const devNote = document.createElement("span");
+        devNote.className = "text-xs text-slate-500 w-full mt-1";
+        devNote.textContent = "Skor dipicu oleh deviasi statistik perilaku terhadap baseline profil tanpa kecocokan signature MITRE ATT&CK.";
+        mitreWrap.appendChild(devTag);
+        mitreWrap.appendChild(devNote);
       } else {
-        mitreWrap.innerHTML = `<span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500">NO MITRE SIGNATURE (BASELINE NORMAL)</span>`;
+        const normTag = document.createElement("span");
+        normTag.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600";
+        normTag.textContent = "NO MITRE SIGNATURE (BASELINE NORMAL) ⓘ";
+        setTipAttributes(normTag, {
+          cat: "MITRE ATT&CK",
+          title: "Bersih — Tanpa Indikator Teknik Serangan",
+          body: "Tidak ditemukan kata kunci perintah berbahaya, akses terlarang, atau aturan serangan MITRE ATT&CK di dalam jendela aktivitas 1 jam ini.",
+        });
+        mitreWrap.appendChild(normTag);
       }
     } else {
       mitreList.forEach(m => {
         const tag = document.createElement("span");
         tag.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700";
-        tag.title = `${m.tactic} — Indikator: ${m.matched_indicator}`;
-        tag.textContent = `${m.technique_id} · ${m.name} (${m.tactic})`;
+        tag.textContent = `${m.technique_id} · ${m.name} (${m.tactic}) ⓘ`;
+        setTipAttributes(tag, describeMitreBadge(m));
         mitreWrap.appendChild(tag);
       });
     }
@@ -1483,26 +1768,53 @@ function populateFlyout(item) {
     const lowVolTh = Number(cf.low_volume_threshold ?? 10);
     const isLowVol = cf.low_volume_ratio_context !== undefined ? Boolean(cf.low_volume_ratio_context) : (totalEv > 0 && totalEv <= lowVolTh);
 
+    let addedCtx = 0;
     if (isLowVol) {
       const lvBadge = document.createElement("span");
       lvBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700";
-      lvBadge.title = "Volume kejadian rendah membuat fitur rasio (process_diversity / admin_ratio / doc_ratio) tampak tinggi meskipun jumlah aksi absolut kecil.";
-      lvBadge.textContent = `LOW-VOLUME RATIO CONTEXT (total_events=${totalEv} ≤ ${lowVolTh})`;
+      lvBadge.textContent = `LOW-VOLUME RATIO CONTEXT (total_events=${totalEv} ≤ ${lowVolTh}) ⓘ`;
+      setTipAttributes(lvBadge, {
+        cat: "Konteks Analitik",
+        title: "Penyesuaian Konteks Volume Kejadian Rendah",
+        body: `Volume total hanya ${totalEv} event (≤ ${lowVolTh}), sehingga fitur rasio seperti keragaman perintah/proses terlihat tinggi walaupun aksi absolutnya sedikit. UEBA mencegah lonjakan rasio ini memicu false positive sendirian.`,
+      });
       ctxWrap.appendChild(lvBadge);
+      addedCtx += 1;
     }
     if (fe.credentials_redacted) {
       const credBadge = document.createElement("span");
       credBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700";
-      credBadge.title = "Credential Scrubber aktif: parameter sensitif pada command line telah disensor menjadi [REDACTED].";
-      credBadge.textContent = "CREDENTIALS REDACTED";
+      credBadge.textContent = "CREDENTIALS REDACTED ⓘ";
+      setTipAttributes(credBadge, {
+        cat: "Keamanan Data (Privacy)",
+        title: "Credential Scrubber Aktif",
+        body: "Parameter sensitif (token, API key, atau argumen password pada command line) otomatis disensor menjadi [REDACTED] sebelum disimpan.",
+      });
       ctxWrap.appendChild(credBadge);
+      addedCtx += 1;
     }
     if (item.is_quarantined) {
       const qBadge = document.createElement("span");
       qBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700";
-      qBadge.title = "Sanitization Gate aktif: jendela ini dikarantina dan tidak dimasukkan ke perhitungan baseline.";
-      qBadge.textContent = "SANITIZATION QUARANTINED";
+      qBadge.textContent = "SANITIZATION QUARANTINED ⓘ";
+      setTipAttributes(qBadge, {
+        cat: "Anti-Poisoning Baseline",
+        title: "Jendela Dikarantina dari Baseline",
+        body: "Sanitization Gate mendeteksi indikasi risiko tinggi/MITRE/rule kritis, sehingga jendela ini diblokir agar tidak meracuni profil perilaku normal pengguna.",
+      });
       ctxWrap.appendChild(qBadge);
+      addedCtx += 1;
+    }
+    if (addedCtx === 0) {
+      const cleanBadge = document.createElement("span");
+      cleanBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700";
+      cleanBadge.textContent = "CLEAN WINDOW · ANTI-POISONING PASSED ⓘ";
+      setTipAttributes(cleanBadge, {
+        cat: "Konteks Analitik",
+        title: "Lolos Sanitization Gate & Volume Normal",
+        body: "Jumlah event memadai (> ambang rasio rendah), tidak ada kebocoran kredensial sensitif, dan jendela ini aman digunakan untuk pembaruan baseline.",
+      });
+      ctxWrap.appendChild(cleanBadge);
     }
   }
 
@@ -1621,7 +1933,15 @@ function renderForensicsTable() {
     const fe = it.forensic_evidence || {};
     const firstCmd = (fe.sample_command_lines || [])[0] || "";
     const desc = firstCmd ? `${it.detection_source} — ${firstCmd}` : `${it.detection_source}`;
-    const rules = (fe.triggered_wazuh_rules || []).join(", ") || "-";
+    const rawRules = fe.triggered_wazuh_rules || [];
+    const rulesHtml = rawRules.length > 0
+      ? rawRules
+          .map(r => {
+            const rInfo = describeWazuhRule(r);
+            return `<span class="ueba-tip-trigger inline-block mono text-[10.5px] px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 hover:border-blue-300" ${tipAttrsHtml(rInfo)}>${escapeHtml(r)}</span>`;
+          })
+          .join(" ")
+      : `<span class="text-slate-400">-</span>`;
     const isElevRow =
       String(it.severity_level || "NORMAL").toUpperCase() !== "NORMAL" ||
       Number(it.ensemble_risk_score || 0) >= 65.0;
@@ -1631,29 +1951,33 @@ function renderForensicsTable() {
     const isLowVolRow = cfRow.low_volume_ratio_context !== undefined ? Boolean(cfRow.low_volume_ratio_context) : (totalEvRow > 0 && totalEvRow <= lowVolThRow);
 
     let mitreBadges = (it.mitre_techniques || [])
-      .map(m => `<span class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700" title="${escapeHtml(m.name)} (${escapeHtml(m.tactic)})">${escapeHtml(m.technique_id)}</span>`)
+      .map(m => {
+        const mInfo = describeMitreBadge(m);
+        return `<span class="ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700" ${tipAttrsHtml(mInfo)}>${escapeHtml(m.technique_id)}</span>`;
+      })
       .join(" ");
     if (!mitreBadges) {
       mitreBadges = isElevRow
-        ? `<span class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800" title="Statistical / Behavioral Deviation: skor risiko naik murni dari deviasi perilaku tanpa signature MITRE ATT&amp;CK">STAT-DEVIATION</span>`
-        : `<span class="text-slate-400">-</span>`;
+        ? `<span class="ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800" ${tipAttrsHtml({ cat: "MITRE ATT&CK", title: "Deviasi Statistik Murni", body: "Skor risiko naik akibat deviasi perilaku terhadap baseline profil tanpa kecocokan signature MITRE ATT&CK." })}>STAT-DEVIATION</span>`
+        : `<span class="ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500" ${tipAttrsHtml({ cat: "MITRE ATT&CK", title: "Normal — Tanpa Teknik Serangan", body: "Tidak ada signature MITRE ATT&CK atau indikator serangan pada jendela bersih ini." })}>-</span>`;
     }
     if (isLowVolRow && isElevRow) {
-      mitreBadges += ` <span class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700" title="Low-Volume Ratio Context: total_events=${totalEvRow} ≤ ${lowVolThRow}">LOW-VOL</span>`;
+      mitreBadges += ` <span class="ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700" ${tipAttrsHtml({ cat: "Konteks Analitik", title: "Konteks Volume Rendah", body: `total_events=${totalEvRow} (<= ${lowVolThRow}): rasio tampak besar karena jumlah aksi absolut kecil.` })}>LOW-VOL</span>`;
     }
     const tInfo = triageBadgeInfo(it);
+    const srcTip = describeDetectionSource(it.detection_source);
 
     tr.innerHTML = `
       <td class="text-slate-400">▸</td>
       <td class="mono text-xs whitespace-nowrap text-slate-600">${escapeHtml(formatFullTime(it.window_start))}</td>
       <td class="mono text-xs text-slate-700">${escapeHtml(it.host_assigned || "WIN-SIM-VM01")}</td>
       <td class="mono font-semibold link">${escapeHtml(it.user_id)}</td>
-      <td class="max-w-[300px] truncate mono text-xs text-slate-700" title="${escapeHtml(desc)}">${escapeHtml(desc)}</td>
+      <td class="max-w-[300px] truncate mono text-xs text-slate-700"><span class="ueba-tip-trigger border-b border-dotted border-slate-300" ${tipAttrsHtml({ cat: srcTip.cat, title: srcTip.title, body: `${srcTip.body}${firstCmd ? ` | Sampel: ${firstCmd}` : ""}` })}>${escapeHtml(desc)}</span></td>
       <td><span class="${sevBadgeClass(it.severity_level)}">${escapeHtml(it.severity_level)}</span></td>
       <td><span class="${tInfo.cls}">${escapeHtml(tInfo.label)}</span></td>
       <td class="mono font-semibold text-slate-900">${Number(it.ensemble_risk_score).toFixed(2)}</td>
       <td class="whitespace-nowrap">${mitreBadges}</td>
-      <td class="mono text-xs text-slate-500">${escapeHtml(rules)}</td>
+      <td class="mono text-xs text-slate-500"><div class="flex flex-wrap gap-1">${rulesHtml}</div></td>
     `;
     tr.addEventListener("click", () => openFlyout(it));
     tbody.appendChild(tr);
@@ -2734,16 +3058,20 @@ function setDeepDiveEventsView(events, emptyTitle, emptyDesc) {
   ddBody.innerHTML = "";
   list.forEach(ev => {
     const tr = document.createElement("tr");
+    const qInfo = ev.is_quarantined
+      ? { cat: "Anti-Poisoning Baseline", title: "Jendela Dikarantina", body: "Sanitization Gate memblokir jendela berisiko tinggi agar tidak meracuni profil baseline akun." }
+      : { cat: "Anti-Poisoning Baseline", title: "Lolos Karantina (Clean)", body: "Jendela ini aman dimasukkan ke perhitungan baseline profil normal." };
     const qTag = ev.is_quarantined
-      ? `<span class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 font-medium">QUARANTINED</span>`
-      : `<span class="mono text-[10.5px] text-emerald-700 font-medium">CLEAN</span>`;
+      ? `<span class="ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 font-medium" ${tipAttrsHtml(qInfo)}>QUARANTINED</span>`
+      : `<span class="ueba-tip-trigger mono text-[10.5px] text-emerald-700 font-medium border-b border-dotted border-emerald-300" ${tipAttrsHtml(qInfo)}>CLEAN</span>`;
+    const srcTip = describeDetectionSource(ev.detection_source);
     tr.innerHTML = `
       <td class="mono text-xs whitespace-nowrap text-slate-600">${escapeHtml(formatCompactTime(ev.window_start))}</td>
       <td class="mono font-semibold text-slate-900">${Number(ev.ensemble_risk_score).toFixed(2)}</td>
       <td><span class="${sevBadgeClass(ev.severity_level)}">${escapeHtml(ev.severity_level)}</span></td>
       <td class="mono text-[11px] text-slate-500">${escapeHtml(ev.baseline_state_at_eval || "-")}</td>
       <td>${qTag}</td>
-      <td class="mono text-[11px] max-w-[160px] truncate text-slate-600" title="${escapeHtml(ev.detection_source)}">${escapeHtml(ev.detection_source)}</td>
+      <td class="mono text-[11px] max-w-[160px] truncate text-slate-600"><span class="ueba-tip-trigger border-b border-dotted border-slate-300" ${tipAttrsHtml(srcTip)}>${escapeHtml(ev.detection_source)}</span></td>
     `;
     tr.addEventListener("click", () => openFlyout(ev));
     ddBody.appendChild(tr);
@@ -2911,6 +3239,7 @@ function syncDeployPortalLinks() {
 document.addEventListener("DOMContentLoaded", async () => {
   initNavigation();
   initFeaturesForm();
+  initForensicPopovers();
   buildModelButtonStyles();
   syncDeployPortalLinks();
 

@@ -415,6 +415,39 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
     ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+    /* Interactive Forensic Hover Popover */
+    .ueba-tip-trigger {
+      cursor: help;
+      transition: border-color .14s ease, background-color .14s ease, box-shadow .14s ease;
+    }
+    .ueba-tip-trigger:hover,
+    .ueba-tip-trigger:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.16);
+    }
+    .ueba-popover {
+      position: fixed;
+      z-index: 90;
+      width: max-content;
+      max-width: min(360px, calc(100vw - 24px));
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      box-shadow: 0 16px 36px rgba(15, 23, 42, 0.28);
+      font-size: 12px;
+      line-height: 1.5;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity .12s ease, transform .12s ease;
+    }
+    .ueba-popover.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
   </style>
 </head>
 <body class="h-screen flex flex-col overflow-hidden">
@@ -1584,13 +1617,19 @@ UEBA_HOST_ROLE="wazuh_manager"
         </div>
 
         <div>
-          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Sumber Deteksi &amp; Aturan Wazuh</div>
+          <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            <span>Sumber Deteksi &amp; Aturan Wazuh</span>
+            <button type="button" class="ueba-tip-trigger inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 border border-slate-300 text-[10px] font-bold text-slate-500 hover:text-blue-700 hover:border-blue-300" data-tip-cat="Panduan Panel" data-tip-title="Sumber Deteksi & Aturan Wazuh" data-tip-body="Menampilkan jalur keputusan mesin skor UEBA (Profiling / Cold-Start / Ensemble) beserta kode rule Wazuh atau kunci auditd yang memicu pengamatan. Arahkan kursor ke tiap label untuk arti detailnya.">i</button>
+          </div>
           <div id="insp-source" class="mono text-[13.5px] font-semibold text-blue-700">--</div>
           <div id="insp-rules" class="flex flex-wrap gap-2 mt-2.5"></div>
         </div>
 
         <div>
-          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">MITRE ATT&amp;CK &amp; Konteks Analitik</div>
+          <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+            <span>MITRE ATT&amp;CK &amp; Konteks Analitik</span>
+            <button type="button" class="ueba-tip-trigger inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 border border-slate-300 text-[10px] font-bold text-slate-500 hover:text-blue-700 hover:border-blue-300" data-tip-cat="Panduan Panel" data-tip-title="MITRE ATT&CK & Konteks Analitik" data-tip-body="Pemetaan teknik serangan berbasis bukti perintah/rule (MITRE ATT&CK) serta flag pengaman analitik (rasio volume rendah, sensor kredensial, dan status karantina baseline). Arahkan kursor ke tiap lencana untuk penjelasannya.">i</button>
+          </div>
           <div id="insp-mitre" class="flex flex-wrap gap-2"></div>
           <div id="insp-context-flags" class="flex flex-wrap gap-2 mt-2.5"></div>
         </div>
@@ -1862,7 +1901,10 @@ UEBA_HOST_ROLE="wazuh_manager"
   <!-- TOAST CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
+  <!-- FLOATING FORENSIC POPOVER TOOLTIP -->
+  <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
+
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.5.3-safe-delete"></script>
+  <script src="./app.js?v=3.6.0-forensic-popovers"></script>
 </body>
 </html>
