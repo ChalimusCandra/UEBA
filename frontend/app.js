@@ -238,6 +238,8 @@ let baselineChartInstance = null;
 let resourceTrendChartInstance = null;
 
 let currentTimelineItems = [];
+let currentUsersProfiles = [];
+let currentRecentAlerts = [];
 let currentFleetAgents = [];
 let selectedFleetAgentId = null;
 let selectedDeepDiveUser = null;
@@ -1111,14 +1113,34 @@ function applyAllFiltersAndRedraw(forceCharts = false) {
   const filteredItems = getFilteredItems();
 
   document.getElementById("kpi-windows").textContent = filteredItems.length;
-  document.getElementById("kpi-alerts").textContent = filteredItems.filter(
+  const escalatedItems = filteredItems.filter(
     it => it.severity_level === "WARNING" || it.severity_level === "CRITICAL"
-  ).length;
+  );
+  document.getElementById("kpi-alerts").textContent = escalatedItems.length;
+
+  const isSeedItem = it =>
+    Number(it.is_baseline_seed || 0) === 1 || (it.agent_id || it.host_assigned) === "WIN-SIM-VM01";
+  const seedWinCnt = filteredItems.filter(isSeedItem).length;
+  const seedEscCnt = escalatedItems.filter(isSeedItem).length;
+
+  const winHint = document.getElementById("kpi-windows")?.closest(".kpi-card")?.querySelector(".stat-hint");
+  if (winHint) {
+    winHint.textContent = seedWinCnt > 0
+      ? `Termasuk ${seedWinCnt} data seed simulator (WIN-SIM-VM01)`
+      : "Jendela aktivitas agent nyata terpantau";
+  }
+  const alertHint = document.getElementById("kpi-alerts")?.closest(".kpi-card")?.querySelector(".stat-hint");
+  if (alertHint) {
+    alertHint.textContent = seedEscCnt > 0
+      ? `Termasuk ${seedEscCnt} peringatan seed WIN-SIM-VM01 (≥ 78.5)`
+      : "Level Warning & Critical (≥ 78.5)";
+  }
 
   updateTimelineChart(filteredItems, forceCharts);
   // Severity chart selalu menghitung distribusi dari baseItems agar user bisa berpindah irisan
   updateSeverityChart(baseItems, forceCharts);
   renderForensicsTable();
+  renderUsersAndAlerts();
 }
 
 function updateTimelineChart(items, forceUpdate = false) {
@@ -1129,9 +1151,9 @@ function updateTimelineChart(items, forceUpdate = false) {
     m: activeModelFilter,
     sev: document.getElementById("forensic-sev-filter")?.value || "ALL",
     len: items.length,
-    firstId: items[0]?.evaluation_id,
-    lastId: items[items.length - 1]?.evaluation_id,
-    lastScore: items[items.length - 1]?.ensemble_risk_score
+    digest: items
+      .map(it => `${it.evaluation_id}:${it.ensemble_risk_score}:${it.if_risk_score}:${it.xgb_risk_score}:${it.severity_level}`)
+      .join("|"),
   });
 
   if (!forceUpdate && timelineChartInstance && sig === lastTimelineSig) {
@@ -1629,13 +1651,17 @@ function renderForensicsTable() {
 // 6. FETCH TIMELINE, USERS & ALERTS
 // ============================================================================
 async function openLatestForUser(userObj) {
-  const localMatch = [...currentTimelineItems].reverse().find(it => it.user_id === userObj.user_id);
+  const localMatch = [...currentTimelineItems].reverse().find(it =>
+    it.user_id === userObj.user_id &&
+    (!userObj.agent_id || (it.agent_id || it.host_assigned) === userObj.agent_id)
+  );
   if (localMatch) {
     openFlyout(localMatch);
     return;
   }
   try {
-    const res = await apiFetch(`${API_BASE}/users/${encodeURIComponent(userObj.user_id)}/history?limit=1`);
+    const agQuery = userObj.agent_id ? `&agent_id=${encodeURIComponent(userObj.agent_id)}` : "";
+    const res = await apiFetch(`${API_BASE}/users/${encodeURIComponent(userObj.user_id)}/history?limit=1${agQuery}`);
     const data = await res.json();
     const rec = (data.history || [])[0];
     if (rec) {
@@ -1709,6 +1735,106 @@ async function fetchTimeline() {
   }
 }
 
+function renderUsersAndAlerts() {
+  const agentFilter = document.getElementById("filter-agent")?.value || "ALL";
+  const userFilter = document.getElementById("filter-user")?.value || "ALL";
+  const hideSeed = !runtimeUiPrefs.show_seed_events && agentFilter === "ALL";
+
+  const users = (currentUsersProfiles || []).filter(u => {
+    const aid = u.agent_id || u.host_assigned || "WIN-SIM-VM01";
+    if (hideSeed && aid === "WIN-SIM-VM01") return false;
+    if (agentFilter !== "ALL" && aid !== agentFilter) return false;
+    if (userFilter !== "ALL" && u.user_id !== userFilter) return false;
+    return true;
+  });
+
+  const escUsers = users.filter(u => {
+    const s = String(u.account_status || "").toUpperCase();
+    return s === "WARNING" || s === "INVESTIGATING" || s.includes("COMPROMISED");
+  }).length;
+  const kpiEscEl = document.getElementById("kpi-escalated");
+  if (kpiEscEl) kpiEscEl.textContent = `${escUsers} / ${users.length}`;
+
+  const uTbody = document.getElementById("tbody-users");
+  if (uTbody) {
+    uTbody.innerHTML = "";
+    if (users.length === 0) {
+      uTbody.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-6">Belum ada profil akun aktif untuk filter terpilih.</td></tr>`;
+    } else {
+      users.forEach(u => {
+        const aid = u.agent_id || u.host_assigned || "WIN-SIM-VM01";
+        const seedBadge = aid === "WIN-SIM-VM01"
+          ? `<span class="text-[10px] text-slate-400">(${escapeHtml(aid)} · Seed)</span>`
+          : `<span class="text-[10px] text-slate-500">(${escapeHtml(aid)})</span>`;
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td class="mono font-semibold link">
+            <div>${escapeHtml(u.user_id)}</div>
+            <div>${seedBadge}</div>
+          </td>
+          <td class="text-slate-600">${escapeHtml(u.profile_baseline)}</td>
+          <td class="mono font-semibold text-slate-900">${Number(u.latest_risk_score).toFixed(2)}</td>
+          <td><span class="${sevBadgeClass(u.account_status)}">${escapeHtml(u.account_status)}</span></td>
+          <td class="mono text-right text-slate-500">${u.escalated_count} / ${u.total_evaluations}</td>
+        `;
+        tr.addEventListener("click", () => openLatestForUser(u));
+        uTbody.appendChild(tr);
+      });
+    }
+  }
+
+  const aStream = document.getElementById("alerts-stream");
+  if (aStream) {
+    const alerts = (currentRecentAlerts || []).filter(a => {
+      const aid = a.agent_id || "WIN-SIM-VM01";
+      const isSeed = Number(a.is_baseline_seed || 0) === 1 || aid === "WIN-SIM-VM01";
+      if (hideSeed && isSeed) return false;
+      if (agentFilter !== "ALL" && aid !== agentFilter) return false;
+      if (userFilter !== "ALL" && a.user_id !== userFilter) return false;
+      return true;
+    });
+    aStream.innerHTML = "";
+    if (alerts.length === 0) {
+      aStream.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-6">Belum ada peringatan eskalasi aktif.</td></tr>`;
+    } else {
+      alerts.forEach(a => {
+        const tr = document.createElement("tr");
+        const triage = a.triage_status || "OPEN";
+        const triageCls =
+          triage === "CONFIRMED_COMPROMISE" || triage === "CONFIRMED_TRUE" ? "sev sev-critical" :
+          triage === "INVESTIGATING" ? "sev sev-warning" :
+          triage === "FALSE_POSITIVE" ? "sev sev-normal" : "sev sev-notice";
+        const aid = a.agent_id || "-";
+
+        tr.innerHTML = `
+          <td class="mono font-semibold link">
+            <div>#${a.alert_id} ${escapeHtml(a.user_id)}</div>
+            <div class="text-[10px] font-normal text-slate-500">${escapeHtml(aid)}</div>
+          </td>
+          <td><span class="${sevBadgeClass(a.severity_level)}">${escapeHtml(a.severity_level)}</span></td>
+          <td class="mono font-semibold text-slate-900">${Number(a.risk_score).toFixed(2)}</td>
+          <td><span class="${triageCls}">${escapeHtml(triage)}</span></td>
+          <td class="mono text-xs text-slate-500">${escapeHtml(a.delivery_status || "LOGGED")}</td>
+        `;
+        tr.addEventListener("click", () => {
+          const match = currentTimelineItems.find(it => it.evaluation_id === a.evaluation_id);
+          if (match) {
+            openFlyout({
+              ...match,
+              latest_alert_id: a.alert_id,
+              alert_triage_status: a.triage_status,
+              alert_analyst_notes: a.analyst_notes,
+            });
+          } else {
+            openLatestForUser({ user_id: a.user_id, agent_id: a.agent_id });
+          }
+        });
+        aStream.appendChild(tr);
+      });
+    }
+  }
+}
+
 async function fetchUsersAndAlerts() {
   try {
     const [uRes, aRes] = await Promise.all([
@@ -1719,69 +1845,9 @@ async function fetchUsersAndAlerts() {
     const uData = await uRes.json();
     const aData = await aRes.json();
 
-    const users = uData.users || [];
-    const escUsers = users.filter(u => {
-      const s = String(u.account_status || "").toUpperCase();
-      return s === "WARNING" || s === "INVESTIGATING" || s.includes("COMPROMISED");
-    }).length;
-    document.getElementById("kpi-escalated").textContent = `${escUsers} / ${users.length}`;
-
-    const uTbody = document.getElementById("tbody-users");
-    if (uTbody) {
-      uTbody.innerHTML = "";
-      users.forEach(u => {
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td class="mono font-semibold link">${escapeHtml(u.user_id)}</td>
-          <td class="text-slate-600">${escapeHtml(u.profile_baseline)}</td>
-          <td class="mono font-semibold text-slate-900">${Number(u.latest_risk_score).toFixed(2)}</td>
-          <td><span class="${sevBadgeClass(u.account_status)}">${escapeHtml(u.account_status)}</span></td>
-          <td class="mono text-right text-slate-500">${u.escalated_count} / ${u.total_evaluations}</td>
-        `;
-        tr.addEventListener("click", () => openLatestForUser(u));
-        uTbody.appendChild(tr);
-      });
-    }
-
-    const aStream = document.getElementById("alerts-stream");
-    if (aStream) {
-      const alerts = aData.alerts || [];
-      aStream.innerHTML = "";
-      if (alerts.length === 0) {
-        aStream.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-6">Belum ada peringatan eskalasi.</td></tr>`;
-      } else {
-        alerts.forEach(a => {
-          const tr = document.createElement("tr");
-          const triage = a.triage_status || "OPEN";
-          const triageCls =
-            triage === "CONFIRMED_COMPROMISE" ? "sev sev-critical" :
-            triage === "INVESTIGATING" ? "sev sev-warning" :
-            triage === "FALSE_POSITIVE" ? "sev sev-normal" : "sev sev-notice";
-
-          tr.innerHTML = `
-            <td class="mono font-semibold link">#${a.alert_id} ${escapeHtml(a.user_id)}</td>
-            <td><span class="${sevBadgeClass(a.severity_level)}">${escapeHtml(a.severity_level)}</span></td>
-            <td class="mono font-semibold text-slate-900">${Number(a.risk_score).toFixed(2)}</td>
-            <td><span class="${triageCls}">${escapeHtml(triage)}</span></td>
-            <td class="mono text-xs text-slate-500">${escapeHtml(a.delivery_status || "LOGGED")}</td>
-          `;
-          tr.addEventListener("click", () => {
-            const match = currentTimelineItems.find(it => it.evaluation_id === a.evaluation_id);
-            if (match) {
-              openFlyout({
-                ...match,
-                latest_alert_id: a.alert_id,
-                alert_triage_status: a.triage_status,
-                alert_analyst_notes: a.analyst_notes,
-              });
-            } else {
-              openLatestForUser({ user_id: a.user_id });
-            }
-          });
-          aStream.appendChild(tr);
-        });
-      }
-    }
+    currentUsersProfiles = uData.users || [];
+    currentRecentAlerts = aData.alerts || [];
+    renderUsersAndAlerts();
   } catch (e) {
     console.error("Failed fetching users/alerts:", e);
   }
@@ -2229,7 +2295,8 @@ async function confirmResetDatabase(evt) {
     lastSeveritySig = "";
     closeFlyout();
     closeResetModal();
-    await refreshAll();
+    await Promise.all([fetchAgentFleet(true, { silent: true }), refreshAll()]);
+    applyAllFiltersAndRedraw(true);
     const okMsg = scope === "agent_specific"
       ? `Baseline agent ${agentId} berhasil direset ke NEW (${data.deleted_evaluations ?? 0} evaluasi, ${data.deleted_alerts ?? 0} alert dihapus).`
       : scope === "simulation_only"
@@ -2381,7 +2448,14 @@ function syncAgentFilterOptions(agents) {
     opt.textContent = `${a.agent_id} (${String(a.os_type || "windows").toUpperCase()} · ${stateTag})`;
     sel.appendChild(opt);
   });
+  if (runtimeUiPrefs.show_seed_events && !agents.some(a => a.agent_id === "WIN-SIM-VM01")) {
+    const seedOpt = document.createElement("option");
+    seedOpt.value = "WIN-SIM-VM01";
+    seedOpt.textContent = "WIN-SIM-VM01 (WINDOWS · Seed Simulator)";
+    sel.appendChild(seedOpt);
+  }
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  else sel.value = "ALL";
 }
 
 async function fetchAgentFleet(syncWazuh = false, { silent = false } = {}) {
@@ -3039,6 +3113,7 @@ function applyRuntimePreferences(prefs) {
     pollLabel.textContent = `Auto-refresh ${secs} dtk`;
   }
   setupPollingFn();
+  if (currentFleetAgents.length > 0) syncAgentFilterOptions(currentFleetAgents);
 }
 
 async function syncRuntimeSettingsSilent() {

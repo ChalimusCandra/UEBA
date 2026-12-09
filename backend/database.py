@@ -1081,6 +1081,16 @@ def save_evaluation_record(
                 now_iso,
             ),
         )
+        if ens_sev not in {"WARNING", "CRITICAL"}:
+            # Bersihkan alert UNREVIEWED/OPEN bila evaluasi jam terbuka ini turun kembali ke NORMAL/NOTICE
+            conn.execute(
+                """
+                DELETE FROM incident_alerts
+                WHERE evaluation_id = ?
+                  AND triage_status IN ('UNREVIEWED', 'OPEN');
+                """,
+                (effective_eval_id,),
+            )
         conn.commit()
     return effective_eval_id
 
@@ -1371,26 +1381,29 @@ def fetch_timeline(
     with _db_lock, get_connection(db_path) as conn:
         rows = conn.execute(
             f"""
-            SELECT e.evaluation_id, e.agent_id, e.user_id, e.os_type,
-                   u.profile_baseline, u.host_assigned,
-                   e.window_start, e.window_end, e.if_raw_score, e.if_risk_score,
-                   e.xgb_risk_score, e.ensemble_risk_score, e.severity_level,
-                   e.detection_source, e.baseline_state_at_eval, e.is_quarantined,
-                   e.explainability_json, e.forensic_evidence_json,
-                   e.features_payload_json, e.triage_status, e.analyst_notes,
-                   e.reviewed_by, e.reviewed_at, e.is_baseline_seed, e.created_at,
-                   a.alert_id AS latest_alert_id,
-                   a.triage_status AS alert_triage_status,
-                   a.analyst_notes AS alert_analyst_notes,
-                   a.ai_explanation_text AS ai_explanation_text
-            FROM telemetry_evaluations e
-            JOIN users_profile u ON e.agent_id = u.agent_id AND e.user_id = u.user_id
-            LEFT JOIN incident_alerts a ON a.alert_id = (
-                SELECT MAX(a2.alert_id) FROM incident_alerts a2 WHERE a2.evaluation_id = e.evaluation_id
-            )
-            {where_clause}
-            ORDER BY e.is_baseline_seed DESC, e.window_start ASC, e.created_at ASC
-            LIMIT ?
+            SELECT * FROM (
+                SELECT e.evaluation_id, e.agent_id, e.user_id, e.os_type,
+                       u.profile_baseline, u.host_assigned,
+                       e.window_start, e.window_end, e.if_raw_score, e.if_risk_score,
+                       e.xgb_risk_score, e.ensemble_risk_score, e.severity_level,
+                       e.detection_source, e.baseline_state_at_eval, e.is_quarantined,
+                       e.explainability_json, e.forensic_evidence_json,
+                       e.features_payload_json, e.triage_status, e.analyst_notes,
+                       e.reviewed_by, e.reviewed_at, e.is_baseline_seed, e.created_at,
+                       a.alert_id AS latest_alert_id,
+                       a.triage_status AS alert_triage_status,
+                       a.analyst_notes AS alert_analyst_notes,
+                       a.ai_explanation_text AS ai_explanation_text
+                FROM telemetry_evaluations e
+                JOIN users_profile u ON e.agent_id = u.agent_id AND e.user_id = u.user_id
+                LEFT JOIN incident_alerts a ON a.alert_id = (
+                    SELECT MAX(a2.alert_id) FROM incident_alerts a2 WHERE a2.evaluation_id = e.evaluation_id
+                )
+                {where_clause}
+                ORDER BY e.is_baseline_seed ASC, e.window_start DESC, e.created_at DESC
+                LIMIT ?
+            ) sub
+            ORDER BY sub.is_baseline_seed DESC, sub.window_start ASC, sub.created_at ASC
             """,
             tuple(params),
         ).fetchall()
@@ -1553,34 +1566,29 @@ def fetch_agent_baseline_progress(
 
 
 def fetch_recent_alerts(limit: int = 20, agent_id: Optional[str] = None, db_path: Path = DB_PATH) -> List[Dict[str, Any]]:
+    # Sembunyikan alert orphan maupun alert UNREVIEWED/OPEN yang jendela evaluasinya sudah turun kembali ke NORMAL/NOTICE
+    base_sql = """
+        SELECT a.alert_id, a.evaluation_id, a.agent_id, a.user_id, a.severity_level, a.risk_score,
+               a.target_channel, a.delivery_status, a.triage_status, a.analyst_notes,
+               a.ai_explanation_text, a.triaged_at, a.message_preview, a.created_at,
+               e.os_type, e.detection_source, e.forensic_evidence_json, e.features_payload_json,
+               e.is_baseline_seed, e.window_start, e.severity_level AS current_eval_severity
+        FROM incident_alerts a
+        INNER JOIN telemetry_evaluations e ON a.evaluation_id = e.evaluation_id
+        WHERE NOT (
+            a.triage_status IN ('UNREVIEWED', 'OPEN')
+            AND e.severity_level NOT IN ('WARNING', 'CRITICAL')
+        )
+    """
     with _db_lock, get_connection(db_path) as conn:
         if agent_id and agent_id.strip():
             rows = conn.execute(
-                """
-                SELECT a.alert_id, a.evaluation_id, a.agent_id, a.user_id, a.severity_level, a.risk_score,
-                       a.target_channel, a.delivery_status, a.triage_status, a.analyst_notes,
-                       a.ai_explanation_text, a.triaged_at, a.message_preview, a.created_at,
-                       e.os_type, e.detection_source, e.forensic_evidence_json, e.features_payload_json
-                FROM incident_alerts a
-                LEFT JOIN telemetry_evaluations e ON a.evaluation_id = e.evaluation_id
-                WHERE a.agent_id = ?
-                ORDER BY a.alert_id DESC
-                LIMIT ?
-                """,
+                base_sql + "\n  AND a.agent_id = ?\nORDER BY a.alert_id DESC\nLIMIT ?",
                 (agent_id.strip(), limit),
             ).fetchall()
         else:
             rows = conn.execute(
-                """
-                SELECT a.alert_id, a.evaluation_id, a.agent_id, a.user_id, a.severity_level, a.risk_score,
-                       a.target_channel, a.delivery_status, a.triage_status, a.analyst_notes,
-                       a.ai_explanation_text, a.triaged_at, a.message_preview, a.created_at,
-                       e.os_type, e.detection_source, e.forensic_evidence_json, e.features_payload_json
-                FROM incident_alerts a
-                LEFT JOIN telemetry_evaluations e ON a.evaluation_id = e.evaluation_id
-                ORDER BY a.alert_id DESC
-                LIMIT ?
-                """,
+                base_sql + "\nORDER BY a.alert_id DESC\nLIMIT ?",
                 (limit,),
             ).fetchall()
 
