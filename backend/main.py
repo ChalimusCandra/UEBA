@@ -1075,10 +1075,24 @@ def triage_alert(alert_id: int, payload: TriageUpdateRequest):
     }
 
 
-def _build_audit_rows(dataset: str) -> List[Dict[str, Any]]:
+def _build_audit_rows(
+    dataset: str,
+    include_seed: bool = True,
+    agent_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """Menyusun baris laporan audit forensik untuk 47 window uji atau riwayat live DB."""
     if dataset == "live_db":
-        records = fetch_timeline(limit=2000, db_path=DB_PATH)
+        clean_aid = agent_id.strip() if isinstance(agent_id, str) and agent_id.strip() and agent_id.strip().upper() != "ALL" else None
+        clean_uid = user_id.strip().lower() if isinstance(user_id, str) and user_id.strip() and user_id.strip().upper() != "ALL" else None
+        records = fetch_timeline(limit=2000, agent_id=clean_aid, user_id=clean_uid, db_path=DB_PATH)
+        if not include_seed and (clean_aid is None):
+            records = [
+                r for r in records
+                if not r.get("is_baseline_seed")
+                and str(r.get("agent_id") or r.get("host_assigned") or "") != "WIN-SIM-VM01"
+                and not str(r.get("evaluation_id") or "").startswith("SEED-")
+            ]
         rows = []
         for idx, rec in enumerate(records, start=1):
             fe = rec.get("forensic_evidence", {})
@@ -1160,10 +1174,13 @@ def _build_audit_rows(dataset: str) -> List[Dict[str, Any]]:
 def export_audit_report(
     format: Literal["csv", "json", "html"] = Query(default="csv"),
     dataset: Literal["test_47", "live_db"] = Query(default="test_47"),
+    include_seed: bool = Query(default=True),
+    agent_id: Optional[str] = Query(default=None),
+    user_id: Optional[str] = Query(default=None),
 ):
     if not engine.loaded:
         engine.load()
-    rows = _build_audit_rows(dataset)
+    rows = _build_audit_rows(dataset, include_seed=include_seed, agent_id=agent_id, user_id=user_id)
 
     if format == "json":
         return {"status": "success", "dataset": dataset, "total_rows": len(rows), "rows": rows}

@@ -412,7 +412,15 @@ async function handleSocLogout() {
 
 async function downloadAuthenticatedReport(format, dataset) {
   try {
-    const res = await apiFetch(`${API_BASE}/reports/export?format=${encodeURIComponent(format)}&dataset=${encodeURIComponent(dataset)}`);
+    const params = new URLSearchParams({ format, dataset });
+    if (dataset === "live_db") {
+      params.set("include_seed", runtimeUiPrefs.show_seed_events ? "true" : "false");
+      const agFilter = document.getElementById("filter-agent")?.value || "ALL";
+      const usrFilter = document.getElementById("filter-user")?.value || "ALL";
+      if (agFilter !== "ALL") params.set("agent_id", agFilter);
+      if (usrFilter !== "ALL") params.set("user_id", usrFilter);
+    }
+    const res = await apiFetch(`${API_BASE}/reports/export?${params.toString()}`);
     if (!res.ok) {
       const errTxt = await res.text();
       throw new Error(`HTTP ${res.status}: ${errTxt}`);
@@ -1137,8 +1145,9 @@ function applyAllFiltersAndRedraw(forceCharts = false) {
   }
 
   updateTimelineChart(filteredItems, forceCharts);
-  // Severity chart selalu menghitung distribusi dari baseItems agar user bisa berpindah irisan
+  // Severity chart & ringkasan antrean triage mengikuti baseItems agar sinkron dengan Data Seed / Filter Agent / User / Search
   updateSeverityChart(baseItems, forceCharts);
+  updateTriageSummaryBar(computeClientTriageSummary(baseItems));
   renderForensicsTable();
   renderUsersAndAlerts();
 }
@@ -1599,6 +1608,10 @@ function renderForensicsTable() {
   if (countEl) countEl.textContent = String(list.length);
 
   tbody.innerHTML = "";
+  if (list.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="10" class="text-center text-slate-500 py-8">Belum ada event evaluasi untuk filter saat ini.</td></tr>`;
+    return;
+  }
   list.forEach(it => {
     const tr = document.createElement("tr");
     if (selectedEvalId && it.evaluation_id === selectedEvalId) {
@@ -1728,7 +1741,6 @@ async function fetchTimeline() {
       ...it,
       triage_status: resolveTriageStatus(it),
     }));
-    updateTriageSummaryBar(computeClientTriageSummary(currentTimelineItems));
     applyAllFiltersAndRedraw(false);
   } catch (e) {
     console.error("Failed fetching timeline:", e);
@@ -2136,7 +2148,6 @@ async function saveAlertTriage() {
     selectedEvalItem.reviewed_by = ev.reviewed_by || "SOC_Analyst_Web";
     selectedEvalItem.reviewed_at = ev.reviewed_at || new Date().toISOString();
     populateFlyout(selectedEvalItem);
-    if (data.triage_summary) updateTriageSummaryBar(data.triage_summary);
     showToast(`Status verifikasi ${evalId} disimpan sebagai ${statusVal}.`, "success");
     await refreshAll();
   } catch (e) {
