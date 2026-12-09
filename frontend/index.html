@@ -549,6 +549,10 @@
               <input id="toggle-poll" type="checkbox" class="accent-blue-600 rounded" checked />
               <span id="toggle-poll-label">Auto-refresh 15 dtk</span>
             </label>
+            <label class="field flex items-center gap-2 cursor-pointer select-none text-slate-600" title="Sertakan 75 jendela data seed simulator WIN-SIM-VM01 (November 2026)">
+              <input id="toggle-seed-events" type="checkbox" class="accent-blue-600 rounded" />
+              <span>Data Seed (Nov)</span>
+            </label>
             <button id="btn-refresh" class="btn btn-primary">Muat Ulang</button>
           </div>
           <div id="active-filters-bar" class="hidden flex flex-wrap items-center gap-2.5 pt-3 border-t border-slate-100">
@@ -1301,7 +1305,7 @@
               </label>
               <div class="flex flex-wrap items-center justify-between gap-4">
                 <label class="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer select-none">
-                  <input id="set-pref-seed" type="checkbox" class="accent-blue-600 rounded w-4 h-4" checked />
+                  <input id="set-pref-seed" type="checkbox" class="accent-blue-600 rounded w-4 h-4" />
                   <span>Tampilkan event baseline simulasi</span>
                 </label>
                 <button id="btn-save-prefs" type="submit" class="btn btn-primary">Simpan Preferensi</button>

@@ -257,7 +257,7 @@ let liveSyncIntervalMs = 30000;
 let runtimeUiPrefs = {
   auto_refresh_ms: 15000,
   live_sync_interval_ms: 30000,
-  show_seed_events: true
+  show_seed_events: false
 };
 
 function resolveTriageStatus(item) {
@@ -2923,6 +2923,26 @@ document.addEventListener("DOMContentLoaded", async () => {
     applyAllFiltersAndRedraw(true);
   });
 
+  document.getElementById("toggle-seed-events")?.addEventListener("change", async e => {
+    const enabled = Boolean(e.target?.checked);
+    runtimeUiPrefs.show_seed_events = enabled;
+    const prefSeedChk = document.getElementById("set-pref-seed");
+    if (prefSeedChk) prefSeedChk.checked = enabled;
+    if (currentFleetAgents.length > 0) syncAgentFilterOptions(currentFleetAgents);
+    lastTimelineSig = "";
+    lastSeveritySig = "";
+    applyAllFiltersAndRedraw(true);
+    try {
+      await apiFetch(`${API_BASE}/system/settings/preferences`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ show_seed_events: enabled }),
+      });
+    } catch {
+      // Tetap berlaku untuk sesi aktif bila mode read-only publik aktif
+    }
+  });
+
   // Multi-Agent Fleet Listeners
   document.getElementById("btn-sync-wazuh")?.addEventListener("click", () => fetchAgentFleet(true));
   document.getElementById("btn-fleet-back")?.addEventListener("click", closeFleetAgentDetail);
@@ -3104,7 +3124,7 @@ function applyRuntimePreferences(prefs) {
   runtimeUiPrefs = {
     auto_refresh_ms: Number(prefs.auto_refresh_ms || 15000),
     live_sync_interval_ms: Number(prefs.live_sync_interval_ms || 30000),
-    show_seed_events: prefs.show_seed_events !== false
+    show_seed_events: Boolean(prefs.show_seed_events === true || prefs.show_seed_events === "true")
   };
   liveSyncIntervalMs = Math.max(10000, runtimeUiPrefs.live_sync_interval_ms);
   const pollLabel = document.getElementById("toggle-poll-label");
@@ -3112,6 +3132,10 @@ function applyRuntimePreferences(prefs) {
     const secs = Math.round(runtimeUiPrefs.auto_refresh_ms / 1000);
     pollLabel.textContent = `Auto-refresh ${secs} dtk`;
   }
+  const topSeedChk = document.getElementById("toggle-seed-events");
+  if (topSeedChk) topSeedChk.checked = runtimeUiPrefs.show_seed_events;
+  const setSeedChk = document.getElementById("set-pref-seed");
+  if (setSeedChk) setSeedChk.checked = runtimeUiPrefs.show_seed_events;
   setupPollingFn();
   if (currentFleetAgents.length > 0) syncAgentFilterOptions(currentFleetAgents);
 }

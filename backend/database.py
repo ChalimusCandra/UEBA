@@ -66,6 +66,42 @@ def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
     return row is not None
 
 
+def _ensure_default_preferences(conn: sqlite3.Connection, now_iso: str) -> None:
+    """Mengisi preferensi sistem default bila belum ada, dan migrasi satu kali default seed -> false."""
+    default_prefs = (
+        ("auto_refresh_ms", "15000"),
+        ("live_sync_interval_ms", "30000"),
+        ("show_seed_events", "false"),
+    )
+    for p_key, p_val in default_prefs:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
+            VALUES (?, ?, 'system', ?)
+            """,
+            (p_key, p_val, now_iso),
+        )
+    migrated_seed_def = conn.execute(
+        "SELECT 1 FROM system_preferences WHERE pref_key = 'seed_default_migrated_v3';"
+    ).fetchone()
+    if not migrated_seed_def:
+        conn.execute(
+            """
+            UPDATE system_preferences
+            SET pref_value = 'false', updated_at = ?
+            WHERE pref_key = 'show_seed_events' AND updated_by = 'system';
+            """,
+            (now_iso,),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
+            VALUES ('seed_default_migrated_v3', 'true', 'system', ?)
+            """,
+            (now_iso,),
+        )
+
+
 def _table_columns(conn: sqlite3.Connection, table_name: str) -> set:
     if not _table_exists(conn, table_name):
         return set()
@@ -546,19 +582,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 ),
             )
 
-        default_prefs = (
-            ("auto_refresh_ms", "15000"),
-            ("live_sync_interval_ms", "30000"),
-            ("show_seed_events", "true"),
-        )
-        for p_key, p_val in default_prefs:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
-                VALUES (?, ?, 'system', ?)
-                """,
-                (p_key, p_val, now_iso),
-            )
+        _ensure_default_preferences(conn, now_iso)
 
         # Pastikan seluruh baris memiliki triage_status valid: >= 65.0 wajib UNREVIEWED, < 65.0 NORMAL berstatus AUTO_CLEARED
         conn.execute(
@@ -828,19 +852,7 @@ def reset_to_baseline(
                 ),
             )
 
-        default_prefs = (
-            ("auto_refresh_ms", "15000"),
-            ("live_sync_interval_ms", "30000"),
-            ("show_seed_events", "true"),
-        )
-        for p_key, p_val in default_prefs:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
-                VALUES (?, ?, 'system', ?)
-                """,
-                (p_key, p_val, now_iso),
-            )
+        _ensure_default_preferences(conn, now_iso)
 
         for aid, uid, prof, host, os_t, bstat in DEFAULT_USERS:
             conn.execute(
@@ -1771,7 +1783,7 @@ def get_all_preferences(db_path: Optional[Path] = None) -> Dict[str, Any]:
         except Exception:
             return default
 
-    show_seed_raw = str(raw_map.get("show_seed_events", "true")).strip().lower()
+    show_seed_raw = str(raw_map.get("show_seed_events", "false")).strip().lower()
     return {
         "auto_refresh_ms": _as_int("auto_refresh_ms", 15000, 5000, 300000),
         "live_sync_interval_ms": _as_int("live_sync_interval_ms", 30000, 10000, 300000),
