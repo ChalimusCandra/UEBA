@@ -324,6 +324,8 @@ function showSocLoginOverlay(errMsg = "") {
   if (ov) ov.classList.remove("hidden");
   const bar = document.getElementById("auth-session-bar");
   if (bar) bar.classList.add("hidden");
+  const mobLogout = document.getElementById("btn-logout-mobile");
+  if (mobLogout) mobLogout.classList.add("hidden");
   const errEl = document.getElementById("soc-login-error");
   if (errEl) {
     if (errMsg) {
@@ -340,9 +342,11 @@ function hideSocLoginOverlay(userObj) {
   const ov = document.getElementById("soc-auth-overlay");
   if (ov) ov.classList.add("hidden");
   const bar = document.getElementById("auth-session-bar");
+  const mobLogout = document.getElementById("btn-logout-mobile");
   const pill = document.getElementById("auth-user-pill");
   const avatar = document.getElementById("auth-avatar");
   if (bar) bar.classList.remove("hidden");
+  if (mobLogout) mobLogout.classList.remove("hidden");
   if (pill && socCurrentUser) {
     pill.textContent = `${socCurrentUser.username} · ${socCurrentUser.role}`;
   }
@@ -696,7 +700,8 @@ function initForensicPopovers() {
   });
   document.addEventListener("click", e => {
     const trig = e.target?.closest?.(".ueba-tip-trigger");
-    if (trig && trig.closest("#flyout")) {
+    const isTouchDevice = Boolean(window.matchMedia && window.matchMedia("(hover: none), (pointer: coarse)").matches);
+    if (trig && (trig.closest("#flyout") || isTouchDevice)) {
       e.stopPropagation();
       if (activeTipTrigger === trig) hideForensicPopover();
       else showForensicPopover(trig);
@@ -863,7 +868,11 @@ function switchView(viewName) {
   if (target) target.classList.remove("hidden");
 
   document.querySelectorAll(".nav-link[data-view]").forEach(btn => {
-    btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
+    const isActive = btn.getAttribute("data-view") === viewName;
+    btn.classList.toggle("active", isActive);
+    if (isActive && window.innerWidth < 768) {
+      btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    }
   });
   document.querySelectorAll(".tab[data-view]").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
@@ -3349,6 +3358,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Triage & Logout
   document.getElementById("btn-save-triage")?.addEventListener("click", saveAlertTriage);
   document.getElementById("btn-logout")?.addEventListener("click", handleSocLogout);
+  document.getElementById("btn-logout-mobile")?.addEventListener("click", handleSocLogout);
 
   // Dynamic Threshold Simulator
   const thSlider = document.getElementById("threshold-slider");

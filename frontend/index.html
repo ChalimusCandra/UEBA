@@ -448,6 +448,182 @@
       opacity: 1;
       transform: translateY(0);
     }
+
+    /* Mobile-Only Optimizations (< 768px & < 640px) — Desktop (>= 768px) tetap identik */
+    @media (min-width: 768px) {
+      #btn-logout-mobile {
+        display: none !important;
+      }
+    }
+
+    @media (max-width: 767px) {
+      body.h-screen {
+        height: 100dvh;
+        min-height: 100dvh;
+      }
+      #auth-session-bar {
+        display: none !important;
+      }
+      #btn-logout-mobile:not(.hidden) {
+        display: inline-flex;
+      }
+      #main-nav-scroll {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        gap: 6px;
+        padding: 6px 12px;
+      }
+      #main-nav-links {
+        flex-wrap: nowrap;
+        gap: 4px;
+      }
+      .nav-link {
+        padding: 7px 11px;
+        font-size: 12.5px;
+      }
+      .panel {
+        border-radius: 14px;
+      }
+      .panel-head {
+        padding: 14px 16px;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .flyout {
+        width: 100vw;
+        border-radius: 0;
+        border-left: none;
+      }
+      .kv-row td {
+        padding: 8px 10px;
+        font-size: 12.5px;
+      }
+      .kv-row td:first-child {
+        width: 52%;
+        word-break: break-word;
+      }
+      .fixed > .panel {
+        max-height: 90dvh;
+        overflow-y: auto;
+      }
+      .fixed > .panel .panel-head {
+        position: sticky;
+        top: 0;
+        background: #ffffff;
+        z-index: 5;
+      }
+      #view-events .overflow-auto {
+        max-height: 62dvh !important;
+        min-height: 260px;
+      }
+    }
+
+    @media (max-width: 639px) {
+      .kpi-card {
+        padding: 14px 16px;
+        border-radius: 14px;
+      }
+      .stat-value {
+        font-size: 22px;
+      }
+      .stat-label {
+        font-size: 12px;
+      }
+      .stat-hint {
+        font-size: 11px;
+      }
+      .tbl th,
+      .tbl td {
+        padding: 10px 12px;
+        font-size: 12.5px;
+      }
+      .btn {
+        height: 38px;
+        padding: 0 12px;
+        font-size: 13px;
+      }
+      .btn-sm {
+        height: 34px;
+        padding: 0 10px;
+        font-size: 12px;
+      }
+      .field {
+        height: 38px;
+        padding: 0 12px;
+        font-size: 13px;
+      }
+      #global-filter-bar > div:first-child {
+        gap: 8px;
+      }
+      #global-filter-bar > div:first-child > div {
+        flex: 1 1 100%;
+        min-width: 0;
+      }
+      #global-filter-bar select {
+        flex: 1 1 100%;
+        min-width: 0;
+        width: 100%;
+      }
+      #global-filter-bar label.field {
+        flex: 1 1 140px;
+        min-width: 0;
+        justify-content: flex-start;
+        gap: 6px;
+        font-size: 12px;
+        padding: 0 10px;
+      }
+      #global-filter-bar #btn-refresh {
+        width: 100%;
+      }
+      #view-dashboard [role="group"] {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 2px;
+      }
+      #view-dashboard .model-btn {
+        padding-left: 4px !important;
+        padding-right: 4px !important;
+        font-size: 11.5px !important;
+        text-align: center;
+      }
+      #triage-summary-bar {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px 12px;
+        padding: 12px 16px;
+      }
+      #view-events-quickbar {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 2px;
+      }
+      #view-events-quickbar::-webkit-scrollbar {
+        display: none;
+      }
+      #view-events-quickbar button {
+        flex-shrink: 0;
+      }
+      #toast-container {
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+      }
+      .toast {
+        min-width: 0;
+        max-width: none;
+        width: 100%;
+        padding: 12px 14px;
+        font-size: 13px;
+      }
+      .agent-card {
+        padding: 16px;
+        gap: 14px;
+      }
+    }
   </style>
 </head>
 <body class="h-screen flex flex-col overflow-hidden">
@@ -455,21 +631,21 @@
   <!-- TOP HEADER & HORIZONTAL NAVIGATION -->
   <header class="app-header shrink-0 z-20">
     <!-- Baris 1: Brand & Status Sesi -->
-    <div class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 h-16 flex items-center gap-4">
-      <div class="flex items-center gap-3">
-        <div class="w-9 h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
+    <div class="max-w-[1400px] mx-auto px-4 sm:px-10 lg:px-12 h-14 sm:h-16 flex items-center gap-2.5 sm:gap-4">
+      <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+        <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600 shrink-0">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             <path d="M9 12l2 2 4-4"/>
           </svg>
         </div>
-        <div class="leading-tight">
-          <div class="text-[15.5px] font-bold tracking-tight text-slate-900">UEBA Sentinel</div>
-          <div class="text-[11.5px] text-slate-500">Security Analytics · Wazuh SIEM</div>
+        <div class="leading-tight min-w-0">
+          <div class="text-[14.5px] sm:text-[15.5px] font-bold tracking-tight text-slate-900 truncate">UEBA Sentinel</div>
+          <div class="hidden sm:block text-[11.5px] text-slate-500">Security Analytics · Wazuh SIEM</div>
         </div>
       </div>
 
-      <div class="ml-auto flex items-center gap-3">
+      <div class="ml-auto flex items-center gap-2 sm:gap-3 shrink-0">
         <span class="health-pill" title="Status Backend REST API">
           <span id="dot-api" class="dot"></span>
           <span id="status-api">API</span>
@@ -482,14 +658,15 @@
           <span id="auth-user-pill" class="text-xs mono text-blue-700 font-medium">--</span>
           <button id="btn-logout" class="text-[11.5px] font-medium px-3 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 cursor-pointer">Keluar</button>
         </div>
-        <div id="auth-avatar" class="w-9 h-9 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold flex items-center justify-center" title="SOC Analyst">SA</div>
+        <button id="btn-logout-mobile" type="button" class="hidden items-center text-[11.5px] font-medium px-2.5 h-8 rounded-full bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 cursor-pointer shrink-0">Keluar</button>
+        <div id="auth-avatar" class="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-bold flex items-center justify-center shrink-0" title="SOC Analyst">SA</div>
       </div>
     </div>
 
     <!-- Baris 2: Menu Navigasi Horizontal -->
     <div class="border-t border-slate-100 bg-white">
-      <nav class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex flex-wrap items-center justify-between gap-3" aria-label="Navigasi Utama">
-        <div class="flex flex-wrap items-center gap-1">
+      <nav id="main-nav-scroll" class="topnav-scroll max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 py-2 flex md:flex-wrap items-center justify-between gap-3" aria-label="Navigasi Utama">
+        <div id="main-nav-links" class="flex md:flex-wrap items-center gap-1 shrink-0">
           <button class="nav-link active" data-view="dashboard">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
             <span>Dashboard</span>
@@ -537,15 +714,15 @@
 
   <!-- MAIN CONTENT (FULL WIDTH & LEGA) -->
   <main class="flex-1 overflow-y-auto">
-    <div class="max-w-[1400px] mx-auto px-6 sm:px-10 lg:px-12 pt-9 pb-14 space-y-8">
+    <div class="max-w-[1400px] mx-auto px-4 sm:px-10 lg:px-12 pt-5 sm:pt-9 pb-10 sm:pb-14 space-y-5 sm:space-y-8">
 
         <!-- PAGE TITLE & QUICK ACTIONS -->
-        <div class="flex flex-wrap items-center justify-between gap-5">
+        <div class="flex flex-wrap items-center justify-between gap-4 sm:gap-5">
           <div>
-            <h1 id="page-heading" class="text-2xl font-bold tracking-tight text-slate-900">Ringkasan Keamanan</h1>
-            <p id="page-subtitle" class="text-sm text-slate-500 mt-1">Pemantauan skor risiko entitas, evolusi anomali, dan insiden terkini berbasis Hybrid Ensemble.</p>
+            <h1 id="page-heading" class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">Ringkasan Keamanan</h1>
+            <p id="page-subtitle" class="text-xs sm:text-sm text-slate-500 mt-1">Pemantauan skor risiko entitas, evolusi anomali, dan insiden terkini berbasis Hybrid Ensemble.</p>
           </div>
-          <div class="flex flex-wrap items-center gap-3">
+          <div class="w-full sm:w-auto grid grid-cols-2 sm:flex items-center gap-2.5 sm:gap-3">
             <button id="btn-test-tg" class="btn">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
               <span>Uji Telegram</span>
@@ -598,9 +775,9 @@
         </div>
 
         <!-- VIEW: DASHBOARD -->
-        <section id="view-dashboard" class="view space-y-7">
+        <section id="view-dashboard" class="view space-y-5 sm:space-y-7">
           <!-- KPI Row -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-6">
             <div class="kpi-card">
               <div class="kpi-accent bg-blue-500"></div>
               <div class="stat-label">Total Evaluasi</div>
@@ -642,7 +819,7 @@
                   <button data-model="all" class="model-btn px-3.5 h-8 text-xs rounded-lg">Semua</button>
                 </div>
               </div>
-              <div class="p-6 h-[350px]"><canvas id="timelineChart"></canvas></div>
+              <div class="p-3.5 sm:p-6 h-[245px] sm:h-[350px]"><canvas id="timelineChart"></canvas></div>
             </div>
 
             <div class="panel xl:col-span-4">
@@ -652,7 +829,7 @@
                   <div class="panel-sub mt-0.5">Klik irisan grafik untuk menyaring data</div>
                 </div>
               </div>
-              <div class="p-6 h-[350px]"><canvas id="severityChart"></canvas></div>
+              <div class="p-3.5 sm:p-6 h-[245px] sm:h-[350px]"><canvas id="severityChart"></canvas></div>
             </div>
           </div>
 
@@ -682,7 +859,7 @@
                   <div class="panel-sub mt-0.5">Status triage &amp; pengiriman Telegram</div>
                 </div>
               </div>
-              <div class="overflow-y-auto max-h-[340px]">
+              <div class="overflow-x-auto overflow-y-auto max-h-[340px]">
                 <table class="tbl">
                   <thead>
                     <tr><th>Akun</th><th>Risiko</th><th>Skor</th><th>Triage</th><th>Pengiriman</th></tr>
@@ -748,7 +925,7 @@
           <!-- TAHAP 2: DETAIL ISI VM TERPILIH (MUNCUL SAAT KARTU VM DIKLIK) -->
           <div id="fleet-detail-stage" class="hidden space-y-6">
             <!-- Header VM Terpilih + Tombol Kembali -->
-            <div class="panel p-5 flex flex-wrap items-center justify-between gap-4">
+            <div class="panel p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
               <div class="flex flex-wrap items-center gap-4">
                 <button id="btn-fleet-back" class="btn btn-sm">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
@@ -814,8 +991,8 @@
                   </div>
                   <span id="deepdive-status-badge" class="sev border-slate-200 text-slate-600 bg-slate-100 shrink-0">NEW</span>
                 </div>
-                <div class="p-6 flex-1 flex flex-col gap-5">
-                  <div class="grid grid-cols-3 gap-4">
+                <div class="p-4 sm:p-6 flex-1 flex flex-col gap-5">
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                     <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
                       <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Clean Windows</div>
                       <div id="dd-clean-cnt" class="mono text-xl font-bold text-emerald-600 mt-1.5">0 / 50</div>
@@ -862,7 +1039,7 @@
                   </table>
                 </div>
 
-                <div id="deepdive-events-empty" class="flex-1 min-h-[320px] flex flex-col items-center justify-center text-center p-10">
+                <div id="deepdive-events-empty" class="flex-1 min-h-[220px] sm:min-h-[320px] flex flex-col items-center justify-center text-center p-6 sm:p-10">
                   <div class="w-11 h-11 rounded-xl bg-slate-50 border border-slate-200 text-slate-400 flex items-center justify-center mb-3">
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                   </div>
@@ -888,7 +1065,7 @@
           </div>
 
           <!-- Filter Cepat Status Verifikasi -->
-          <div class="flex flex-wrap items-center gap-2.5">
+          <div id="view-events-quickbar" class="flex flex-wrap items-center gap-2.5">
             <button data-triage="ALL" class="triage-qbtn btn btn-primary btn-sm rounded-full">Semua</button>
             <button data-triage="UNREVIEWED" class="triage-qbtn btn btn-sm rounded-full">Belum Diperiksa</button>
             <button data-triage="INVESTIGATING" class="triage-qbtn btn btn-sm rounded-full">Investigasi</button>
@@ -906,7 +1083,7 @@
                 <div class="panel-sub mt-0.5">Klik baris mana pun untuk meninjau bukti forensik dan memperbarui status verifikasi.</div>
               </div>
               <div class="flex flex-wrap items-center gap-2.5">
-                <select id="forensic-sev-filter" class="field h-9 text-xs">
+                <select id="forensic-sev-filter" class="field h-9 text-xs w-full sm:w-auto">
                   <option value="ALL">Semua Tingkat Risiko</option>
                   <option value="ESCALATED">Warning &amp; Critical</option>
                   <option value="CRITICAL">Critical Saja</option>
@@ -948,8 +1125,8 @@
                 <div class="panel-title">Konfigurasi Simulasi Payload</div>
                 <div class="panel-sub mt-0.5">Pilih preset baseline pengguna atau skenario serangan, lalu sesuaikan fitur untuk menguji respons 3 model secara langsung.</div>
               </div>
-              <div class="flex flex-wrap items-center gap-2">
-                <select id="preset-user-baseline" class="field" title="Muat baseline normal akun">
+              <div class="w-full sm:w-auto flex flex-wrap items-center gap-2">
+                <select id="preset-user-baseline" class="field w-full sm:w-auto" title="Muat baseline normal akun">
                   <option value="">Pilih Baseline Pengguna...</option>
                   <option value="user_01">user_01 · General_Staff (SOP, Calc, MSPaint)</option>
                   <option value="user_02">user_02 · General_Staff (Laporan, Calc, Portal)</option>
@@ -960,7 +1137,7 @@
               </div>
             </div>
 
-            <div class="p-6 lg:p-7 space-y-6">
+            <div class="p-4 sm:p-6 lg:p-7 space-y-6">
               <!-- Preset Skenario Cepat -->
               <div class="flex flex-wrap items-center gap-2.5">
                 <span class="text-xs font-semibold text-slate-500 mr-1">Preset cepat:</span>
@@ -1021,12 +1198,12 @@
                 <label class="block flex-1"><span class="panel-sub font-medium">Sampel Perintah Terminal (pisahkan dengan &quot;|&quot;; otomatis disintesis bila kosong)</span>
                   <input id="inp-cmdline" class="field w-full mt-2 mono" value="notepad.exe &quot;C:\Users\user_02\Documents\Laporan_Bulanan.txt&quot; | calc.exe | msedge.exe https://intranet.corp.local/portal" />
                 </label>
-                <button id="btn-synth-cli" class="btn" title="Buat draf perintah otomatis sesuai nilai fitur">Sintesis CLI</button>
-                <button id="btn-submit-eval" class="btn btn-primary px-6">Jalankan Evaluasi</button>
+                <button id="btn-synth-cli" class="btn w-full md:w-auto" title="Buat draf perintah otomatis sesuai nilai fitur">Sintesis CLI</button>
+                <button id="btn-submit-eval" class="btn btn-primary px-6 w-full md:w-auto">Jalankan Evaluasi</button>
               </div>
 
               <!-- PANEL HASIL SIMULASI -->
-              <div id="tester-result-box" class="hidden rounded-2xl border border-slate-200 space-y-5 p-6 bg-slate-50/80">
+              <div id="tester-result-box" class="hidden rounded-2xl border border-slate-200 space-y-5 p-4 sm:p-6 bg-slate-50/80">
                 <div class="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
                   <div>
                     <span class="text-[11px] text-slate-500 uppercase tracking-wider font-semibold">Cabang Adaptive Gate Aktif</span>
@@ -1067,7 +1244,7 @@
 
                 <!-- Tabel MAD -->
                 <div class="panel overflow-hidden">
-                  <div class="panel-head">
+                  <div class="panel-head flex-wrap">
                     <div class="panel-title">Perbandingan Baseline Median vs. Nilai Simulasi (Zero-Safe MAD)</div>
                     <span id="sim-mad-profile-label" class="panel-sub mono">Profile: General_Staff</span>
                   </div>
@@ -1102,8 +1279,8 @@
                 <button id="btn-print-test-report" class="btn btn-sm">Cetak Laporan</button>
               </div>
             </div>
-            <div class="p-6 grid grid-cols-1 xl:grid-cols-12 gap-7 items-center">
-              <div class="xl:col-span-5 h-[310px] relative"><canvas id="comparisonChart"></canvas></div>
+            <div class="p-4 sm:p-6 grid grid-cols-1 xl:grid-cols-12 gap-7 items-center">
+              <div class="xl:col-span-5 h-[230px] sm:h-[310px] relative"><canvas id="comparisonChart"></canvas></div>
               <div class="xl:col-span-7 overflow-x-auto">
                 <table class="tbl">
                   <thead><tr><th>Model</th><th>Precision</th><th>Recall</th><th>F1</th><th>FPR</th><th>PR-AUC</th><th>TP/FP/FN/TN</th></tr></thead>
@@ -1212,7 +1389,7 @@
 
           <div class="grid grid-cols-1 xl:grid-cols-2 gap-6">
             <!-- Kebijakan Operasional & Deteksi -->
-            <div class="panel p-7 space-y-5">
+            <div class="panel p-4 sm:p-7 space-y-5">
               <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
                   <h2 class="panel-title">Kebijakan Operasional &amp; Deteksi</h2>
@@ -1252,13 +1429,13 @@
                   <input id="set-max-cmd" type="number" step="10" min="50" max="10000" required class="field w-full mt-1.5 mono" />
                 </label>
                 <div class="pt-2 flex justify-end">
-                  <button id="btn-save-policies" type="submit" class="btn btn-primary">Simpan &amp; Hot-Reload Kebijakan</button>
+                  <button id="btn-save-policies" type="submit" class="btn btn-primary w-full sm:w-auto">Simpan &amp; Hot-Reload Kebijakan</button>
                 </div>
               </form>
             </div>
 
             <!-- Konektivitas Wazuh & Endpoint Non-Secret -->
-            <div class="panel p-7 space-y-5">
+            <div class="panel p-4 sm:p-7 space-y-5">
               <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
                   <h2 class="panel-title">Konektivitas Wazuh &amp; Endpoint (.env Non-Secret)</h2>
@@ -1302,14 +1479,14 @@
                   </label>
                 </div>
                 <div class="pt-2 flex justify-end">
-                  <button id="btn-save-connectivity" type="submit" class="btn btn-primary">Simpan Konektivitas</button>
+                  <button id="btn-save-connectivity" type="submit" class="btn btn-primary w-full sm:w-auto">Simpan Konektivitas</button>
                 </div>
               </form>
             </div>
           </div>
 
           <!-- Preferensi Tampilan Dashboard -->
-          <div class="panel p-7">
+          <div class="panel p-4 sm:p-7">
             <div class="flex flex-wrap items-center justify-between gap-4 mb-5">
               <div>
                 <h2 class="panel-title">Preferensi Dashboard SOC</h2>
@@ -1341,7 +1518,7 @@
                   <input id="set-pref-seed" type="checkbox" class="accent-blue-600 rounded w-4 h-4" />
                   <span>Tampilkan event baseline simulasi</span>
                 </label>
-                <button id="btn-save-prefs" type="submit" class="btn btn-primary">Simpan Preferensi</button>
+                <button id="btn-save-prefs" type="submit" class="btn btn-primary w-full sm:w-auto">Simpan Preferensi</button>
               </div>
             </form>
           </div>
@@ -1550,7 +1727,7 @@ UEBA_HOST_ROLE="wazuh_manager"
                   <div class="panel-title">Tren Pemakaian Resource Historis</div>
                   <div class="panel-sub mt-0.5">Grafik CPU %, RAM %, dan Disk % berdasarkan snapshot heartbeat tersimpan.</div>
                 </div>
-                <select id="res-history-host" class="field min-w-[200px] mono">
+                <select id="res-history-host" class="field w-full sm:w-auto sm:min-w-[200px] mono">
                   <option value="">Otomatis (Host Pertama)</option>
                 </select>
               </div>
@@ -1580,39 +1757,39 @@ UEBA_HOST_ROLE="wazuh_manager"
   <!-- FLYOUT: DETAIL EVALUASI FORENSIK -->
   <div id="flyout-backdrop" class="flyout-backdrop fixed inset-0 z-40 hidden"></div>
   <aside id="flyout" class="flyout fixed top-0 right-0 bottom-0 z-50 flex flex-col">
-    <div class="px-7 pt-6 pb-5 border-b border-slate-200 flex items-start justify-between gap-4">
+    <div class="px-4 sm:px-7 pt-5 sm:pt-6 pb-4 sm:pb-5 border-b border-slate-200 flex items-start justify-between gap-3 sm:gap-4">
       <div class="min-w-0">
-        <div class="text-lg font-bold text-slate-900">Detail Evaluasi Forensik</div>
+        <div class="text-base sm:text-lg font-bold text-slate-900">Detail Evaluasi Forensik</div>
         <div id="insp-meta" class="text-xs text-slate-500 mono mt-1 break-all">--</div>
       </div>
-      <div class="flex items-center gap-2.5 shrink-0">
+      <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
         <span id="insp-badge" class="sev sev-normal">--</span>
         <button id="btn-close-flyout" class="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer" title="Tutup">✕</button>
       </div>
     </div>
 
-    <div class="px-7 border-b border-slate-200 flex items-center justify-between">
+    <div class="px-4 sm:px-7 border-b border-slate-200 flex items-center justify-between gap-2">
       <div class="flex">
         <button id="flyout-tab-table" class="tab active">Ringkasan</button>
         <button id="flyout-tab-json" class="tab">JSON Mentah</button>
       </div>
-      <button id="btn-copy-json" class="btn btn-sm">Salin JSON</button>
+      <button id="btn-copy-json" class="btn btn-sm shrink-0">Salin JSON</button>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-7">
-      <div id="flyout-pane-table" class="space-y-6">
-        <div class="grid grid-cols-3 gap-4 text-center">
-          <div class="rounded-xl p-4 bg-slate-50 border border-slate-200">
-            <div id="insp-ens" class="text-2xl font-bold text-blue-600 tnum">--</div>
-            <div class="text-xs text-slate-500 mt-1">Ensemble</div>
+    <div class="flex-1 overflow-y-auto p-4 sm:p-7">
+      <div id="flyout-pane-table" class="space-y-5 sm:space-y-6">
+        <div class="grid grid-cols-3 gap-2.5 sm:gap-4 text-center">
+          <div class="rounded-xl p-2.5 sm:p-4 bg-slate-50 border border-slate-200">
+            <div id="insp-ens" class="text-lg sm:text-2xl font-bold text-blue-600 tnum">--</div>
+            <div class="text-[11px] sm:text-xs text-slate-500 mt-1">Ensemble</div>
           </div>
-          <div class="rounded-xl p-4 bg-slate-50 border border-slate-200">
-            <div id="insp-if" class="text-2xl font-bold text-emerald-600 tnum">--</div>
-            <div class="text-xs text-slate-500 mt-1">Isolation Forest</div>
+          <div class="rounded-xl p-2.5 sm:p-4 bg-slate-50 border border-slate-200">
+            <div id="insp-if" class="text-lg sm:text-2xl font-bold text-emerald-600 tnum">--</div>
+            <div class="text-[11px] sm:text-xs text-slate-500 mt-1">Isolation Forest</div>
           </div>
-          <div class="rounded-xl p-4 bg-slate-50 border border-slate-200">
-            <div id="insp-xgb" class="text-2xl font-bold text-amber-600 tnum">--</div>
-            <div class="text-xs text-slate-500 mt-1">XGBoost</div>
+          <div class="rounded-xl p-2.5 sm:p-4 bg-slate-50 border border-slate-200">
+            <div id="insp-xgb" class="text-lg sm:text-2xl font-bold text-amber-600 tnum">--</div>
+            <div class="text-[11px] sm:text-xs text-slate-500 mt-1">XGBoost</div>
           </div>
         </div>
 
@@ -1639,8 +1816,8 @@ UEBA_HOST_ROLE="wazuh_manager"
           <div id="insp-ai-text" class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed"></div>
         </div>
 
-        <div id="flyout-triage-card" class="p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
-          <div class="flex items-center justify-between gap-2">
+        <div id="flyout-triage-card" class="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span class="panel-title text-[14px]">Verifikasi &amp; Tindak Lanjut Event</span>
               <div id="triage-reviewed-meta" class="text-[11.5px] text-slate-500 mono mt-0.5">Status: --</div>
@@ -1659,7 +1836,7 @@ UEBA_HOST_ROLE="wazuh_manager"
             <input id="triage-notes" class="field sm:col-span-2" placeholder="Catatan investigasi analis atau koreksi False Negative..." />
           </div>
           <div class="flex justify-end">
-            <button id="btn-save-triage" class="btn btn-primary btn-sm">Simpan Status Verifikasi</button>
+            <button id="btn-save-triage" class="btn btn-primary btn-sm w-full sm:w-auto">Simpan Status Verifikasi</button>
           </div>
         </div>
 
@@ -1748,7 +1925,7 @@ UEBA_HOST_ROLE="wazuh_manager"
   <!-- LOGIN OVERLAY (SELF-HOSTED JWT + RBAC) -->
   <div id="soc-auth-overlay" class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-50/95 backdrop-blur-md p-4">
     <div class="panel w-full max-w-md shadow-xl border-slate-200 overflow-hidden">
-      <div class="px-7 pt-7 pb-5 border-b border-slate-100 flex items-center justify-between">
+      <div class="px-5 sm:px-7 pt-6 sm:pt-7 pb-4 sm:pb-5 border-b border-slate-100 flex items-center justify-between">
         <div class="flex items-center gap-3.5">
           <div class="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-blue-600">
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1762,7 +1939,7 @@ UEBA_HOST_ROLE="wazuh_manager"
         </div>
         <span class="sev sev-normal">JWT HS256</span>
       </div>
-      <form id="soc-login-form" class="p-7 space-y-5">
+      <form id="soc-login-form" class="p-5 sm:p-7 space-y-4 sm:space-y-5">
         <div id="soc-login-error" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700"></div>
         <label class="block">
           <span class="text-xs font-semibold text-slate-700">Username</span>
@@ -1905,6 +2082,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.6.0-forensic-popovers"></script>
+  <script src="./app.js?v=3.7.0-mobile-ui"></script>
 </body>
 </html>
