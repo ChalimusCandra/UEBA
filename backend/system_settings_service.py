@@ -8,6 +8,7 @@ Service Layer TAHAP 6.3:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -677,11 +678,214 @@ def summarize_process_inventory(
     return sorted_procs, top_apps, round(tracked_ram_mb, 1)
 
 
+def _resolve_posix_uid_name(uid_str: str) -> str:
+    clean = str(uid_str or "").strip()
+    if not clean:
+        return ""
+    try:
+        import pwd  # type: ignore
+        return str(pwd.getpwuid(int(clean)).pw_name)
+    except Exception:
+        return f"uid_{clean}"
+
+
+def _decode_proc_hex_ip(hex_ip: str) -> str:
+    raw = str(hex_ip or "").strip()
+    try:
+        if len(raw) == 8:
+            b = bytes.fromhex(raw)
+            return f"{b[3]}.{b[2]}.{b[1]}.{b[0]}"
+        if len(raw) == 32:
+            b = bytes.fromhex(raw)
+            reordered = b"".join(b[i : i + 4][::-1] for i in range(0, 32, 4))
+            return str(ipaddress.IPv6Address(reordered))
+    except Exception:
+        pass
+    return raw or "*"
+
+
+def _read_linux_stat_total_jiffies(stat_path: Path) -> Optional[int]:
+    try:
+        first_line = stat_path.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+        parts = first_line.split()[1:10]
+        return sum(int(x) for x in parts)
+    except Exception:
+        return None
+
+
+def _parse_linux_pid_stat(stat_path: Path) -> Optional[Tuple[str, str, str, int, int]]:
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace").strip()
+        lpar = raw.find("(")
+        rpar = raw.rfind(")")
+        if lpar == -1 or rpar == -1 or rpar <= lpar:
+            return None
+        comm = raw[lpar + 1 : rpar].strip()
+        rest = raw[rpar + 1 :].split()
+        if len(rest) < 13:
+            return None
+        state = rest[0]
+        ppid = rest[1]
+        utime = int(rest[11])
+        stime = int(rest[12])
+        return comm, state, ppid, utime, stime
+    except Exception:
+        return None
+
+
+def _collect_linux_proc_processes(
+    proc_root: Path = Path("/proc"),
+    ram_total_mb: Optional[float] = None,
+    cpu_cores: int = 1,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Fallback stdlib murni membaca daftar proses & port LISTEN dari Linux /proc."""
+    if not proc_root.is_dir():
+        return [], []
+
+    pid_dirs = [p for p in proc_root.iterdir() if p.is_dir() and p.name.isdigit()]
+    t1_total = _read_linux_stat_total_jiffies(proc_root / "stat")
+    prev_ticks: Dict[str, int] = {}
+    if t1_total is not None:
+        for pdir in pid_dirs:
+            parsed = _parse_linux_pid_stat(pdir / "stat")
+            if parsed:
+                prev_ticks[pdir.name] = parsed[3] + parsed[4]
+        if proc_root == Path("/proc"):
+            time.sleep(0.12)
+    t2_total = _read_linux_stat_total_jiffies(proc_root / "stat")
+    dt_total = (t2_total - t1_total) if (t1_total is not None and t2_total is not None and t2_total > t1_total) else 0
+
+    normalized_procs: List[Dict[str, Any]] = []
+    inode_owner: Dict[str, Tuple[str, str]] = {}
+
+    for pdir in pid_dirs:
+        pid_str = pdir.name
+        parsed = _parse_linux_pid_stat(pdir / "stat")
+        if not parsed:
+            continue
+        comm, state, ppid, utime, stime = parsed
+        cur_ticks = utime + stime
+        cpu_pct: Optional[float] = None
+        if dt_total > 0 and pid_str in prev_ticks:
+            dproc = max(0, cur_ticks - prev_ticks[pid_str])
+            cpu_pct = round(min(100.0 * max(1, cpu_cores), (dproc / dt_total) * 100.0 * max(1, cpu_cores)), 1)
+
+        rss_kb = 0.0
+        vm_kb = 0.0
+        user_name = ""
+        try:
+            for line in (pdir / "status").read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("VmRSS:"):
+                    rss_kb = float(line.split(":", 1)[1].strip().split()[0])
+                elif line.startswith("VmSize:"):
+                    vm_kb = float(line.split(":", 1)[1].strip().split()[0])
+                elif line.startswith("Uid:"):
+                    uid_tok = line.split(":", 1)[1].strip().split()[0]
+                    user_name = _resolve_posix_uid_name(uid_tok)
+        except Exception:
+            pass
+
+        cmd_str = ""
+        try:
+            raw_cmd = (pdir / "cmdline").read_bytes()
+            if raw_cmd:
+                cmd_str = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+
+        rss_mb = round(rss_kb / 1024.0, 1)
+        vms_mb = round(vm_kb / 1024.0, 1)
+        ram_pct_host = round(min(100.0, (rss_mb / ram_total_mb) * 100.0), 2) if ram_total_mb and ram_total_mb > 0 else None
+
+        normalized_procs.append(
+            {
+                "pid": pid_str,
+                "ppid": ppid,
+                "name": comm or f"pid_{pid_str}",
+                "user": user_name,
+                "state": state,
+                "resident_mb": rss_mb,
+                "vm_size_mb": vms_mb,
+                "ram_percent_host": ram_pct_host,
+                "utime": utime,
+                "stime": stime,
+                "cpu_ticks": cur_ticks,
+                "cpu_percent": cpu_pct,
+                "cmd": (cmd_str or f"[{comm}]")[:300],
+            }
+        )
+
+        fd_dir = pdir / "fd"
+        try:
+            if fd_dir.is_dir():
+                for fd_entry in fd_dir.iterdir():
+                    try:
+                        link_target = os.readlink(fd_entry)
+                        if link_target.startswith("socket:[") and link_target.endswith("]"):
+                            inode_owner[link_target[8:-1]] = (pid_str, comm)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+    ports_list: List[Dict[str, Any]] = []
+    seen_ports = set()
+    net_specs = (
+        ("TCP", proc_root / "net" / "tcp", {"0A"}, "LISTENING"),
+        ("TCP", proc_root / "net" / "tcp6", {"0A"}, "LISTENING"),
+        ("UDP", proc_root / "net" / "udp", {"07"}, "LISTEN"),
+        ("UDP", proc_root / "net" / "udp6", {"07"}, "LISTEN"),
+    )
+    for proto, net_path, target_states, label_state in net_specs:
+        if not net_path.is_file():
+            continue
+        try:
+            lines = net_path.read_text(encoding="utf-8", errors="replace").splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            cols = line.split()
+            if len(cols) < 10:
+                continue
+            local_addr = cols[1]
+            st_hex = cols[3].upper()
+            if st_hex not in target_states or ":" not in local_addr:
+                continue
+            ip_hex, port_hex = local_addr.rsplit(":", 1)
+            try:
+                port_val = int(port_hex, 16)
+            except ValueError:
+                continue
+            if port_val <= 0:
+                continue
+            ip_val = _decode_proc_hex_ip(ip_hex)
+            uid_str = cols[7]
+            inode_str = cols[9]
+            pid_found, proc_found = inode_owner.get(inode_str, ("", ""))
+            proc_display = proc_found or _resolve_posix_uid_name(uid_str)
+            pkey = (proto, ip_val, port_val, pid_found)
+            if pkey in seen_ports:
+                continue
+            seen_ports.add(pkey)
+            ports_list.append(
+                {
+                    "protocol": proto,
+                    "local_ip": ip_val,
+                    "local_port": port_val,
+                    "state": label_state,
+                    "process": proc_display or "-",
+                    "pid": pid_found,
+                }
+            )
+    ports_list.sort(key=lambda x: (x["local_port"], x["protocol"]))
+    return normalized_procs, ports_list
+
+
 def collect_local_host_processes(
     limit: int = 40,
     sort_by: str = "resident",
 ) -> Dict[str, Any]:
-    """Mengambil proses & port aktif VPS manager/backend memakai psutil secara real-time."""
+    """Mengambil proses & port aktif VPS manager/backend via psutil atau fallback Linux /proc."""
     host_name = socket.gethostname()
     os_family = platform.system().lower()
     ram_total_mb: Optional[float] = None
@@ -690,6 +894,8 @@ def collect_local_host_processes(
     cpu_cores = int(os.cpu_count() or 1)
     normalized_procs: List[Dict[str, Any]] = []
     ports_list: List[Dict[str, Any]] = []
+    source_mode = "psutil_local"
+    unit_mode = "psutil"
 
     if psutil is not None:
         vm = psutil.virtual_memory()
@@ -774,6 +980,19 @@ def collect_local_host_processes(
             ports_list.sort(key=lambda x: x["local_port"])
         except Exception:
             ports_list = []
+    else:
+        source_mode = "procfs_local"
+        unit_mode = "procfs"
+        mem = _read_linux_proc_meminfo()
+        if mem.get("ram_total_mb", 0.0) > 0:
+            ram_total_mb = mem["ram_total_mb"]
+            ram_used_mb = mem["ram_used_mb"]
+            ram_pct = mem["ram_percent"]
+        normalized_procs, ports_list = _collect_linux_proc_processes(
+            proc_root=Path("/proc"),
+            ram_total_mb=ram_total_mb,
+            cpu_cores=cpu_cores,
+        )
 
     sorted_procs, top_apps, tracked_ram_mb = summarize_process_inventory(
         normalized_procs,
@@ -784,7 +1003,7 @@ def collect_local_host_processes(
     return {
         "configured": True,
         "connected": True,
-        "source": "psutil_local",
+        "source": source_mode,
         "wazuh_numeric_id": "local",
         "agent": {
             "wazuh_numeric_id": "local",
@@ -801,12 +1020,12 @@ def collect_local_host_processes(
         "sort_by": sort_by,
         "total_processes": len(normalized_procs),
         "tracked_processes_ram_mb": tracked_ram_mb,
-        "resident_unit_detected": "psutil",
+        "resident_unit_detected": unit_mode,
         "scan_time": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "top_applications": top_apps,
         "processes": sorted_procs,
         "ports": ports_list[:50],
-        "detail": f"Menampilkan {len(sorted_procs)} dari {len(normalized_procs)} proses aktif VPS {host_name} via psutil.",
+        "detail": f"Menampilkan {len(sorted_procs)} dari {len(normalized_procs)} proses aktif VPS {host_name} ({unit_mode}).",
     }
 
 
@@ -897,7 +1116,8 @@ def evaluate_resource_alerts(
 
     for hb in heartbeats:
         hb["age_seconds"] = _parse_iso_age_seconds(hb.get("reported_at"))
-        hb["is_stale"] = bool(hb["age_seconds"] is not None and hb["age_seconds"] > 180)
-        _check_node(hb, str(hb.get("host_name", "unknown")), check_staleness=True)
+        is_sys_5m = str(hb.get("reported_by") or "") == "syscollector_5m"
+        hb["is_stale"] = False if is_sys_5m else bool(hb["age_seconds"] is not None and hb["age_seconds"] > 180)
+        _check_node(hb, str(hb.get("host_name", "unknown")), check_staleness=(not is_sys_5m))
 
     return alerts

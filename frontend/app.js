@@ -4351,7 +4351,7 @@ function renderSyscollectorProcBody() {
             <tr>
               <td class="mono text-xs font-semibold text-slate-700">${escapeHtml(p.protocol || "-")}</td>
               <td class="mono text-xs text-slate-900">${escapeHtml(p.local_ip)}:${escapeHtml(String(p.local_port))}</td>
-              <td><span class="sev ${p.state === "LISTENING" ? "sev-normal" : "border-slate-200 bg-slate-100 text-slate-600"}">${escapeHtml(p.state || "-")}</span></td>
+              <td><span class="sev ${(p.state === "LISTENING" || p.state === "LISTEN") ? "sev-normal" : "border-slate-200 bg-slate-100 text-slate-600"}">${escapeHtml(p.state || "-")}</span></td>
               <td class="mono text-xs text-slate-800 font-medium">${escapeHtml(p.process || "-")}</td>
               <td class="mono text-xs text-slate-500">${escapeHtml(p.pid || "-")}</td>
             </tr>
@@ -4368,7 +4368,10 @@ function renderSyscollectorProcBody() {
       return `${p.name} ${p.pid} ${p.user} ${p.cmd}`.toLowerCase().includes(q);
     });
     if (!procs.length) {
-      body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Tidak ada proses yang cocok${q ? ` untuk "${escapeHtml(q)}"` : ""}. Pastikan &lt;processes&gt;yes&lt;/processes&gt; aktif di agent.</div>`;
+      const emptyMsg = data.source && String(data.source).endsWith("_local")
+        ? `Tidak ada proses host yang cocok${q ? ` untuk "${escapeHtml(q)}"` : ""} pada pembacaan lokal VPS.`
+        : `Tidak ada proses yang cocok${q ? ` untuk "${escapeHtml(q)}"` : ""}. Pastikan &lt;processes&gt;yes&lt;/processes&gt; aktif di agent.`;
+      body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">${emptyMsg}</div>`;
       return;
     }
     body.innerHTML = `
@@ -4415,7 +4418,10 @@ function renderSyscollectorProcBody() {
     return `${g.name} ${(g.users || []).join(" ")} ${g.sample_cmd || ""}`.toLowerCase().includes(q);
   });
   if (!apps.length) {
-    body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Belum ada inventaris proses dari Syscollector endpoint ini. Tunggu siklus scan berikutnya (atau pastikan &lt;processes&gt;yes&lt;/processes&gt; aktif).</div>`;
+    const emptyMsg = data.source && String(data.source).endsWith("_local")
+      ? `Belum ada proses yang dapat dibaca pada host VPS${q ? ` untuk filter "${escapeHtml(q)}"` : ""}.`
+      : "Belum ada inventaris proses dari Syscollector endpoint ini. Tunggu siklus scan berikutnya (atau pastikan &lt;processes&gt;yes&lt;/processes&gt; aktif).";
+    body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">${emptyMsg}</div>`;
     return;
   }
   body.innerHTML = `
@@ -4538,8 +4544,9 @@ async function openProcessInspectorModal(target) {
     if (titleEl) titleEl.textContent = `${ag.agent_name || initialName} · Sumber Pemakaian Resource`;
     if (subEl) {
       const scanTxt = data.scan_time ? `Snapshot: ${formatCompactTime(data.scan_time)}` : "Snapshot: --";
+      const engineLabel = data.source === "procfs_local" ? "procfs /proc real-time" : "psutil real-time";
       subEl.textContent = isLocal
-        ? `VPS Manager (${ag.cpu_cores || "--"} Core · psutil real-time) · ${scanTxt}`
+        ? `VPS Manager (${ag.cpu_cores || "--"} Core · ${engineLabel}) · ${scanTxt}`
         : `ID ${target.numId} · ${ag.ip_address || cached.ip_address || "--"} · ${cached.os_label || ag.os_family || "--"} · ${scanTxt}`;
     }
     if (badgeEl) {
@@ -4583,8 +4590,12 @@ function renderHeartbeatHosts(hosts, selectedHost) {
   const sel = document.getElementById("res-history-host");
   if (sel) {
     const curVal = sel.value;
-    sel.innerHTML = `<option value="">Otomatis (${escapeHtml(hosts[0]?.host_name || "-")})</option>` +
-      hosts.map(h => `<option value="${escapeHtml(h.host_name)}">${escapeHtml(h.host_name)} (${escapeHtml(h.host_role)})</option>`).join("");
+    const mgrDefault = hosts.find(h => ["wazuh_manager", "ueba_backend"].includes(String(h.host_role || "").toLowerCase())) || hosts[0];
+    sel.innerHTML = `<option value="">Otomatis (${escapeHtml(mgrDefault?.host_name || "-")})</option>` +
+      hosts.map(h => {
+        const srcTag = h.reported_by === "syscollector_5m" ? "Syscollector 5m" : (h.host_role || "host");
+        return `<option value="${escapeHtml(h.host_name)}">${escapeHtml(h.host_name)} (${escapeHtml(srcTag)})</option>`;
+      }).join("");
     if (curVal && hosts.some(h => h.host_name === curVal)) sel.value = curVal;
     else if (selectedHost) sel.value = selectedHost;
   }
@@ -4599,16 +4610,17 @@ function renderHeartbeatHosts(hosts, selectedHost) {
   }
 
   const barRow = (label, pct, detail) => {
-    const num = Number(pct ?? 0);
-    const barCls = num >= 85 ? "bg-red-500" : num >= 65 ? "bg-amber-500" : "bg-blue-500";
+    const hasVal = pct !== null && pct !== undefined;
+    const num = hasVal ? Number(pct) : 0;
+    const barCls = !hasVal ? "bg-slate-200" : (num >= 85 ? "bg-red-500" : num >= 65 ? "bg-amber-500" : "bg-blue-500");
     return `
       <div class="space-y-1">
         <div class="flex items-center justify-between text-xs">
           <span class="text-slate-600 font-medium">${label}</span>
-          <span class="mono text-slate-800">${pct !== null && pct !== undefined ? `${num.toFixed(1)}%` : "--"} ${detail ? `<span class="text-slate-400">(${escapeHtml(detail)})</span>` : ""}</span>
+          <span class="mono text-slate-800">${hasVal ? `${num.toFixed(1)}%` : '<span class="text-slate-400">Tidak diukur</span>'} ${detail ? `<span class="text-slate-400">(${escapeHtml(detail)})</span>` : ""}</span>
         </div>
         <div class="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
-          <div class="h-full rounded-full ${barCls}" style="width: ${Math.min(100, Math.max(0, num))}%"></div>
+          <div class="h-full rounded-full ${barCls}" style="width: ${hasVal ? Math.min(100, Math.max(0, num)) : 0}%"></div>
         </div>
       </div>
     `;
@@ -4616,30 +4628,42 @@ function renderHeartbeatHosts(hosts, selectedHost) {
 
   grid.innerHTML = hosts.map(h => {
     const ageLabel = h.age_seconds !== null && h.age_seconds !== undefined ? `${h.age_seconds} dtk lalu` : "--";
-    const statusBadge = h.is_stale
-      ? `<span class="sev sev-warning">STALE (${ageLabel})</span>`
-      : `<span class="sev sev-normal">ONLINE · ${ageLabel}</span>`;
+    const matchedSys = lastSyscollectorAgents.find(a =>
+      String(a.wazuh_numeric_id) === String(h.agent_id || "") ||
+      String(a.agent_name || "").toLowerCase() === String(h.host_name || "").toLowerCase()
+    );
+    const isSysFallback = h.reported_by === "syscollector_5m";
+    let statusBadge;
+    if (isSysFallback) {
+      const sysOnline = matchedSys ? Boolean(matchedSys.is_online) : true;
+      statusBadge = sysOnline
+        ? `<span class="sev border-blue-200 bg-blue-50 text-blue-700">SYSCOLLECTOR · ${ageLabel}</span>`
+        : `<span class="sev border-slate-200 bg-slate-100 text-slate-500">OFF · ${ageLabel}</span>`;
+    } else {
+      statusBadge = h.is_stale
+        ? `<span class="sev sev-warning">STALE (${ageLabel})</span>`
+        : `<span class="sev sev-normal">ONLINE · ${ageLabel}</span>`;
+    }
     const logsMeta = (h.archives_size_mb !== null && h.archives_size_mb !== undefined) || (h.alerts_size_mb !== null && h.alerts_size_mb !== undefined)
       ? `<div class="pt-3 border-t border-slate-100 flex flex-wrap justify-between gap-2 text-[11.5px] text-slate-500 mono">
            <span>archives.json: ${h.archives_size_mb ?? "-"} MB</span>
            <span>alerts.json: ${h.alerts_size_mb ?? "-"} MB</span>
          </div>`
       : "";
-    const matchedSys = lastSyscollectorAgents.find(a =>
-      String(a.wazuh_numeric_id) === String(h.agent_id || "") ||
-      String(a.agent_name || "").toLowerCase() === String(h.host_name || "").toLowerCase()
-    );
     const isLocalHost = ["wazuh_manager", "ueba_backend"].includes(String(h.host_role || "").toLowerCase()) ||
       (lastLocalBackendMeta?.host_name && String(h.host_name || "").toLowerCase() === String(lastLocalBackendMeta.host_name).toLowerCase());
     const actionLabel = isLocalHost
-      ? "Lihat Proses Manager (psutil) →"
+      ? "Lihat Proses Manager →"
       : (matchedSys ? "Lihat Proses Syscollector →" : "Cek Sumber Proses →");
+    const subMeta = isSysFallback
+      ? `endpoint Syscollector 5m${matchedSys?.os_family ? ` · ${escapeHtml(matchedSys.os_family)}` : ""}`
+      : `${escapeHtml(h.host_role)} · uptime ${formatDurationSeconds(h.uptime_sec)}`;
     return `
       <div class="panel p-6 space-y-4 cursor-pointer hover:border-blue-300 hover:shadow-md transition-all" data-hb-host="${escapeHtml(h.host_name)}" data-hb-role="${escapeHtml(h.host_role || "")}" data-hb-agent="${escapeHtml(h.agent_id || "")}" title="Klik untuk melihat proses & penggunaan resource">
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="text-base font-bold text-slate-900 mono">${escapeHtml(h.host_name)}</div>
-            <div class="text-xs text-slate-500">${escapeHtml(h.host_role)} · uptime ${formatDurationSeconds(h.uptime_sec)}</div>
+            <div class="text-xs text-slate-500">${subMeta}</div>
           </div>
           ${statusBadge}
         </div>
@@ -4651,7 +4675,7 @@ function renderHeartbeatHosts(hosts, selectedHost) {
         </div>
         ${logsMeta}
         <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-blue-700">
-          <span>${isLocalHost ? "Sumber: psutil Real-Time VPS" : "Sumber: Inventaris Endpoint"}</span>
+          <span>${isLocalHost ? "Sumber: Host VPS Real-Time" : (isSysFallback ? "Sumber: Snapshot Syscollector 5m" : "Sumber: Heartbeat 60s")}</span>
           <span>${actionLabel}</span>
         </div>
       </div>
@@ -4667,11 +4691,27 @@ function renderResourceTrendChart(history, hostName) {
   const ramPts = history.map(r => r.ram_percent);
   const diskPts = history.map(r => r.disk_percent);
 
+  const hasCpu = cpuPts.some(v => v !== null && v !== undefined);
+  const hasDisk = diskPts.some(v => v !== null && v !== undefined);
+  const noteEl = document.getElementById("res-history-note");
+  if (noteEl) {
+    const isSysOnly = history.length > 0 && !hasCpu && !hasDisk;
+    noteEl.textContent = isSysOnly
+      ? `Endpoint '${hostName || "-"}' menggunakan snapshot Syscollector 5 menit (menampilkan RAM %). Pasang heartbeat 60s bila ingin melacak CPU % & Disk %.`
+      : "Grafik CPU %, RAM %, dan Disk % berdasarkan snapshot heartbeat 60s maupun Syscollector endpoint 5m.";
+  }
+
+  const cpuLabel = hasCpu ? `CPU % (${hostName || "Host"})` : `CPU % (N/A · Syscollector 5m)`;
+  const ramLabel = `RAM % (${hostName || "Host"})`;
+  const diskLabel = hasDisk ? "Disk %" : "Disk % (N/A · Syscollector 5m)";
+
   if (resourceTrendChartInstance) {
     resourceTrendChartInstance.data.labels = labels;
-    resourceTrendChartInstance.data.datasets[0].label = `CPU % (${hostName || "Host"})`;
+    resourceTrendChartInstance.data.datasets[0].label = cpuLabel;
     resourceTrendChartInstance.data.datasets[0].data = cpuPts;
+    resourceTrendChartInstance.data.datasets[1].label = ramLabel;
     resourceTrendChartInstance.data.datasets[1].data = ramPts;
+    resourceTrendChartInstance.data.datasets[2].label = diskLabel;
     resourceTrendChartInstance.data.datasets[2].data = diskPts;
     resourceTrendChartInstance.update("none");
     return;
@@ -4682,9 +4722,9 @@ function renderResourceTrendChart(history, hostName) {
     data: {
       labels,
       datasets: [
-        { label: `CPU % (${hostName || "Host"})`, data: cpuPts, borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,0.08)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 },
-        { label: "RAM %", data: ramPts, borderColor: "#4f46e5", backgroundColor: "rgba(79,70,229,0.08)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 },
-        { label: "Disk %", data: diskPts, borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.06)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 }
+        { label: cpuLabel, data: cpuPts, spanGaps: true, borderColor: "#2563eb", backgroundColor: "rgba(37,99,235,0.08)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 },
+        { label: ramLabel, data: ramPts, spanGaps: true, borderColor: "#4f46e5", backgroundColor: "rgba(79,70,229,0.08)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 },
+        { label: diskLabel, data: diskPts, spanGaps: true, borderColor: "#10b981", backgroundColor: "rgba(16,185,129,0.06)", borderWidth: 2, tension: 0.25, pointRadius: 4, pointHoverRadius: 6 }
       ]
     },
     options: {

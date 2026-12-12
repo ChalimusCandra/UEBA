@@ -191,9 +191,83 @@ def _record_local_host_snapshot(metrics: Optional[Dict[str, Any]] = None) -> Non
         pass
 
 
+def _record_syscollector_endpoint_snapshots(obs: Optional[Dict[str, Any]] = None) -> int:
+    """Merekam snapshot RAM % endpoint (Linux & Windows) dari Wazuh Syscollector tiap ~5 menit untuk grafik tren."""
+    saved_count = 0
+    try:
+        snapshot = obs if isinstance(obs, dict) else wazuh_connector.fetch_observability_snapshot(max_agents=25)
+        if not snapshot.get("connected"):
+            return 0
+        agents = snapshot.get("syscollector_agents") or []
+        if not agents:
+            return 0
+
+        existing_map = {
+            str(h.get("host_name") or "").strip().lower(): h
+            for h in fetch_latest_host_metrics(db_path=DB_PATH)
+        }
+        now_utc = datetime.now(timezone.utc)
+
+        for ag in agents:
+            if not isinstance(ag, dict) or not ag.get("is_online"):
+                continue
+            ram_pct = ag.get("ram_percent")
+            if ram_pct is None:
+                continue
+            name = str(ag.get("agent_name") or "").strip()
+            if not name:
+                continue
+
+            prev = existing_map.get(name.lower())
+            if prev:
+                prev_src = str(prev.get("reported_by") or "")
+                prev_age: Optional[float] = None
+                if prev.get("reported_at"):
+                    try:
+                        pdt = datetime.fromisoformat(str(prev["reported_at"]).replace("Z", "+00:00"))
+                        if pdt.tzinfo is None:
+                            pdt = pdt.replace(tzinfo=timezone.utc)
+                        prev_age = (now_utc - pdt).total_seconds()
+                    except Exception:
+                        prev_age = None
+                # Jangan timpa endpoint yang sudah mengirim Layer-2 heartbeat 60s penuh (CPU/RAM/Disk)
+                if prev_src != "syscollector_5m" and prev_age is not None and prev_age <= 180.0:
+                    continue
+                if prev_src == "syscollector_5m" and prev_age is not None and prev_age < 240.0:
+                    continue
+
+            save_host_metrics_snapshot(
+                {
+                    "host_name": name,
+                    "host_role": "endpoint",
+                    "agent_id": str(ag.get("wazuh_numeric_id") or "") or None,
+                    "os_family": str(ag.get("os_family") or "linux"),
+                    "cpu_cores": ag.get("cpu_cores"),
+                    "ram_used_mb": ag.get("ram_used_mb"),
+                    "ram_total_mb": ag.get("ram_total_mb"),
+                    "ram_percent": float(ram_pct),
+                    "extra": {
+                        "source": "syscollector_5m",
+                        "syscollector_scan_time": ag.get("syscollector_scan_time"),
+                    },
+                    "reported_by": "syscollector_5m",
+                },
+                db_path=DB_PATH,
+            )
+            saved_count += 1
+    except Exception:
+        pass
+    return saved_count
+
+
 def _local_metrics_sampler_loop() -> None:
+    last_syscollector_ts = 0.0
     while not _local_metrics_stop.is_set():
         _record_local_host_snapshot()
+        now_mono = time.monotonic()
+        if last_syscollector_ts == 0.0 or (now_mono - last_syscollector_ts) >= 300.0:
+            _record_syscollector_endpoint_snapshots()
+            last_syscollector_ts = now_mono
         if _local_metrics_stop.wait(60.0):
             break
 
@@ -1752,12 +1826,24 @@ def get_system_resources_observability(
             _record_local_host_snapshot(local_backend)
 
     wazuh_obs = wazuh_connector.fetch_observability_snapshot()
+    if record_local and wazuh_obs.get("connected"):
+        _record_syscollector_endpoint_snapshots(obs=wazuh_obs)
     heartbeats = fetch_latest_host_metrics(db_path=DB_PATH)
     alerts = evaluate_resource_alerts(local_backend, heartbeats)
 
     selected_host = host_name
     if not selected_host and heartbeats:
-        selected_host = str(heartbeats[0].get("host_name") or "")
+        local_default = str(local_backend.get("host_name") or "").strip()
+        default_match = next(
+            (
+                h
+                for h in heartbeats
+                if h.get("host_role") in {"wazuh_manager", "ueba_backend"}
+                or (local_default and h.get("host_name") == local_default)
+            ),
+            heartbeats[0],
+        )
+        selected_host = str(default_match.get("host_name") or "")
     history = fetch_host_metrics_history(
         host_name=selected_host or None,
         limit=history_limit,

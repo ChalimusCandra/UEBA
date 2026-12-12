@@ -2162,7 +2162,7 @@ def fetch_host_metrics_history(
             rows = conn.execute(
                 """
                 SELECT snapshot_id, host_name, host_role, cpu_percent, ram_percent, swap_percent,
-                       disk_percent, archives_size_mb, alerts_size_mb, load_avg_1m, reported_at
+                       disk_percent, archives_size_mb, alerts_size_mb, load_avg_1m, reported_by, reported_at
                 FROM host_metrics_snapshots
                 WHERE host_name = ?
                 ORDER BY snapshot_id DESC
@@ -2174,7 +2174,7 @@ def fetch_host_metrics_history(
             rows = conn.execute(
                 """
                 SELECT snapshot_id, host_name, host_role, cpu_percent, ram_percent, swap_percent,
-                       disk_percent, archives_size_mb, alerts_size_mb, load_avg_1m, reported_at
+                       disk_percent, archives_size_mb, alerts_size_mb, load_avg_1m, reported_by, reported_at
                 FROM host_metrics_snapshots
                 ORDER BY snapshot_id DESC
                 LIMIT ?

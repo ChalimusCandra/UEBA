@@ -1743,10 +1743,10 @@ UEBA_HOST_ROLE="wazuh_manager"
               <div class="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <div class="panel-title">Tren Pemakaian Resource Historis</div>
-                  <div class="panel-sub mt-0.5">Grafik CPU %, RAM %, dan Disk % berdasarkan snapshot heartbeat tersimpan.</div>
+                  <div id="res-history-note" class="panel-sub mt-0.5">Grafik CPU %, RAM %, dan Disk % berdasarkan snapshot heartbeat 60s maupun Syscollector endpoint 5m.</div>
                 </div>
-                <select id="res-history-host" class="field w-full sm:w-auto sm:min-w-[200px] mono">
-                  <option value="">Otomatis (Host Pertama)</option>
+                <select id="res-history-host" class="field w-full sm:w-auto sm:min-w-[220px] mono">
+                  <option value="">Otomatis (Manager)</option>
                 </select>
               </div>
               <div class="h-[240px]">
@@ -2162,6 +2162,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.8.2-manager-layer2-proc"></script>
+  <script src="./app.js?v=3.8.4-endpoint-history-trends"></script>
 </body>
 </html>
