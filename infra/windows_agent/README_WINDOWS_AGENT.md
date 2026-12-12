@@ -8,8 +8,8 @@ Direktori `infra/windows_agent/` menyediakan paket pembangkit telemetri Windows 
 
 | Berkas | Fungsi |
 | :--- | :--- |
-| `sysmon_ueba_v3.xml` | Konfigurasi Sysmon (EID `1, 3, 11, 13, 22`) dengan filter noise Defender/Wazuh/OS/OpenSSH loopback. |
-| `setup_win_agent.ps1` | Provisioning idempoten: timezone UTC+08, 5 akun (`user_01`–`user_05`), workspace `C:\UEBA-Lab`, **NTFS Deny + SACL (`4656`/`4663`)**, `auditpol`, `ProcessCreationIncludeCmdLine`, Sysmon, OpenSSH loopback (`127.0.0.1`), dan blokir Firewall TCP 22 eksternal. |
+| `sysmon_ueba_v3.xml` | Konfigurasi Sysmon (EID `1, 3, 11, 13, 15, 22`) dengan filter *noise* `\Temp\` `.tmp/.log`, folder update Windows, Defender/Wazuh/OpenSSH loopback, serta MOTW `Zone.Identifier`. |
+| `setup_win_agent.ps1` | Provisioning idempoten: timezone UTC+08, 5 akun (`user_01`–`user_05`), workspace `C:\UEBA-Lab`, **NTFS Deny + SACL (`4656`/`4663`)**, `auditpol` (termasuk Plug and Play `6416`), `ProcessCreationIncludeCmdLine`, **PowerShell Script Block Logging (`4104`)**, Sysmon, OpenSSH loopback (`127.0.0.1`), dan blokir Firewall TCP 22 eksternal. |
 | `ueba_windows_daemon.py` | Simulator aktivitas normal berbasis **CMU GHOSTS** + *Mid-Day Aware Stochastic Planner* (4 mode CLI: `--dry-run-plan`, `--run-session-now`, `--run-batch`, `--daemon`). |
 | `register_windows_task.ps1` | Helper Scheduled Task opsional (`-Install` / `-Uninstall` / `-Status`) khusus saat nanti berjalan **24/7 di Windows VPS**. |
 
@@ -19,7 +19,8 @@ Direktori `infra/windows_agent/` menyediakan paket pembangkit telemetri Windows 
 
 1. **Python 3.10+ (Install for all users + Add to PATH)** agar dapat dipanggil di dalam sesi OpenSSH oleh `user_01`–`user_05`.
 2. **Sysmon64.exe** (Sysinternals) ditempatkan di `C:\Tools\Sysmon\Sysmon64.exe` (atau bersama skrip ini) sebelum menjalankan `setup_win_agent.ps1`.
-3. **Wazuh Agent (`WazuhSvc`)** sudah terdaftar ke grup **`windows-group`** sehingga menerima kebijakan [`../wazuh_manager/windows_agent.conf`](../wazuh_manager/windows_agent.conf) (`Security` EID `4624/4625/4634/4648/4656/4663/4672/4688/4698/4720/4732/4798`, `System` EID `7045`, `Sysmon` EID `1/3/11/13/22`).
+3. **Wazuh Agent (`WazuhSvc`)** sudah terdaftar ke grup **`windows-group`** sehingga menerima kebijakan [`../wazuh_manager/windows_agent.conf`](../wazuh_manager/windows_agent.conf) (`Security` EID `4624/4625/4634/4648/4656/4663/4672/4688/4698/4720/4732/4798/6416`, `System` EID `7045`, `Sysmon` EID `1/3/11/13/15/22`, serta `Microsoft-Windows-PowerShell/Operational` EID `4104`).
+   Di sisi collector (`collector_wazuh.py`), seluruh sensor ini terintegrasi dengan pelacakan ***Parent–Child Lineage*** (`explorer.exe -> excel.exe` aman, sedangkan `excel.exe -> powershell.exe` ditandai sebagai *suspicious lineage* tanpa mengubah kontrak **18 fitur `WindowsV3FeaturesInput`**).
 4. **Provisioning Awal (Jalankan 1x di PowerShell Administrator sebagai akun operator, bukan `user_01..05`):**
    ```powershell
    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
@@ -83,10 +84,11 @@ Saat nanti ditempatkan pada VPS Windows 24/7, daftarkan `--daemon` sebagai Windo
    netstat -ano | findstr ":22"
    # Harus terlihat 127.0.0.1:22 LISTENING (BUKAN 0.0.0.0:22)
    ```
-2. **Verifikasi Event Log Security & Sysmon lokal di VM Windows:**
+2. **Verifikasi Event Log Security, Sysmon (termasuk EID 15), & PowerShell 4104 lokal di VM Windows:**
    ```powershell
-   Get-WinEvent -FilterHashtable @{LogName='Security'; ID=4624,4672,4688} -MaxEvents 10
-   Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Sysmon/Operational'; ID=1,11,13,22} -MaxEvents 10
+   Get-WinEvent -FilterHashtable @{LogName='Security'; ID=4624,4672,4688,6416} -MaxEvents 10
+   Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Sysmon/Operational'; ID=1,11,13,15,22} -MaxEvents 10
+   Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-PowerShell/Operational'; ID=4104} -MaxEvents 5
    ```
 3. **Verifikasi SACL (EID `4656`/`4663`) & ACL `Restricted` berjalan dengan benar (opsional, dari user standar akan gagal):**
    - Akses normal `user_01` ke `C:\UEBA-Lab\Personal\user_01` **tidak** memicu `4656`/`4663` karena SACL hanya memantau *Failure*.
@@ -100,3 +102,20 @@ Saat nanti ditempatkan pada VPS Windows 24/7, daftarkan `--daemon` sebagai Windo
    sudo grep -i '"eventchannel"' /var/ossec/logs/archives/archives.json | tail -n 5
    sudo journalctl -u ueba-collector -n 30 --no-pager
    ```
+
+
+---
+
+## 6. Uji Manual Aplikasi GUI Kantor (*Baseline Learning*, 0 *False Positive*)
+
+Untuk memastikan aktivitas desktop nyata (membuka browser Microsoft Edge, Microsoft Excel, Canva Desktop, atau editor dokumen) dipelajari sebagai perilaku wajar tanpa memicu *false positive*:
+
+1. Masuk ke sesi desktop VM Windows (atau uji langsung dari Explorer), lalu buka **`msedge.exe`**, **`excel.exe`**, atau aplikasi desktop kantor seperti **`canva.exe`**, serta unduh 1 berkas dokumen kerja wajar (`.pdf` / `.docx`) ke `Downloads\`.
+2. Pastikan rantai proses berasal dari `explorer.exe` (`explorer.exe -> msedge.exe`, `explorer.exe -> excel.exe`, `explorer.exe -> canva.exe`).
+3. Setelah jendela waktu 1 jam berakhir (atau uji lokal memakai `--dry-run --include-current-hour`), periksa state collector dan dashboard:
+   ```bash
+   jq '.entity_profiles | with_entries(select(.key | contains("::windows::")))' collector/collector_state.json
+   ```
+   - `msedge.exe`, `excel.exe`, `canva.exe` tercatat dalam `known_processes`, dan `explorer.exe->excel.exe` / `explorer.exe->canva.exe` tercatat dalam `known_parent_child_pairs`.
+   - `encoded_or_lolbin_count == 0` dan pemetaan MITRE menghasilkan **0 teknik serangan**.
+   - Unduhan dokumen menghasilkan jejak `Sysmon EID 15 MOTW` + `HostUrl` pada `unique_targets` dan bukti forensik tanpa menaikkan risiko palsu.

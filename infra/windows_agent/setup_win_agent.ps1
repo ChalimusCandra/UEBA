@@ -373,11 +373,11 @@ if (-not $SkipAclConfig) {
 }
 
 # -----------------------------------------------------------------------------
-# 5. AUDITPOL LENGKAP & COMMAND-LINE LOGGING (EID 4624/4625/4634/4648/4656/4663/4672/4688/4698/4720/4732/4798)
+# 5. AUDITPOL LENGKAP, COMMAND-LINE & POWERSHELL SCRIPT BLOCK LOGGING (EID 4624..6416 + 4104)
 # -----------------------------------------------------------------------------
 $AuditPolOk = $false
 if (-not $SkipAuditPolicy) {
-    Write-Host "`n[5/7] Mengaktifkan kebijakan auditpol Security Event & ProcessCreationIncludeCmdLine..." -ForegroundColor Cyan
+    Write-Host "`n[5/7] Mengaktifkan auditpol (termasuk Plug and Play 6416), CmdLine & PowerShell ScriptBlockLogging..." -ForegroundColor Cyan
     $subcats = @(
         @{ Guid = "{0CCE9215-69AE-11D9-BED3-505054503030}"; Args = "/success:enable /failure:enable"; Name = "Logon" },
         @{ Guid = "{0CCE9216-69AE-11D9-BED3-505054503030}"; Args = "/success:enable";                  Name = "Logoff" },
@@ -386,7 +386,8 @@ if (-not $SkipAuditPolicy) {
         @{ Guid = "{0CCE921D-69AE-11D9-BED3-505054503030}"; Args = "/success:enable /failure:enable"; Name = "File System" },
         @{ Guid = "{0CCE9227-69AE-11D9-BED3-505054503030}"; Args = "/success:enable /failure:enable"; Name = "Other Object Access Events" },
         @{ Guid = "{0CCE9235-69AE-11D9-BED3-505054503030}"; Args = "/success:enable /failure:enable"; Name = "User Account Management" },
-        @{ Guid = "{0CCE9237-69AE-11D9-BED3-505054503030}"; Args = "/success:enable /failure:enable"; Name = "Security Group Management" }
+        @{ Guid = "{0CCE9237-69AE-11D9-BED3-505054503030}"; Args = "/success:enable /failure:enable"; Name = "Security Group Management" },
+        @{ Guid = "{0CCE9248-69AE-11D9-BED3-505054503030}"; Args = "/success:enable";                  Name = "Plug and Play Events" }
     )
     $allOk = $true
     foreach ($sc in $subcats) {
@@ -405,8 +406,16 @@ if (-not $SkipAuditPolicy) {
         New-Item -Path $regPath -Force | Out-Null
     }
     New-ItemProperty -Path $regPath -Name "ProcessCreationIncludeCmdLine_Enabled" -PropertyType DWord -Value 1 -Force | Out-Null
+
+    $psSbRegPath = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging"
+    if (-not (Test-Path $psSbRegPath)) {
+        New-Item -Path $psSbRegPath -Force | Out-Null
+    }
+    New-ItemProperty -Path $psSbRegPath -Name "EnableScriptBlockLogging" -PropertyType DWord -Value 1 -Force | Out-Null
+    New-ItemProperty -Path $psSbRegPath -Name "EnableScriptBlockInvocationLogging" -PropertyType DWord -Value 0 -Force | Out-Null
+
     $AuditPolOk = $allOk
-    Write-Host "  [OK] auditpol + ProcessCreationIncludeCmdLine_Enabled=1 selesai (allOk=$allOk)." -ForegroundColor Green
+    Write-Host "  [OK] auditpol (6416 PnP) + ProcessCreationIncludeCmdLine_Enabled=1 + PS ScriptBlockLogging selesai (allOk=$allOk)." -ForegroundColor Green
 }
 
 # -----------------------------------------------------------------------------

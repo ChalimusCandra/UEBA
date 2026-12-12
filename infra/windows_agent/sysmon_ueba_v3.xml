@@ -88,23 +88,34 @@
       </NetworkConnect>
     </RuleGroup>
 
-    <!-- 3. FileCreate (EID 11): tangkap staging workspace Shared/Restricted, direktori Temp/Public/Startup, serta skrip/arsip -->
+    <!-- 3. FileCreate (EID 11): tangkap staging workspace Shared/Restricted, direktori Public/Startup, target persistence/hijack, serta skrip/arsip -->
     <RuleGroup name="UEBA_FileCreate_IncludeTargets" groupRelation="or">
       <FileCreate onmatch="include">
         <TargetFilename condition="begin with">C:\UEBA-Lab\Shared\</TargetFilename>
         <TargetFilename condition="begin with">C:\UEBA-Lab\Restricted\</TargetFilename>
-        <TargetFilename condition="contains">\Temp\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\System32\Tasks\</TargetFilename>
+        <TargetFilename condition="is">C:\Windows\System32\drivers\etc\hosts</TargetFilename>
         <TargetFilename condition="contains">\Users\Public\</TargetFilename>
         <TargetFilename condition="contains">\Start Menu\Programs\Startup\</TargetFilename>
+        <TargetFilename condition="contains">\.ssh\</TargetFilename>
         <TargetFilename condition="end with">.zip</TargetFilename>
         <TargetFilename condition="end with">.7z</TargetFilename>
         <TargetFilename condition="end with">.rar</TargetFilename>
+        <TargetFilename condition="end with">.tar</TargetFilename>
+        <TargetFilename condition="end with">.gz</TargetFilename>
         <TargetFilename condition="end with">.ps1</TargetFilename>
         <TargetFilename condition="end with">.bat</TargetFilename>
         <TargetFilename condition="end with">.cmd</TargetFilename>
         <TargetFilename condition="end with">.vbs</TargetFilename>
         <TargetFilename condition="end with">.hta</TargetFilename>
         <TargetFilename condition="end with">.exe</TargetFilename>
+        <TargetFilename condition="end with">.dll</TargetFilename>
+        <TargetFilename condition="end with">.lnk</TargetFilename>
+        <TargetFilename condition="end with">.msi</TargetFilename>
+        <TargetFilename condition="end with">.js</TargetFilename>
+        <TargetFilename condition="end with">.jse</TargetFilename>
+        <TargetFilename condition="end with">.wsf</TargetFilename>
+        <TargetFilename condition="end with">.scr</TargetFilename>
       </FileCreate>
     </RuleGroup>
 
@@ -117,13 +128,50 @@
         <TargetFilename condition="begin with">C:\ProgramData\UEBA-Sim\</TargetFilename>
         <TargetFilename condition="begin with">C:\Program Files (x86)\ossec-agent\</TargetFilename>
         <TargetFilename condition="begin with">C:\Program Files\ossec-agent\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\WinSxS\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
         <Image condition="end with">\ossec-agent.exe</Image>
         <Image condition="end with">\MsMpEng.exe</Image>
         <Image condition="end with">\TiWorker.exe</Image>
         <Rule groupRelation="and">
-          <Image condition="end with">\powershell.exe</Image>
-          <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+          <TargetFilename condition="contains">\Temp\</TargetFilename>
           <TargetFilename condition="end with">.tmp</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Temp\</TargetFilename>
+          <TargetFilename condition="end with">.log</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Temp\</TargetFilename>
+          <TargetFilename condition="end with">.etl</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Temp\</TargetFilename>
+          <TargetFilename condition="end with">.dat</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Temp\</TargetFilename>
+          <TargetFilename condition="end with">.cache</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+          <TargetFilename condition="end with">.tmp</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+          <TargetFilename condition="end with">.log</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+          <TargetFilename condition="end with">.etl</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+          <TargetFilename condition="end with">.dat</TargetFilename>
+        </Rule>
+        <Rule groupRelation="and">
+          <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+          <TargetFilename condition="end with">.cache</TargetFilename>
         </Rule>
       </FileCreate>
     </RuleGroup>
@@ -156,6 +204,52 @@
         <Image condition="end with">\MsMpEng.exe</Image>
         <Image condition="end with">\svchost.exe</Image>
       </DnsQuery>
+    </RuleGroup>
+
+    <!-- 6. FileCreateStreamHash (EID 15): Mark-of-the-Web (Zone.Identifier) hasil unduhan browser -->
+    <RuleGroup name="UEBA_FileCreateStreamHash_IncludeDownloads" groupRelation="or">
+      <FileCreateStreamHash onmatch="include">
+        <TargetFilename condition="contains">\Downloads\</TargetFilename>
+        <TargetFilename condition="contains">\Desktop\</TargetFilename>
+        <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+        <TargetFilename condition="contains">\Temp\</TargetFilename>
+        <TargetFilename condition="end with">.exe:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.dll:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.msi:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.ps1:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.bat:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.cmd:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.vbs:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.hta:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.js:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.lnk:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.zip:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.7z:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.rar:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.tar:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.gz:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.xlsm:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.docm:Zone.Identifier</TargetFilename>
+      </FileCreateStreamHash>
+    </RuleGroup>
+
+    <RuleGroup name="UEBA_FileCreateStreamHash_ExcludeNoise" groupRelation="or">
+      <FileCreateStreamHash onmatch="exclude">
+        <TargetFilename condition="begin with">C:\ProgramData\UEBA-Sim\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Program Files (x86)\ossec-agent\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Program Files\ossec-agent\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\WinSxS\</TargetFilename>
+        <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
+        <TargetFilename condition="end with">.tmp:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.crdownload:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.part:Zone.Identifier</TargetFilename>
+        <TargetFilename condition="end with">.tmp</TargetFilename>
+        <TargetFilename condition="end with">.crdownload</TargetFilename>
+        <TargetFilename condition="end with">.part</TargetFilename>
+        <Image condition="end with">\ossec-agent.exe</Image>
+        <Image condition="end with">\MsMpEng.exe</Image>
+        <Image condition="end with">\TiWorker.exe</Image>
+      </FileCreateStreamHash>
     </RuleGroup>
   </EventFiltering>
 </Sysmon>

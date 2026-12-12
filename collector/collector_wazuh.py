@@ -385,7 +385,67 @@ WINDOWS_PLUMBING_PROCS = {
     "mousocoreworker.exe",
 }
 
+WINDOWS_LINEAGE_RISKY_PARENTS = {
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "outlook.exe",
+    "msaccess.exe",
+    "acrobat.exe",
+    "acrord32.exe",
+    "msedge.exe",
+    "chrome.exe",
+    "firefox.exe",
+}
+
+WINDOWS_LINEAGE_RISKY_CHILDREN = {
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "certutil.exe",
+    "bitsadmin.exe",
+    "curl.exe",
+}
+
+WINDOWS_6416_VIRTUAL_NOISE_TOKENS = (
+    "vbox",
+    "vmware",
+    "virtualbox",
+    "qemu",
+    "red hat",
+    "root\\",
+    "swd\\",
+    "acpi\\",
+    "pci\\",
+    "htree\\",
+)
+
+WINDOWS_6416_USB_INDICATORS = (
+    "usbstor",
+    "usb\\",
+    "diskdrive",
+    "wpd",
+    "removable",
+)
+
+WINDOWS_4104_BUILTIN_MODULE_PREFIXES = (
+    "c:\\windows\\system32\\windowspowershell\\",
+    "c:\\program files\\windowspowershell\\modules\\",
+    "c:\\program files\\powershell\\",
+)
+
 _WIN_SSHD_VIRTUAL_USER_RE = re.compile(r"^sshd(?:_\d+)?$")
+_WIN_EID15_HOST_RE = re.compile(r"^\s*(HostUrl|ReferrerUrl)\s*=\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_WIN_PATH_USER_RE = re.compile(r"(?i)^[A-Z]:\\Users\\([^\\]+)\\")
+_PS_4104_ATTACK_RE = re.compile(
+    r"(?:FromBase64String|Invoke-Expression|\bIEX\b|DownloadString|DownloadFile|Net\.WebClient|AmsiUtils|Add-MpPreference|Set-MpPreference|-EncodedCommand\b|Start-BitsTransfer)",
+    re.IGNORECASE,
+)
 
 _LOOPBACK_IPS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "-", ""}
 _TS_FRAC_RE = re.compile(r"(\.\d{6})\d+")
@@ -589,12 +649,69 @@ _SAFE_SESSION_WORKER_SUSPICIOUS_TOKENS = (
 )
 
 
+def _normalize_win_pid(raw_pid: Any) -> str:
+    """Menormalkan PID Windows (desimal atau hex `0x...`) ke string desimal."""
+    val = str(raw_pid or "").strip().lower()
+    if not val:
+        return ""
+    if val.startswith("0x"):
+        try:
+            return str(int(val, 16))
+        except ValueError:
+            return val
+    return val
+
+
+def _is_win_4104_noise(sb_text: str, sb_path: str) -> bool:
+    """Menyaring noise internal PowerShell 4104 sebelum menyentuh bucket atau metrik."""
+    txt = str(sb_text or "").strip()
+    if not txt:
+        return True
+    low = txt.lower()
+    path_low = str(sb_path or "").strip().lower()
+    if "__psscriptpolicytest_" in low or "priv_ops_audit.ps1" in low or "priv_ops_audit.ps1" in path_low:
+        return True
+    if path_low.startswith(WINDOWS_4104_BUILTIN_MODULE_PREFIXES):
+        return True
+    if not _PS_4104_ATTACK_RE.search(txt):
+        return True
+    if low in {"prompt", "function prompt"} or (low.startswith("function prompt") and len(low) < 250):
+        return True
+    if low.startswith("set-strictmode") and "\n" not in low and len(low) < 120:
+        return True
+    return False
+
+
+def _is_real_win_6416_usb(ev: Dict[str, Any]) -> bool:
+    """Mengembalikan True hanya untuk perangkat USB/removable nyata (menyaring hardware virtual/OS VM)."""
+    dev_id = str(ev.get("deviceId") or "").strip()
+    dev_desc = str(ev.get("deviceDescription") or "").strip()
+    dev_class = str(ev.get("className") or "").strip()
+    if not (dev_id or dev_desc):
+        return False
+    combined_low = f"{dev_id} {dev_desc}".lower()
+    if any(tok in combined_low for tok in WINDOWS_6416_VIRTUAL_NOISE_TOKENS):
+        return False
+    all_low = f"{dev_id} {dev_desc} {dev_class}".lower()
+    return any(ind in all_low for ind in WINDOWS_6416_USB_INDICATORS) or dev_class.lower() in {"diskdrive", "usb", "wpd"}
+
+
 def _is_safe_win_session_worker(proc_name: str, cmd_line: str) -> bool:
     """Mengenali wrapper OpenSSH sah (sshd -> cmd /c python ueba_windows_daemon.py --session-worker)."""
     if proc_name not in {"cmd.exe", "python.exe", "python3.exe"}:
         return False
     low = str(cmd_line or "").lower()
     if "ueba_windows_daemon.py" not in low or "--session-worker" not in low:
+        return False
+    return not any(tok in low for tok in _SAFE_SESSION_WORKER_SUSPICIOUS_TOKENS)
+
+
+def _is_safe_win_priv_audit_script(proc_name: str, cmd_line: str) -> bool:
+    """Mengenali eksekusi skrip audit rutin priv_ops_audit.ps1 agar wrapper Wazuh 92032/92052 tidak memicu MITRE FP."""
+    if proc_name not in {"powershell.exe", "pwsh.exe"}:
+        return False
+    low = str(cmd_line or "").lower()
+    if "c:\\ueba-lab\\scripts\\priv_ops_audit.ps1" not in low:
         return False
     return not any(tok in low for tok in _SAFE_SESSION_WORKER_SUSPICIOUS_TOKENS)
 
@@ -848,6 +965,9 @@ class CrossOSCollector:
         }
         # Melacak PID sementara (TTL 120s) untuk proses induk paket/MOTD internal agar cucu helpernya tidak membanjiri telemetri
         self._noise_parent_pids: Dict[Tuple[str, str], float] = {}
+        # Melacak PID proses Windows & akun aktif terakhir untuk atribusi EID 4104 / 6416
+        self._win_pid_user_map: Dict[Tuple[str, str], Tuple[str, float]] = {}
+        self._last_win_user_by_agent: Dict[str, Tuple[str, float]] = {}
 
     def _track_noise_parent_pid(self, agent_id: str, pid: str, event_ts: float, ttl_sec: float = 120.0) -> None:
         if not pid or pid == "0":
@@ -876,8 +996,10 @@ class CrossOSCollector:
         return {
             "cursor": {"source": "", "inode": None, "byte_offset": 0},
             "uid_maps": {},
+            "win_sid_maps": {},
             "entity_profiles": {},
             "open_buckets": {},
+            "open_bucket_meta": {},
             "closed_windows": [],
             "last_run_utc": None,
         }
@@ -905,14 +1027,30 @@ class CrossOSCollector:
     def _get_entity_profile(self, entity_key: str, os_type: str) -> Dict[str, Any]:
         profiles = self.state.setdefault("entity_profiles", {})
         if entity_key not in profiles:
-            profiles[entity_key] = {
+            prof_entry: Dict[str, Any] = {
                 "os_type": os_type,
                 "known_commands": [],
                 "known_processes": [],
                 "known_source_ips": ["127.0.0.1", "::1"],
                 "windows_processed": 0,
             }
+            if os_type == "windows":
+                prof_entry["known_parent_child_pairs"] = []
+            profiles[entity_key] = prof_entry
+        elif os_type == "windows":
+            profiles[entity_key].setdefault("known_parent_child_pairs", [])
         return profiles[entity_key]
+
+    @staticmethod
+    def _bucket_meta_key(bucket: WindowBucket) -> str:
+        return f"{bucket.agent_id}::{bucket.os_type}::{bucket.user_id}::{bucket.window_start}"
+
+    def _get_bucket_meta(self, bucket: WindowBucket) -> Dict[str, Any]:
+        meta_store = self.state.setdefault("open_bucket_meta", {})
+        mkey = self._bucket_meta_key(bucket)
+        if mkey not in meta_store:
+            meta_store[mkey] = {"parent_child_pairs": [], "usb_devices": [], "usb_device_connected": False}
+        return meta_store[mkey]
 
     def _resolve_linux_auid(self, agent_id: str, raw_auid: str) -> str:
         val = str(raw_auid or "").strip()
@@ -1251,6 +1389,82 @@ class CrossOSCollector:
         if src_ip not in known_ips:
             bucket.unseen_source_ip_count += 1
 
+    def _track_win_pid(self, agent_id: str, pid_raw: Any, user_id: str, event_ts: float) -> None:
+        pid = _normalize_win_pid(pid_raw)
+        if not pid or pid == "0" or not user_id:
+            return
+        if len(self._win_pid_user_map) >= 4096:
+            stale = [k for k, (_, ts) in self._win_pid_user_map.items() if (event_ts - ts) > 21600.0]
+            for k in stale:
+                self._win_pid_user_map.pop(k, None)
+            if len(self._win_pid_user_map) >= 4096:
+                self._win_pid_user_map.pop(next(iter(self._win_pid_user_map)), None)
+        self._win_pid_user_map[(agent_id, pid)] = (user_id, event_ts)
+
+    def _resolve_windows_user(
+        self,
+        agent_id: str,
+        eid: str,
+        sys_meta: Dict[str, Any],
+        ev: Dict[str, Any],
+        dt_local: datetime,
+    ) -> str:
+        if eid in {"4624", "4625", "4672"}:
+            raw_u = ev.get("targetUserName") or ev.get("subjectUserName")
+            raw_sid = str(ev.get("targetUserSid") or ev.get("subjectUserSid") or "").strip().upper()
+        elif eid == "4648":
+            raw_u = ev.get("subjectUserName") or ev.get("targetUserName")
+            raw_sid = str(ev.get("subjectUserSid") or "").strip().upper()
+        else:
+            raw_u = ev.get("subjectUserName") or ev.get("user") or ev.get("targetUserName")
+            raw_sid = str(ev.get("subjectUserSid") or sys_meta.get("securityUserID") or "").strip().upper()
+
+        user_id = normalize_win_user(raw_u)
+        ts = dt_local.timestamp()
+
+        if user_id and user_id not in self.exclude_users:
+            if eid != "4625":
+                if raw_sid.startswith("S-1-5-21-"):
+                    self.state.setdefault("win_sid_maps", {}).setdefault(agent_id, {})[raw_sid] = user_id
+                self._track_win_pid(
+                    agent_id,
+                    ev.get("processId") or ev.get("newProcessId") or sys_meta.get("executionProcessID") or sys_meta.get("processID"),
+                    user_id,
+                    ts,
+                )
+                self._last_win_user_by_agent[agent_id] = (user_id, ts)
+            return user_id
+
+        if eid == "4104":
+            sid = str(sys_meta.get("securityUserID") or ev.get("userSid") or ev.get("subjectUserSid") or "").strip().upper()
+            sid_map = self.state.get("win_sid_maps", {}).get(agent_id, {})
+            if sid and sid in sid_map:
+                cand = normalize_win_user(sid_map[sid])
+                if cand and cand not in self.exclude_users:
+                    return cand
+            pid = _normalize_win_pid(sys_meta.get("executionProcessID") or sys_meta.get("processID") or ev.get("processId"))
+            if pid and (agent_id, pid) in self._win_pid_user_map:
+                cand, p_ts = self._win_pid_user_map[(agent_id, pid)]
+                if (ts - p_ts) <= 21600.0 and cand not in self.exclude_users:
+                    return cand
+            m_path = _WIN_PATH_USER_RE.search(str(ev.get("path") or "").strip())
+            if m_path:
+                cand = normalize_win_user(m_path.group(1))
+                if cand and cand not in self.exclude_users:
+                    return cand
+
+        if eid in {"4104", "6416"}:
+            win_hour = dt_local.replace(minute=0, second=0, microsecond=0).isoformat()
+            for bucket in reversed(list(self.open_buckets.values())):
+                if bucket.agent_id == agent_id and bucket.os_type == "windows" and bucket.window_start == win_hour:
+                    if bucket.user_id and bucket.user_id not in self.exclude_users:
+                        return bucket.user_id
+            last_entry = self._last_win_user_by_agent.get(agent_id)
+            if last_entry and abs(ts - last_entry[1]) <= 21600.0 and last_entry[0] not in self.exclude_users:
+                return last_entry[0]
+
+        return ""
+
     def _process_windows_record(self, rec: Dict[str, Any], agent_id: str, dt_local: datetime) -> None:
         win = (rec.get("data") or {}).get("win") or {}
         sys_meta = win.get("system") or {}
@@ -1266,14 +1480,16 @@ class CrossOSCollector:
         if eid == "4624" and logon_type in {"0", "5"}:
             return
 
-        if eid in {"4624", "4625", "4672"}:
-            raw_u = ev.get("targetUserName") or ev.get("subjectUserName")
-        elif eid == "4648":
-            raw_u = ev.get("subjectUserName") or ev.get("targetUserName")
-        else:
-            raw_u = ev.get("subjectUserName") or ev.get("user") or ev.get("targetUserName")
+        # Saring noise PowerShell EID 4104 & hardware virtual EID 6416 lebih awal sebelum resolusi akun
+        if eid == "4104":
+            sb_text = str(ev.get("scriptBlockText") or "")
+            sb_path = str(ev.get("path") or "")
+            if _is_win_4104_noise(sb_text, sb_path):
+                return
+        if eid == "6416" and not _is_real_win_6416_usb(ev):
+            return
 
-        user_id = normalize_win_user(raw_u)
+        user_id = self._resolve_windows_user(agent_id, eid, sys_meta, ev, dt_local)
         if not user_id or user_id in self.exclude_users:
             return
 
@@ -1292,9 +1508,14 @@ class CrossOSCollector:
             target_early = str(ev.get("targetFilename") or "").strip()
             if _is_benign_win_eid11_noise(proc_name, target_early):
                 return
+        if eid == "15":
+            target_15_early = re.sub(r":Zone\.Identifier$", "", str(ev.get("targetFilename") or ""), flags=re.IGNORECASE).strip()
+            if not target_15_early or target_15_early.lower().endswith((".tmp", ".crdownload", ".part")):
+                return
 
         is_safe_worker = eid in {"4688", "1"} and _is_safe_win_session_worker(proc_name, cmd_line)
-        suppress_wrapper_rule = is_safe_worker and rule_id in {"92032", "92052"}
+        is_safe_priv_audit = eid in {"4688", "1"} and _is_safe_win_priv_audit_script(proc_name, cmd_line)
+        suppress_wrapper_rule = (is_safe_worker or is_safe_priv_audit) and rule_id in {"92032", "92052"}
 
         bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
         if eid in {"4688", "1"} and proc_name:
@@ -1305,6 +1526,14 @@ class CrossOSCollector:
                     bucket.add_unique(bucket.triggered_rules, rule_id)
                 return
             bucket.dedup_keys.append(dedup_id)
+        elif eid == "4104":
+            compact_4104 = re.sub(r"\s+", " ", str(ev.get("scriptBlockText") or "").strip())[:100].lower()
+            dedup_4104 = f"4104|{int(dt_local.timestamp()) // 2}|{compact_4104}"
+            if dedup_4104 in bucket.dedup_keys:
+                if rule_id:
+                    bucket.add_unique(bucket.triggered_rules, rule_id)
+                return
+            bucket.dedup_keys.append(dedup_4104)
 
         bucket.add_time(dt_local, self.biz_range)
         if rule_id and not suppress_wrapper_rule:
@@ -1363,10 +1592,20 @@ class CrossOSCollector:
             return
 
         if eid in {"4688", "1"}:
+            parent_raw = str(ev.get("parentImage") or ev.get("parentProcessName") or "").strip()
+            parent_name = Path(parent_raw.replace("\\", "/")).name.lower() if parent_raw else ""
             if proc_name:
                 bucket.add_unique(bucket.commands_or_procs, proc_name)
+                if parent_name:
+                    pair = f"{parent_name}->{proc_name}"
+                    meta = self._get_bucket_meta(bucket)
+                    bucket.add_unique(meta["parent_child_pairs"], pair)
             cmd_lower = cmd_line.lower()
             is_priority = False
+            is_suspicious_lineage = bool(
+                parent_name in WINDOWS_LINEAGE_RISKY_PARENTS
+                and proc_name in WINDOWS_LINEAGE_RISKY_CHILDREN
+            )
             if proc_name in WINDOWS_RECON_ADMIN_PROCS and not is_safe_worker:
                 bucket.recon_or_admin_cmd_count += 1
                 is_priority = True
@@ -1374,13 +1613,18 @@ class CrossOSCollector:
                 bucket.archive_or_nonbrowser_net_count += 1
                 is_priority = True
             is_temp_win = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
-            if proc_name in WINDOWS_LOLBINS or _ENCODED_CMD_RE.search(cmd_line) or is_temp_win:
+            if proc_name in WINDOWS_LOLBINS or _ENCODED_CMD_RE.search(cmd_line) or is_temp_win or is_suspicious_lineage:
                 bucket.encoded_or_lolbin_count += 1
                 is_priority = True
             for m_ip in _IPV4_RE.findall(cmd_line):
                 if m_ip not in _LOOPBACK_IPS:
                     bucket.add_unique(bucket.targets, m_ip)
-            bucket.add_command_sample(cmd_line, self.scrubbers, priority=is_priority)
+            sample_line = (
+                f"Sysmon EID 1 Suspicious Lineage {parent_name} -> {proc_name}: {cmd_line}"
+                if is_suspicious_lineage
+                else cmd_line
+            )
+            bucket.add_command_sample(sample_line, self.scrubbers, priority=is_priority)
             return
 
         if eid == "3":
@@ -1391,6 +1635,79 @@ class CrossOSCollector:
             if img_proc and img_proc not in WINDOWS_BROWSERS:
                 bucket.archive_or_nonbrowser_net_count += 1
                 bucket.add_command_sample(f"Sysmon EID 3 NonBrowser Net {img_proc} -> {dest_ip}", self.scrubbers, priority=True)
+            return
+
+        if eid == "15":
+            raw_target = str(ev.get("targetFilename") or "").strip()
+            target_clean = re.sub(r":Zone\.Identifier$", "", raw_target, flags=re.IGNORECASE).strip()
+            if target_clean and not any(ig in target_clean.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
+                bucket.add_unique(bucket.targets, target_clean)
+            contents_raw = str(ev.get("contents") or "").replace("\\r\\n", "\n").replace("\\n", "\n")
+            host_url = ""
+            ref_url = ""
+            for key_m, val_m in _WIN_EID15_HOST_RE.findall(contents_raw):
+                k_low = key_m.lower()
+                v_clean = val_m.strip()
+                if k_low == "hosturl" and v_clean:
+                    host_url = v_clean
+                elif k_low == "referrerurl" and v_clean:
+                    ref_url = v_clean
+            for u_val in (host_url, ref_url):
+                if u_val:
+                    hm = _URL_HOST_RE.search(u_val)
+                    if hm:
+                        host_tok = hm.group(1).lower()
+                        if host_tok not in _LOOPBACK_IPS:
+                            bucket.add_unique(bucket.targets, host_tok)
+            evidence_parts = [f"Sysmon EID 15 MOTW {target_clean}"]
+            if host_url:
+                evidence_parts.append(f"HostUrl={host_url}")
+            if ref_url:
+                evidence_parts.append(f"ReferrerUrl={ref_url}")
+            bucket.add_command_sample(" | ".join(evidence_parts), self.scrubbers, priority=False)
+            return
+
+        if eid == "4104":
+            sb_text = str(ev.get("scriptBlockText") or "").strip()
+            sb_path = str(ev.get("path") or "").strip()
+            compact_sb = re.sub(r"\s+", " ", sb_text)[:240]
+            bucket.add_unique(bucket.commands_or_procs, "powershell.exe")
+            bucket.encoded_or_lolbin_count += 1
+            for um in _URL_HOST_RE.findall(sb_text):
+                host_tok = um.lower()
+                if host_tok not in _LOOPBACK_IPS:
+                    bucket.add_unique(bucket.targets, host_tok)
+            for m_ip in _IPV4_RE.findall(sb_text):
+                if m_ip not in _LOOPBACK_IPS:
+                    bucket.add_unique(bucket.targets, m_ip)
+            if sb_path and not any(ig in sb_path.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
+                bucket.add_unique(bucket.targets, sb_path)
+            path_tag = f" ({sb_path})" if sb_path else ""
+            bucket.add_command_sample(
+                f"PowerShell EID 4104 ScriptBlock{path_tag}: {compact_sb}",
+                self.scrubbers,
+                priority=True,
+            )
+            return
+
+        if eid == "6416":
+            dev_id = str(ev.get("deviceId") or "").strip()
+            dev_desc = str(ev.get("deviceDescription") or "").strip()
+            dev_class = str(ev.get("className") or "").strip()
+            target_label = f"{dev_desc} [{dev_id}]" if (dev_desc and dev_id) else (dev_id or dev_desc or dev_class)
+            if dev_id:
+                bucket.add_unique(bucket.targets, dev_id)
+            elif target_label:
+                bucket.add_unique(bucket.targets, target_label)
+            meta = self._get_bucket_meta(bucket)
+            meta["usb_device_connected"] = True
+            if target_label:
+                bucket.add_unique(meta["usb_devices"], target_label)
+            bucket.add_command_sample(
+                f"EID 6416 USB_DEVICE_CONNECTED {target_label} class={dev_class or '?'}".strip(),
+                self.scrubbers,
+                priority=True,
+            )
             return
 
         if eid in {"11", "22"}:
@@ -1572,6 +1889,11 @@ class CrossOSCollector:
             auth_ctx["source_ips"] = bucket.source_ips[:15]
         if bucket.ssh_auth_methods:
             auth_ctx["ssh_auth_methods"] = dict(bucket.ssh_auth_methods)
+        bucket_meta = self.state.get("open_bucket_meta", {}).get(self._bucket_meta_key(bucket), {})
+        if bucket_meta.get("usb_device_connected"):
+            auth_ctx["usb_device_connected"] = True
+            if bucket_meta.get("usb_devices"):
+                auth_ctx["usb_devices"] = list(bucket_meta["usb_devices"])[:10]
 
         has_prior_history = int(prof.get("windows_processed", 0)) > 0
 
@@ -1678,6 +2000,12 @@ class CrossOSCollector:
         for ip in bucket.source_ips:
             if ip and ip not in ips:
                 ips.append(ip)
+        if bucket.os_type == "windows":
+            known_pairs = prof.setdefault("known_parent_child_pairs", [])
+            meta = self.state.get("open_bucket_meta", {}).get(self._bucket_meta_key(bucket), {})
+            for pair in meta.get("parent_child_pairs", []):
+                if pair and pair not in known_pairs:
+                    known_pairs.append(pair)
         prof["windows_processed"] = int(prof.get("windows_processed", 0)) + 1
 
     def _post_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1717,6 +2045,7 @@ class CrossOSCollector:
         if scope == "full_seed":
             self.open_buckets.clear()
             self.state["entity_profiles"] = {}
+            self.state["open_bucket_meta"] = {}
             self.state["closed_windows"] = []
         elif scope == "agent_specific" and target_agent:
             for bkey in [k for k, b in self.open_buckets.items() if b.agent_id == target_agent]:
@@ -1724,6 +2053,9 @@ class CrossOSCollector:
             profiles = self.state.get("entity_profiles", {})
             for ekey in [k for k in profiles.keys() if k.startswith(f"{target_agent}::")]:
                 profiles.pop(ekey, None)
+            meta_store = self.state.get("open_bucket_meta", {})
+            for mkey in [k for k in meta_store.keys() if k.startswith(f"{target_agent}::")]:
+                meta_store.pop(mkey, None)
             self.state["closed_windows"] = [
                 w for w in self.state.get("closed_windows", []) if not w.startswith(f"{target_agent}::")
             ]
@@ -1796,6 +2128,7 @@ class CrossOSCollector:
                     self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=True)
                     results.append({"mode": "dry_run", "closed": is_closed, "payload": payload})
                     if is_closed:
+                        self.state.get("open_bucket_meta", {}).pop(self._bucket_meta_key(bucket), None)
                         self.open_buckets.pop(bkey, None)
                     continue
 
@@ -1827,6 +2160,7 @@ class CrossOSCollector:
                     self._update_entity_profile_after_finalize(bucket, new_vocab, is_clean=is_clean)
                     closed_set.add(bkey)
                     self.state.setdefault("closed_windows", []).append(bkey)
+                    self.state.get("open_bucket_meta", {}).pop(self._bucket_meta_key(bucket), None)
                     self.open_buckets.pop(bkey, None)
         finally:
             if not dry_run:

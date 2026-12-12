@@ -16,6 +16,7 @@ import requests
 from dotenv import load_dotenv
 
 from backend.database import update_alert_status
+from backend.playbook_recommender import format_playbook_telegram_html
 from backend.security import get_expected_api_key
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
@@ -41,8 +42,10 @@ def format_critical_alert_message(
     host: str,
     pred: Dict[str, Any],
     forensic: Dict[str, Any],
-    mitre_techniques: Optional[List[Dict[str, str]]] = None,
+    mitre_techniques: Optional[List[Dict[str, Any]]] = None,
     alert_id: Optional[int] = None,
+    playbook: Optional[Dict[str, Any]] = None,
+    ai_explanation: Optional[str] = None,
 ) -> str:
     ens = pred["hybrid_ensemble"]
     if_p = pred["isolation_forest"]
@@ -98,7 +101,17 @@ def format_critical_alert_message(
         else ""
     )
 
-    return (
+    ai_block = ""
+    clean_ai = str(ai_explanation or "").strip()
+    if clean_ai:
+        ai_block = f"\n\n<b>Investigator Forensik (AI / Read-Only)</b>\n{_esc(clean_ai[:750])}"
+
+    playbook_block = ""
+    pb_html = format_playbook_telegram_html(playbook)
+    if pb_html:
+        playbook_block = f"\n\n{pb_html}"
+
+    msg = (
         f"<b>UEBA Wazuh — Peringatan Keamanan [{_esc(sev)}]{_esc(header_id)}</b>\n\n"
         f"<b>Akun</b>    : <code>{_esc(user_id)}</code> ({_esc(profile_baseline)})\n"
         f"<b>Host</b>    : <code>{_esc(host)}</code>\n"
@@ -112,12 +125,15 @@ def format_critical_alert_message(
         f"<b>Aturan Wazuh</b>\n"
         f"{rules_text}\n\n"
         f"<b>Perintah Terminal</b>\n"
-        f"<pre>{cmd_block}</pre>\n\n"
+        f"<pre>{cmd_block}</pre>"
+        f"{ai_block}"
+        f"{playbook_block}\n\n"
         f"<b>Tindak Lanjut</b>\n"
         f"{triage_footer}"
         f"<code>/status {_esc(user_id)}</code> — Lihat profil akun\n"
         f"<code>/alerts</code> — Lihat daftar insiden"
     )
+    return msg[:3950] if len(msg) > 3950 else msg
 
 
 def send_telegram_message(token: str, chat_id: str, text: str, timeout: float = 4.0) -> bool:

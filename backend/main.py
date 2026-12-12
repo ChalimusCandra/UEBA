@@ -1775,3 +1775,20 @@ def get_system_resources_observability(
         },
         "alerts": alerts,
     }
+
+
+@app.get("/api/v1/system/syscollector/{wazuh_agent_id}/processes", dependencies=[Depends(verify_soc_read)])
+def get_syscollector_agent_processes(
+    wazuh_agent_id: str,
+    limit: int = Query(default=25, ge=5, le=100),
+    sort_by: Literal["resident", "cpu_time", "vm_size"] = Query(default="resident"),
+):
+    """Layer-1B Drill-down: Mengambil snapshot proses aktif & port endpoint dari Wazuh Syscollector (:55000)."""
+    try:
+        return wazuh_connector.fetch_agent_syscollector_processes(
+            wazuh_numeric_id=wazuh_agent_id,
+            limit=limit,
+            sort_by=sort_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

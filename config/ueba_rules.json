@@ -309,6 +309,34 @@
         "name": "Remote Services / Explicit Credentials",
         "tactic": "Lateral Movement",
         "keywords": ["net use", "net.exe use", "ipc$", "psexec", "winrm", "4648", "mstsc"]
+      },
+      {
+        "technique_id": "T1566.001",
+        "name": "Phishing: Spearphishing Attachment (Macro/Document Child Execution)",
+        "tactic": "Initial Access",
+        "keywords": ["winword.exe ->", "excel.exe ->", "powerpnt.exe ->", "outlook.exe ->", "msaccess.exe ->", "acrobat.exe ->", "acrord32.exe ->"],
+        "required_any_context": ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe", "curl.exe"]
+      },
+      {
+        "technique_id": "T1204.002",
+        "name": "User Execution: Malicious File (Office/Browser Parent-Child)",
+        "tactic": "Execution",
+        "keywords": ["suspicious lineage", "msedge.exe ->", "chrome.exe ->", "firefox.exe ->"],
+        "required_any_context": ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe", "curl.exe"]
+      },
+      {
+        "technique_id": "T1059.001",
+        "name": "PowerShell Script Block Obfuscation / Download Cradle",
+        "tactic": "Execution",
+        "keywords": ["eid 4104", "powershell 4104", "scriptblock"],
+        "required_any_context": ["frombase64string", "invoke-expression", "iex ", "iex(", "| iex", "|iex", "; iex", ";iex", "downloadstring", "downloadfile", "net.webclient", "amsiutils", "add-mppreference", "set-mppreference", "-encodedcommand", "start-bitstransfer"]
+      },
+      {
+        "technique_id": "T1052.001",
+        "name": "Exfiltration Over Physical Medium: USB Device",
+        "tactic": "Exfiltration",
+        "keywords": ["usb_device_connected"],
+        "required_any_context": ["eid 6416", "usbstor", "usb\\", "diskdrive"]
       }
     ],
     "linux": [

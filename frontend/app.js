@@ -4219,6 +4219,11 @@ function renderLocalBackendMetrics(m) {
   document.getElementById("res-local-uptime").textContent = `Uptime proses: ${formatDurationSeconds(m.uptime_sec)}`;
 }
 
+let lastSyscollectorAgents = [];
+let activeSyscollectorAgentId = null;
+let activeSyscollectorTab = "apps";
+let activeSyscollectorData = null;
+
 function renderWazuhObservability(obs) {
   const metaEl = document.getElementById("res-wazuh-meta");
   const badgeEl = document.getElementById("res-wazuh-badge");
@@ -4253,8 +4258,9 @@ function renderWazuhObservability(obs) {
 
   if (!tbody) return;
   const agents = obs.syscollector_agents || [];
+  lastSyscollectorAgents = agents;
   if (!agents.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-slate-500 py-8">${escapeHtml(obs.connected ? "Belum ada data Syscollector agent." : "Wazuh API offline — inventaris Syscollector tidak tersedia.")}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-slate-500 py-8">${escapeHtml(obs.connected ? "Belum ada data Syscollector agent." : "Wazuh API offline — inventaris Syscollector tidak tersedia.")}</td></tr>`;
     return;
   }
   tbody.innerHTML = agents.map(ag => {
@@ -4266,19 +4272,265 @@ function renderWazuhObservability(obs) {
     const ramTxt = ag.ram_total_mb
       ? `${Math.round(ag.ram_used_mb || 0)} / ${Math.round(ag.ram_total_mb)} MB (${Number(ag.ram_percent || 0).toFixed(0)}%)`
       : (ag.syscollector_available ? "--" : "Belum tersinkron");
+    const numId = escapeHtml(String(ag.wazuh_numeric_id || ""));
     return `
-      <tr>
+      <tr class="cursor-pointer hover:bg-blue-50/50 transition-colors" data-syscollector-id="${numId}" title="Klik untuk melihat proses & port yang menggunakan resource">
         <td>
           <div class="font-semibold text-slate-900">${escapeHtml(ag.agent_name)}</div>
-          <div class="mono text-[11px] text-slate-500">ID ${escapeHtml(ag.wazuh_numeric_id)} · ${escapeHtml(ag.ip_address)}</div>
+          <div class="mono text-[11px] text-slate-500">ID ${numId} · ${escapeHtml(ag.ip_address)}</div>
         </td>
         <td>${statusPill}</td>
         <td><div class="flex items-center gap-2">${osBadgeHtml(ag.os_family)}<span class="text-xs text-slate-600">${escapeHtml(ag.os_label || "")}</span></div></td>
         <td class="text-xs text-slate-700">${cpuTxt}</td>
         <td class="mono text-xs text-slate-700">${escapeHtml(ramTxt)}</td>
+        <td class="text-right">
+          <button type="button" class="btn btn-sm py-1 px-2.5 text-[11.5px] text-blue-700 border-blue-200 bg-blue-50/70 hover:bg-blue-100" data-syscollector-id="${numId}">
+            Lihat Proses →
+          </button>
+        </td>
       </tr>
     `;
   }).join("");
+}
+
+function closeSyscollectorProcModal() {
+  activeSyscollectorAgentId = null;
+  const modal = document.getElementById("modal-syscollector-proc");
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+}
+
+function setSyscollectorProcTab(tabName) {
+  activeSyscollectorTab = tabName || "apps";
+  document.querySelectorAll(".sysproc-tab-btn").forEach(btn => {
+    const active = btn.getAttribute("data-sysproc-tab") === activeSyscollectorTab;
+    btn.classList.toggle("btn-primary", active);
+  });
+  const sortEl = document.getElementById("sysproc-sort");
+  if (sortEl) sortEl.classList.toggle("hidden", activeSyscollectorTab === "ports");
+  renderSyscollectorProcBody();
+}
+
+function renderSyscollectorProcBody() {
+  const body = document.getElementById("sysproc-body");
+  if (!body) return;
+  if (!activeSyscollectorData) {
+    body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Memuat data Syscollector...</div>`;
+    return;
+  }
+  const data = activeSyscollectorData;
+  if (!data.connected) {
+    body.innerHTML = `<div class="p-8 text-center text-sm text-red-600">${escapeHtml(data.detail || "Gagal terhubung ke Wazuh Manager API (:55000).")}</div>`;
+    return;
+  }
+
+  const q = (document.getElementById("sysproc-search")?.value || "").trim().toLowerCase();
+
+  if (activeSyscollectorTab === "ports") {
+    const ports = (data.ports || []).filter(p => {
+      if (!q) return true;
+      return `${p.protocol} ${p.local_ip}:${p.local_port} ${p.state} ${p.process} ${p.pid}`.toLowerCase().includes(q);
+    });
+    if (!ports.length) {
+      body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Tidak ada port aktif / listening ditemukan pada snapshot terakhir.</div>`;
+      return;
+    }
+    body.innerHTML = `
+      <table class="tbl">
+        <thead>
+          <tr><th>Protokol</th><th>Alamat &amp; Port</th><th>Status</th><th>Proses</th><th>PID</th></tr>
+        </thead>
+        <tbody>
+          ${ports.map(p => `
+            <tr>
+              <td class="mono text-xs font-semibold text-slate-700">${escapeHtml(p.protocol || "-")}</td>
+              <td class="mono text-xs text-slate-900">${escapeHtml(p.local_ip)}:${escapeHtml(String(p.local_port))}</td>
+              <td><span class="sev ${p.state === "LISTENING" ? "sev-normal" : "border-slate-200 bg-slate-100 text-slate-600"}">${escapeHtml(p.state || "-")}</span></td>
+              <td class="mono text-xs text-slate-800 font-medium">${escapeHtml(p.process || "-")}</td>
+              <td class="mono text-xs text-slate-500">${escapeHtml(p.pid || "-")}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    `;
+    return;
+  }
+
+  if (activeSyscollectorTab === "pids") {
+    const procs = (data.processes || []).filter(p => {
+      if (!q) return true;
+      return `${p.name} ${p.pid} ${p.user} ${p.cmd}`.toLowerCase().includes(q);
+    });
+    if (!procs.length) {
+      body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Tidak ada proses yang cocok${q ? ` untuk "${escapeHtml(q)}"` : ""}. Pastikan &lt;processes&gt;yes&lt;/processes&gt; aktif di agent.</div>`;
+      return;
+    }
+    body.innerHTML = `
+      <table class="tbl">
+        <thead>
+          <tr><th>Proses &amp; Command</th><th>User / State</th><th class="text-right">RAM (RSS)</th><th class="text-right">Virtual Mem</th><th class="text-right">CPU Time</th></tr>
+        </thead>
+        <tbody>
+          ${procs.map(p => {
+            const pct = p.ram_percent_host !== null && p.ram_percent_host !== undefined ? `${Number(p.ram_percent_host).toFixed(1)}%` : "--";
+            return `
+              <tr>
+                <td class="max-w-[340px]">
+                  <div class="flex items-center gap-2">
+                    <span class="font-semibold text-slate-900">${escapeHtml(p.name)}</span>
+                    <span class="mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">PID ${escapeHtml(p.pid || "?")}</span>
+                  </div>
+                  <div class="mono text-[11px] text-slate-500 truncate mt-0.5" title="${escapeHtml(p.cmd || "")}">${escapeHtml(p.cmd || "-")}</div>
+                </td>
+                <td class="text-xs text-slate-600">
+                  <div class="mono">${escapeHtml(p.user || "-")}</div>
+                  <div class="text-[11px] text-slate-400">state: ${escapeHtml(p.state || "-")} · ppid: ${escapeHtml(p.ppid || "-")}</div>
+                </td>
+                <td class="text-right mono text-xs">
+                  <div class="font-semibold text-slate-900">${Number(p.resident_mb || 0).toFixed(1)} MB</div>
+                  <div class="text-[11px] text-slate-500">${pct} RAM</div>
+                </td>
+                <td class="text-right mono text-xs text-slate-600">${Number(p.vm_size_mb || 0).toFixed(1)} MB</td>
+                <td class="text-right mono text-xs text-slate-700" title="utime=${p.utime}, stime=${p.stime}">${Number(p.cpu_ticks || 0).toLocaleString("id-ID")} ticks</td>
+              </tr>
+            `;
+          }).join("")}
+        </tbody>
+      </table>
+    `;
+    return;
+  }
+
+  // Default tab: "apps" (Ringkasan Top Aplikasi)
+  const apps = (data.top_applications || []).filter(g => {
+    if (!q) return true;
+    return `${g.name} ${(g.users || []).join(" ")} ${g.sample_cmd || ""}`.toLowerCase().includes(q);
+  });
+  if (!apps.length) {
+    body.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Belum ada inventaris proses dari Syscollector endpoint ini. Tunggu siklus scan berikutnya (atau pastikan &lt;processes&gt;yes&lt;/processes&gt; aktif).</div>`;
+    return;
+  }
+  body.innerHTML = `
+    <table class="tbl">
+      <thead>
+        <tr><th>Aplikasi / Nama Proses</th><th>Instance</th><th>Pemakaian RAM (RSS)</th><th class="text-right">Virtual Mem</th><th class="text-right">CPU Time</th></tr>
+      </thead>
+      <tbody>
+        ${apps.map(g => {
+          const pctNum = Number(g.total_ram_percent_host || 0);
+          const barW = Math.max(2, Math.min(100, pctNum));
+          const barCls = pctNum >= 25 ? "bg-red-500" : pctNum >= 10 ? "bg-amber-500" : "bg-blue-500";
+          const pctTxt = g.total_ram_percent_host !== null && g.total_ram_percent_host !== undefined ? `${pctNum.toFixed(1)}%` : "--";
+          return `
+            <tr class="cursor-pointer hover:bg-slate-50" data-filter-app="${escapeHtml(g.name)}" title="Klik untuk melihat seluruh PID milik ${escapeHtml(g.name)}">
+              <td class="max-w-[300px]">
+                <div class="font-semibold text-slate-900">${escapeHtml(g.name)}</div>
+                <div class="mono text-[11px] text-slate-500 truncate mt-0.5" title="${escapeHtml(g.sample_cmd || "")}">${escapeHtml(g.sample_cmd || "-")}</div>
+              </td>
+              <td><span class="mono text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-semibold">${Number(g.instances || 1)}x</span></td>
+              <td class="min-w-[170px]">
+                <div class="flex items-center justify-between mono text-xs">
+                  <span class="font-semibold text-slate-900">${Number(g.total_resident_mb || 0).toFixed(1)} MB</span>
+                  <span class="text-slate-500">${pctTxt}</span>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden mt-1">
+                  <div class="h-full ${barCls}" style="width:${barW}%"></div>
+                </div>
+              </td>
+              <td class="text-right mono text-xs text-slate-600">${Number(g.total_vm_size_mb || 0).toFixed(1)} MB</td>
+              <td class="text-right mono text-xs text-slate-700">${Number(g.total_cpu_ticks || 0).toLocaleString("id-ID")} ticks</td>
+            </tr>
+          `;
+        }).join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+async function openSyscollectorProcModal(wazuhNumericId) {
+  const numId = String(wazuhNumericId || "").trim();
+  if (!numId) return;
+  const isSwitchingAgent = numId !== activeSyscollectorAgentId;
+  activeSyscollectorAgentId = numId;
+  if (isSwitchingAgent) {
+    activeSyscollectorData = null;
+    const searchEl = document.getElementById("sysproc-search");
+    if (searchEl) searchEl.value = "";
+    activeSyscollectorTab = "apps";
+    document.querySelectorAll(".sysproc-tab-btn").forEach(btn => {
+      btn.classList.toggle("btn-primary", btn.getAttribute("data-sysproc-tab") === "apps");
+    });
+    const sortEl = document.getElementById("sysproc-sort");
+    if (sortEl) sortEl.classList.remove("hidden");
+  }
+
+  const cached = lastSyscollectorAgents.find(a => String(a.wazuh_numeric_id) === numId) || {};
+  const modal = document.getElementById("modal-syscollector-proc");
+  const titleEl = document.getElementById("sysproc-title");
+  const subEl = document.getElementById("sysproc-subtitle");
+  const badgeEl = document.getElementById("sysproc-status-badge");
+  const bannerEl = document.getElementById("sysproc-banner");
+  const summaryEl = document.getElementById("sysproc-summary");
+  const bodyEl = document.getElementById("sysproc-body");
+
+  if (titleEl) titleEl.textContent = `${cached.agent_name || `Agent ${numId}`} · Sumber Pemakaian Resource`;
+  if (subEl) subEl.textContent = `ID ${numId} · ${cached.ip_address || "--"} · ${cached.os_label || cached.os_family || "--"}`;
+  if (badgeEl) {
+    const on = Boolean(cached.is_online);
+    badgeEl.textContent = on ? "ON" : "OFF";
+    badgeEl.className = on ? "sev sev-normal" : "sev border-slate-200 bg-slate-100 text-slate-500";
+  }
+  if (bannerEl) bannerEl.classList.add("hidden");
+  if (summaryEl) summaryEl.textContent = "Menarik daftar proses dari Wazuh Syscollector (:55000)...";
+  if (bodyEl) bodyEl.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Memuat proses &amp; port endpoint...</div>`;
+
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  }
+
+  try {
+    const sortBy = document.getElementById("sysproc-sort")?.value || "resident";
+    const res = await apiFetch(`${API_BASE}/system/syscollector/${encodeURIComponent(numId)}/processes?limit=40&sort_by=${encodeURIComponent(sortBy)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(formatSystemEndpointError(res, data));
+    if (activeSyscollectorAgentId !== numId) return;
+
+    activeSyscollectorData = data;
+    const ag = data.agent || {};
+    const on = ag.is_online !== undefined ? Boolean(ag.is_online) : Boolean(cached.is_online);
+    if (titleEl) titleEl.textContent = `${ag.agent_name || cached.agent_name || `Agent ${numId}`} · Sumber Pemakaian Resource`;
+    if (subEl) {
+      const scanTxt = data.scan_time ? `Snapshot: ${formatCompactTime(data.scan_time)}` : "Snapshot: --";
+      subEl.textContent = `ID ${numId} · ${ag.ip_address || cached.ip_address || "--"} · ${cached.os_label || ag.os_family || "--"} · ${scanTxt}`;
+    }
+    if (badgeEl) {
+      badgeEl.textContent = on ? "ON" : "OFF";
+      badgeEl.className = on ? "sev sev-normal" : "sev border-slate-200 bg-slate-100 text-slate-500";
+    }
+    if (bannerEl) {
+      if (!on) {
+        bannerEl.textContent = "Endpoint berstatus OFF — data di bawah adalah snapshot proses terakhir yang tersimpan di Wazuh Manager sebelum VM/agent dimatikan.";
+        bannerEl.className = "px-5 py-2.5 text-xs border-b bg-amber-50 border-amber-200 text-amber-800 shrink-0";
+      } else {
+        bannerEl.className = "hidden";
+      }
+    }
+    if (summaryEl) {
+      const totalRam = ag.ram_total_mb ? `${Math.round(ag.ram_used_mb || 0)} / ${Math.round(ag.ram_total_mb)} MB (${Number(ag.ram_percent || 0).toFixed(0)}%)` : "--";
+      summaryEl.innerHTML = `
+        <span><strong>${Number(data.total_processes || 0)}</strong> proses aktif terlacak · Total RSS daftar: <span class="mono font-semibold">${Number(data.tracked_processes_ram_mb || 0).toFixed(1)} MB</span> · RAM Host: <span class="mono">${escapeHtml(totalRam)}</span></span>
+        <span class="mono text-[11px] text-slate-500">${Number((data.ports || []).length)} port · unit RSS=${escapeHtml(String(data.resident_unit_detected || "kb").toUpperCase())}</span>
+      `;
+    }
+    renderSyscollectorProcBody();
+  } catch (err) {
+    activeSyscollectorData = { connected: false, detail: err.message };
+    if (summaryEl) summaryEl.textContent = "Gagal mengambil rincian proses Syscollector.";
+    renderSyscollectorProcBody();
+  }
 }
 
 function renderHeartbeatHosts(hosts, selectedHost) {
@@ -4397,6 +4649,46 @@ function bindResourcesHandlers() {
   document.getElementById("res-history-host")?.addEventListener("change", () => loadSystemResources(false));
   document.getElementById("btn-toggle-hb-guide")?.addEventListener("click", () => {
     document.getElementById("heartbeat-guide-card")?.classList.toggle("hidden");
+  });
+
+  document.getElementById("tbody-syscollector")?.addEventListener("click", e => {
+    const trigger = e.target.closest("[data-syscollector-id]");
+    if (!trigger) return;
+    const id = trigger.getAttribute("data-syscollector-id");
+    if (id) openSyscollectorProcModal(id);
+  });
+
+  document.getElementById("btn-close-sysproc")?.addEventListener("click", closeSyscollectorProcModal);
+  document.getElementById("btn-close-sysproc-x")?.addEventListener("click", closeSyscollectorProcModal);
+  document.getElementById("modal-syscollector-proc")?.addEventListener("click", e => {
+    if (e.target?.id === "modal-syscollector-proc") closeSyscollectorProcModal();
+  });
+
+  document.querySelectorAll(".sysproc-tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      setSyscollectorProcTab(btn.getAttribute("data-sysproc-tab") || "apps");
+    });
+  });
+
+  document.getElementById("sysproc-sort")?.addEventListener("change", () => {
+    if (activeSyscollectorAgentId) openSyscollectorProcModal(activeSyscollectorAgentId);
+  });
+  document.getElementById("btn-refresh-sysproc")?.addEventListener("click", () => {
+    if (activeSyscollectorAgentId) openSyscollectorProcModal(activeSyscollectorAgentId);
+  });
+  document.getElementById("sysproc-search")?.addEventListener("input", renderSyscollectorProcBody);
+
+  document.getElementById("sysproc-body")?.addEventListener("click", e => {
+    const appRow = e.target.closest("[data-filter-app]");
+    if (!appRow) return;
+    const appName = appRow.getAttribute("data-filter-app") || "";
+    const inp = document.getElementById("sysproc-search");
+    if (inp) inp.value = appName;
+    setSyscollectorProcTab("pids");
+  });
+
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && activeSyscollectorAgentId) closeSyscollectorProcModal();
   });
 }
 

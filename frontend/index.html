@@ -1711,16 +1711,16 @@ UEBA_HOST_ROLE="wazuh_manager"
               <div class="panel-head">
                 <div>
                   <div class="panel-title">Layer 1B · Inventaris Hardware Syscollector (<span class="mono">:55000</span>)</div>
-                  <div class="panel-sub mt-0.5">Metrik spesifikasi CPU, RAM, dan OS dari endpoint tanpa memasang skrip tambahan.</div>
+                  <div class="panel-sub mt-0.5">Metrik CPU, RAM, &amp; OS endpoint (target scan <span class="mono">5m</span>). <strong>Klik baris endpoint</strong> untuk melihat proses &amp; port pemakan resource.</div>
                 </div>
               </div>
               <div class="overflow-x-auto">
                 <table class="tbl">
                   <thead>
-                    <tr><th>Endpoint</th><th>Status</th><th>Sistem Operasi</th><th>CPU / Cores</th><th>RAM Terpakai</th></tr>
+                    <tr><th>Endpoint</th><th>Status</th><th>Sistem Operasi</th><th>CPU / Cores</th><th>RAM Terpakai</th><th class="text-right">Sumber Resource</th></tr>
                   </thead>
                   <tbody id="tbody-syscollector">
-                    <tr><td colspan="5" class="text-center text-slate-500 py-8">Memuat inventaris Syscollector...</td></tr>
+                    <tr><td colspan="6" class="text-center text-slate-500 py-8">Memuat inventaris Syscollector...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -2104,6 +2104,54 @@ UEBA_HOST_ROLE="wazuh_manager"
     </div>
   </div>
 
+  <!-- MODAL DETAIL PROSES & PORT SYSCOLLECTOR ENDPOINT -->
+  <div id="modal-syscollector-proc" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-sm p-3 sm:p-5">
+    <div class="panel w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+      <div class="panel-head shrink-0 gap-3">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="sysproc-title" class="panel-title text-slate-900">Detail Penggunaan Resource Endpoint</span>
+            <span id="sysproc-status-badge" class="sev border-slate-200 bg-slate-100 text-slate-600">--</span>
+          </div>
+          <div id="sysproc-subtitle" class="panel-sub mono mt-1 break-all">--</div>
+        </div>
+        <button id="btn-close-sysproc-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer text-lg px-1.5" aria-label="Tutup">✕</button>
+      </div>
+
+      <div id="sysproc-banner" class="hidden px-5 py-2.5 text-xs border-b shrink-0"></div>
+
+      <div class="px-4 sm:px-6 py-3 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" data-sysproc-tab="apps" class="sysproc-tab-btn btn btn-sm btn-primary">Top Aplikasi</button>
+          <button type="button" data-sysproc-tab="pids" class="sysproc-tab-btn btn btn-sm">Semua Proses (PID)</button>
+          <button type="button" data-sysproc-tab="ports" class="sysproc-tab-btn btn btn-sm">Port Aktif</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <select id="sysproc-sort" class="field text-xs py-1.5 px-2.5">
+            <option value="resident">Urutkan: RAM Tertinggi (RSS)</option>
+            <option value="cpu_time">Urutkan: CPU Time (utime+stime)</option>
+            <option value="vm_size">Urutkan: Virtual Mem</option>
+          </select>
+          <input id="sysproc-search" type="search" placeholder="Filter proses / cmd..." class="field text-xs py-1.5 px-2.5 w-full sm:w-44 mono" />
+          <button id="btn-refresh-sysproc" type="button" class="btn btn-sm">Segarkan</button>
+        </div>
+      </div>
+
+      <div id="sysproc-summary" class="px-4 sm:px-6 py-2.5 bg-white border-b border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        --
+      </div>
+
+      <div id="sysproc-body" class="flex-1 overflow-y-auto overflow-x-auto bg-white">
+        <div class="p-8 text-center text-sm text-slate-500">Memuat proses endpoint...</div>
+      </div>
+
+      <div class="px-4 sm:px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0 text-[11.5px] text-slate-500">
+        <span>Data ditarik read-only dari Wazuh Manager API (<span class="mono">:55000/syscollector/&lt;id&gt;/processes</span>) · klik nama aplikasi untuk melihat daftar PID.</span>
+        <button id="btn-close-sysproc" type="button" class="btn btn-sm">Tutup</button>
+      </div>
+    </div>
+  </div>
+
   <!-- TOAST CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
@@ -2111,6 +2159,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.8.0-wave1-rbac-playbook-llm"></script>
+  <script src="./app.js?v=3.8.1-syscollector-5m-proc"></script>
 </body>
 </html>

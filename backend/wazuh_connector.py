@@ -401,6 +401,260 @@ class WazuhAPIConnector:
                 "detail": f"Gagal mengambil metrik Wazuh API ({url}): {exc.__class__.__name__} ({err_msg})",
             }
 
+    @staticmethod
+    def _detect_resident_is_bytes(items: List[Dict[str, Any]], ram_total_kb: Optional[float]) -> bool:
+        """Mendeteksi otomatis apakah metrik `resident` Syscollector bersatuan Bytes (bukan KB)."""
+        residents = [float(it["resident"]) for it in items if isinstance(it.get("resident"), (int, float)) and it["resident"] > 0]
+        if not residents:
+            return False
+        if ram_total_kb and ram_total_kb > 0 and max(residents) > (ram_total_kb * 1.05):
+            return True
+        ratios = [
+            float(it["resident"]) / float(it["vm_size"])
+            for it in items
+            if isinstance(it.get("resident"), (int, float))
+            and isinstance(it.get("vm_size"), (int, float))
+            and it["resident"] > 0
+            and it["vm_size"] > 0
+        ]
+        if ratios:
+            over_10x = sum(1 for r in ratios if r > 10.0)
+            if over_10x > (len(ratios) / 2.0):
+                return True
+        return False
+
+    def fetch_agent_syscollector_processes(
+        self,
+        wazuh_numeric_id: str,
+        limit: int = 25,
+        sort_by: str = "resident",
+    ) -> Dict[str, Any]:
+        """Mengambil rincian proses & port aktif endpoint per agent langsung dari Wazuh Syscollector (:55000)."""
+        num_id = str(wazuh_numeric_id or "").strip()
+        if not re.fullmatch(r"[0-9]{1,8}", num_id) or num_id == "000":
+            raise ValueError(f"ID agent Wazuh '{wazuh_numeric_id}' tidak valid untuk query Syscollector.")
+
+        url, _, _, _ = self._get_config()
+        if not self.is_configured():
+            return {
+                "configured": False,
+                "connected": False,
+                "wazuh_numeric_id": num_id,
+                "wazuh_api_url": url,
+                "agent": {},
+                "processes": [],
+                "top_applications": [],
+                "ports": [],
+                "detail": "WAZUH_API_PASS belum dikonfigurasi; rincian proses Syscollector tidak tersedia.",
+            }
+
+        try:
+            agent_meta: Dict[str, Any] = {}
+            try:
+                ag_res = self._request_json("GET", "/agents", params={"agents_list": num_id, "limit": 1})
+                ag_items = ag_res.get("data", {}).get("affected_items", [])
+                if ag_items and isinstance(ag_items[0], dict):
+                    agent_meta = ag_items[0]
+            except Exception:
+                agent_meta = {}
+
+            ag_status, ag_online, _ = resolve_live_agent_status(
+                agent_meta.get("status"),
+                str(agent_meta.get("lastKeepAlive")) if agent_meta.get("lastKeepAlive") else None,
+            )
+            groups = agent_meta.get("group") or []
+            os_family = self._normalize_os(agent_meta.get("os") or {}, groups=groups if isinstance(groups, list) else [])
+
+            hw: Dict[str, Any] = {}
+            try:
+                hw_res = self._request_json("GET", f"/syscollector/{num_id}/hardware")
+                hw_items = hw_res.get("data", {}).get("affected_items", [])
+                if hw_items and isinstance(hw_items[0], dict):
+                    hw = hw_items[0]
+            except Exception:
+                hw = {}
+
+            cpu_obj = hw.get("cpu") if isinstance(hw.get("cpu"), dict) else {}
+            ram_obj = hw.get("ram") if isinstance(hw.get("ram"), dict) else {}
+            ram_total_kb = float(ram_obj["total"]) if isinstance(ram_obj.get("total"), (int, float)) else None
+            ram_free_kb = float(ram_obj["free"]) if isinstance(ram_obj.get("free"), (int, float)) else None
+            ram_total_mb = round(ram_total_kb / 1024.0, 1) if ram_total_kb is not None else None
+            ram_free_mb = round(ram_free_kb / 1024.0, 1) if ram_free_kb is not None else None
+            ram_used_mb = round(ram_total_mb - ram_free_mb, 1) if (ram_total_mb is not None and ram_free_mb is not None) else None
+            ram_usage_pct = ram_obj.get("usage")
+            if ram_usage_pct is None and ram_total_mb and ram_used_mb is not None and ram_total_mb > 0:
+                ram_usage_pct = round((ram_used_mb / ram_total_mb) * 100.0, 1)
+
+            wazuh_sort = "-vm_size" if sort_by == "vm_size" else "-resident"
+            proc_res = self._request_json(
+                "GET",
+                f"/syscollector/{num_id}/processes",
+                params={"limit": 300, "sort": wazuh_sort},
+            )
+            proc_data = proc_res.get("data") or {}
+            raw_procs = proc_data.get("affected_items") or []
+            total_processes = int(proc_data.get("total_affected_items") or len(raw_procs))
+
+            res_is_bytes = self._detect_resident_is_bytes(raw_procs, ram_total_kb)
+            res_divisor = (1024.0 * 1024.0) if res_is_bytes else 1024.0
+
+            normalized_procs: List[Dict[str, Any]] = []
+            app_buckets: Dict[str, Dict[str, Any]] = {}
+            latest_scan_time: Optional[str] = None
+            tracked_ram_mb = 0.0
+
+            for item in raw_procs:
+                if not isinstance(item, dict):
+                    continue
+                scan_obj = item.get("scan") if isinstance(item.get("scan"), dict) else {}
+                stime_str = scan_obj.get("time")
+                if stime_str and (latest_scan_time is None or str(stime_str) > latest_scan_time):
+                    latest_scan_time = str(stime_str)
+
+                cmd_base = str(item.get("cmd") or "").strip()
+                argvs = str(item.get("argvs") or "").strip()
+                full_cmd = f"{cmd_base} {argvs}".strip() if (argvs and argvs not in cmd_base) else cmd_base
+                proc_name = str(item.get("name") or "").strip()
+                if not proc_name and cmd_base:
+                    proc_name = Path(cmd_base.replace("\\", "/")).name
+                if not proc_name:
+                    proc_name = f"pid_{item.get('pid', '?')}"
+
+                raw_res = float(item.get("resident") or 0.0)
+                raw_vm = float(item.get("vm_size") or 0.0)
+                resident_mb = round(raw_res / res_divisor, 1)
+                vm_size_mb = round(raw_vm / 1024.0, 1)
+                tracked_ram_mb += resident_mb
+                ram_pct_host = (
+                    round(min(100.0, (resident_mb / ram_total_mb) * 100.0), 2)
+                    if ram_total_mb and ram_total_mb > 0
+                    else None
+                )
+                utime = int(item.get("utime") or 0)
+                stime = int(item.get("stime") or 0)
+                cpu_ticks = utime + stime
+
+                proc_row = {
+                    "pid": str(item.get("pid") or ""),
+                    "ppid": str(item.get("ppid") or ""),
+                    "name": proc_name,
+                    "user": str(item.get("euser") or item.get("ruser") or "").strip(),
+                    "state": str(item.get("state") or "").strip(),
+                    "resident_mb": resident_mb,
+                    "vm_size_mb": vm_size_mb,
+                    "ram_percent_host": ram_pct_host,
+                    "utime": utime,
+                    "stime": stime,
+                    "cpu_ticks": cpu_ticks,
+                    "cmd": full_cmd[:300],
+                }
+                normalized_procs.append(proc_row)
+
+                app_key = proc_name.lower()
+                grp = app_buckets.get(app_key)
+                if grp is None:
+                    grp = {
+                        "name": proc_name,
+                        "instances": 0,
+                        "total_resident_mb": 0.0,
+                        "total_vm_size_mb": 0.0,
+                        "total_cpu_ticks": 0,
+                        "users": [],
+                        "sample_cmd": full_cmd[:240],
+                    }
+                    app_buckets[app_key] = grp
+                grp["instances"] += 1
+                grp["total_resident_mb"] = round(grp["total_resident_mb"] + resident_mb, 1)
+                grp["total_vm_size_mb"] = round(grp["total_vm_size_mb"] + vm_size_mb, 1)
+                grp["total_cpu_ticks"] += cpu_ticks
+                if proc_row["user"] and proc_row["user"] not in grp["users"]:
+                    grp["users"].append(proc_row["user"])
+                if not grp["sample_cmd"] and full_cmd:
+                    grp["sample_cmd"] = full_cmd[:240]
+
+            if sort_by == "cpu_time":
+                normalized_procs.sort(key=lambda r: (r["cpu_ticks"], r["resident_mb"]), reverse=True)
+                app_sort_key = lambda g: (g["total_cpu_ticks"], g["total_resident_mb"])
+            elif sort_by == "vm_size":
+                normalized_procs.sort(key=lambda r: (r["vm_size_mb"], r["resident_mb"]), reverse=True)
+                app_sort_key = lambda g: (g["total_vm_size_mb"], g["total_resident_mb"])
+            else:
+                normalized_procs.sort(key=lambda r: (r["resident_mb"], r["cpu_ticks"]), reverse=True)
+                app_sort_key = lambda g: (g["total_resident_mb"], g["total_cpu_ticks"])
+
+            top_applications: List[Dict[str, Any]] = []
+            for grp in sorted(app_buckets.values(), key=app_sort_key, reverse=True)[:limit]:
+                tot_res = grp["total_resident_mb"]
+                grp["total_ram_percent_host"] = (
+                    round(min(100.0, (tot_res / ram_total_mb) * 100.0), 2)
+                    if ram_total_mb and ram_total_mb > 0
+                    else None
+                )
+                top_applications.append(grp)
+
+            ports_list: List[Dict[str, Any]] = []
+            try:
+                ports_res = self._request_json("GET", f"/syscollector/{num_id}/ports", params={"limit": 60})
+                for p in (ports_res.get("data") or {}).get("affected_items") or []:
+                    if not isinstance(p, dict):
+                        continue
+                    loc = p.get("local") if isinstance(p.get("local"), dict) else {}
+                    ports_list.append(
+                        {
+                            "protocol": str(p.get("protocol") or "").upper(),
+                            "local_ip": str(loc.get("ip") or "*"),
+                            "local_port": int(loc.get("port") or 0),
+                            "state": str(p.get("state") or "").upper(),
+                            "process": str(p.get("process") or "").strip(),
+                            "pid": str(p.get("pid") or "").strip(),
+                        }
+                    )
+                ports_list.sort(key=lambda x: (0 if x["state"] == "LISTENING" else 1, x["local_port"]))
+            except Exception:
+                ports_list = []
+
+            return {
+                "configured": True,
+                "connected": True,
+                "wazuh_numeric_id": num_id,
+                "agent": {
+                    "wazuh_numeric_id": num_id,
+                    "agent_name": str(agent_meta.get("name") or f"Agent-{num_id}"),
+                    "ip_address": str(agent_meta.get("ip") or agent_meta.get("registerIP") or "--"),
+                    "wazuh_status": ag_status,
+                    "is_online": ag_online,
+                    "os_family": os_family,
+                    "last_keepalive": agent_meta.get("lastKeepAlive"),
+                    "cpu_cores": cpu_obj.get("cores"),
+                    "cpu_name": cpu_obj.get("name"),
+                    "ram_total_mb": ram_total_mb,
+                    "ram_used_mb": ram_used_mb,
+                    "ram_percent": float(ram_usage_pct) if isinstance(ram_usage_pct, (int, float)) else None,
+                },
+                "sort_by": sort_by,
+                "total_processes": total_processes,
+                "tracked_processes_ram_mb": round(tracked_ram_mb, 1),
+                "resident_unit_detected": "bytes" if res_is_bytes else "kb",
+                "scan_time": latest_scan_time or ((hw.get("scan") or {}).get("time") if isinstance(hw.get("scan"), dict) else None),
+                "top_applications": top_applications,
+                "processes": normalized_procs[:limit],
+                "ports": ports_list[:40],
+                "detail": f"Menampilkan {min(limit, len(normalized_procs))} dari {total_processes} proses Syscollector agent {num_id}.",
+            }
+        except Exception as exc:
+            err_msg = str(exc).strip().replace("\n", " ")[:150]
+            return {
+                "configured": True,
+                "connected": False,
+                "wazuh_numeric_id": num_id,
+                "wazuh_api_url": url,
+                "agent": {"wazuh_numeric_id": num_id},
+                "processes": [],
+                "top_applications": [],
+                "ports": [],
+                "detail": f"Gagal mengambil proses Syscollector agent {num_id}: {exc.__class__.__name__} ({err_msg})",
+            }
+
     def provision_agent_key(self, agent_name: str, group_name: Optional[str] = None) -> Dict[str, Any]:
         """
         Mendaftarkan agent (atau mengambil ID yang sudah ada) via Wazuh REST API (:55000),
