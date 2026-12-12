@@ -88,6 +88,7 @@ class UEBARulesRegistry:
         self.ensure_loaded()
         with self._lock:
             mitre_cfg = self._data.get("mitre_rules", {})
+            playbooks_cfg = self._data.get("response_playbooks", {})
             return {
                 "version": self._data.get("version", "unknown"),
                 "rules_path": str(self.rules_path.relative_to(SYSTEM_ROOT)).replace("\\", "/"),
@@ -97,6 +98,8 @@ class UEBARulesRegistry:
                 "counts": {
                     "windows_mitre_rules": len(mitre_cfg.get("windows", [])),
                     "linux_mitre_rules": len(mitre_cfg.get("linux", [])),
+                    "windows_playbooks": len(playbooks_cfg.get("windows", [])),
+                    "linux_playbooks": len(playbooks_cfg.get("linux", [])),
                     "scrubber_patterns": len(self._compiled_scrubber),
                 },
             }
@@ -130,6 +133,12 @@ class UEBARulesRegistry:
         os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
         with self._lock:
             return list(self._data.get("mitre_rules", {}).get(os_key, []))
+
+    def get_response_playbooks(self, os_type: str = "windows") -> List[Dict[str, Any]]:
+        self.ensure_loaded()
+        os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
+        with self._lock:
+            return json.loads(json.dumps(self._data.get("response_playbooks", {}).get(os_key, [])))
 
     def scrub_command_line(self, command_line: str) -> Tuple[str, bool]:
         """Menyensor token/password/API key dan memotong panjang maksimum baris perintah."""

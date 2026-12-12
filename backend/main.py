@@ -35,7 +35,13 @@ SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
-from backend.auth_service import is_read_auth_required, jwt_manager, verify_password
+from backend.auth_service import (
+    DEPLOY_PORTAL_ROLES,
+    SOC_ACCESS_ROLES,
+    is_read_auth_required,
+    jwt_manager,
+    verify_password,
+)
 from backend.baseline_lifecycle import (
     evaluate_sanitization_gate,
     get_entity_baseline_state,
@@ -72,6 +78,7 @@ from backend.database import (
     touch_auth_user_login,
     triage_alert_record,
     triage_evaluation_record,
+    update_alert_ai_explanation,
     update_alert_preview,
     upsert_agent,
     upsert_preferences,
@@ -85,7 +92,9 @@ from backend.deploy_generator import (
     resolve_manager_host,
 )
 from backend.inference_engine import UEBAInferenceEngine, build_context_flags
+from backend.llm_explainer import get_llm_config, investigate_and_explain_alert
 from backend.mitre_mapper import map_forensic_to_mitre
+from backend.playbook_recommender import build_response_playbook
 from backend.rules_registry import rules_registry
 from backend.schemas import (
     AgentDeleteRequest,
@@ -116,6 +125,7 @@ from backend.security import (
     verify_jwt_session,
     verify_metrics_ingest,
     verify_soc_read,
+    verify_super_admin,
     verify_telemetry_ingest,
 )
 from backend.system_settings_service import (
@@ -234,9 +244,10 @@ def health_check():
     if not engine.loaded:
         engine.load()
     token, chat_id = get_telegram_credentials()
+    llm_cfg = get_llm_config()
     return {
         "status": "healthy",
-        "version": "v3.0-stage1",
+        "version": "v3.0-wave1",
         "app_env": get_app_env(),
         "models": {
             "windows_isolation_forest": "loaded" if engine.if_model is not None else "missing",
@@ -246,7 +257,7 @@ def health_check():
         },
         "database": {
             "engine": "sqlite",
-            "schema": "multi_agent_5_tables_composite_pk",
+            "schema": "multi_agent_10_tables_composite_pk",
             "path": str(DB_PATH.name),
             "ready": DB_PATH.exists(),
         },
@@ -260,9 +271,15 @@ def health_check():
         "rules_registry": rules_registry.get_metadata(),
         "wazuh_api_configured": wazuh_connector.is_configured(),
         "telegram_configured": bool(token and chat_id),
+        "llm_explainer": {
+            "enabled": llm_cfg["enabled"],
+            "model": llm_cfg["model"],
+            "api_key_configured": bool(llm_cfg["api_key"]),
+        },
         "api_key_auth_enabled": True,
         "auth": {
             "jwt_rbac_enabled": True,
+            "roles": ["super_admin", "soc_analyst", "deploy_operator"],
             "require_auth_on_read": is_read_auth_required(),
         },
     }
@@ -299,12 +316,12 @@ def auth_login(payload: LoginRequest, request: Request):
         )
 
     role = str(user_row["role"])
-    if payload.portal == "soc" and role != "soc_analyst":
+    if payload.portal == "soc" and role not in SOC_ACCESS_ROLES:
         raise HTTPException(
             status_code=403,
             detail="Akses ditolak: akun deploy_operator hanya diperbolehkan login ke Portal Deployment.",
         )
-    if payload.portal == "deploy" and role not in {"deploy_operator", "soc_analyst"}:
+    if payload.portal == "deploy" and role not in DEPLOY_PORTAL_ROLES:
         raise HTTPException(
             status_code=403,
             detail="Akses ditolak: peran akun tidak memiliki izin Portal Deployment.",
@@ -365,7 +382,7 @@ def get_system_rules():
     }
 
 
-@app.post("/api/v1/system/reload-rules", dependencies=[Depends(verify_api_key)])
+@app.post("/api/v1/system/reload-rules", dependencies=[Depends(verify_super_admin)])
 def reload_system_rules():
     """Hot-reload berkas config/ueba_rules.json ke memori tanpa me-restart server FastAPI."""
     try:
@@ -464,7 +481,7 @@ def get_agent_baseline_progress(
     }
 
 
-@app.get("/api/v1/agents/{agent_id}/delete-preview", dependencies=[Depends(verify_soc_read)])
+@app.get("/api/v1/agents/{agent_id}/delete-preview", dependencies=[Depends(verify_super_admin)])
 def preview_agent_deletion(agent_id: str):
     """Pratinjau dampak penghapusan agent sebelum eksekusi konfirmasi aman."""
     preview = get_agent_deletion_preview(agent_id, db_path=DB_PATH)
@@ -481,7 +498,7 @@ def preview_agent_deletion(agent_id: str):
 def remove_agent_safely(
     agent_id: str,
     payload: AgentDeleteRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     """
     Decommission / hapus agent secara aman (terproteksi RBAC, read-only lock, konfirmasi ketik ulang nama,
@@ -754,6 +771,15 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     xgb_score = pred["xgboost"]["risk_score"]
     mitre_techniques = map_forensic_to_mitre(forensic_dict, features_dict, ens_sev, os_type=os_type)
     context_flags = build_context_flags(features_dict, mitre_techniques, ens_sev, ens_score)
+    recommended_playbook = build_response_playbook(
+        os_type=os_type,
+        severity_level=ens_sev,
+        user_id=payload.user_id,
+        agent_id=agent_id,
+        mitre_techniques=mitre_techniques,
+        explainability_mad=pred.get("explainability_mad"),
+        forensic_evidence=forensic_dict,
+    )
 
     # Evaluasi Context-Aware Sanitization Gate & Baseline Lifecycle State Machine
     pre_baseline_state = get_entity_baseline_state(agent_id, payload.user_id, db_path=DB_PATH)
@@ -813,6 +839,8 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 forensic=forensic_dict,
                 mitre_techniques=mitre_techniques,
                 alert_id=int(existing_alert["alert_id"]),
+                playbook=recommended_playbook,
+                ai_explanation=existing_alert.get("ai_explanation_text"),
             )
             refresh_existing_alert_snapshot(
                 int(existing_alert["alert_id"]),
@@ -832,17 +860,61 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 message_preview=f"[{ens_sev}] {agent_id}/{payload.user_id} ({ens_score:.2f})",
                 db_path=DB_PATH,
             )
-            msg_text = format_critical_alert_message(
-                user_id=payload.user_id,
-                profile_baseline=payload.profile_baseline,
-                host=agent_id,
-                pred=pred,
-                forensic=forensic_dict,
-                mitre_techniques=mitre_techniques,
-                alert_id=alert_id,
+
+            def _investigate_and_dispatch_task(
+                *,
+                target_alert_id: int,
+                target_user: str,
+                target_profile: str,
+                target_host: str,
+                target_win_start: str,
+                target_pred: Dict[str, Any],
+                target_forensic: Dict[str, Any],
+                target_mitre: List[Dict[str, Any]],
+                target_playbook: Optional[Dict[str, Any]],
+                use_llm: bool,
+            ) -> None:
+                ai_text, _ = investigate_and_explain_alert(
+                    agent_id=target_host,
+                    user_id=target_user,
+                    profile_baseline=target_profile,
+                    window_start=target_win_start,
+                    pred=target_pred,
+                    mitre_techniques=target_mitre,
+                    forensic=target_forensic,
+                    playbook=target_playbook,
+                    enable_llm_explainer=use_llm,
+                    db_path=DB_PATH,
+                )
+                if ai_text:
+                    update_alert_ai_explanation(target_alert_id, ai_text, db_path=DB_PATH)
+                final_msg = format_critical_alert_message(
+                    user_id=target_user,
+                    profile_baseline=target_profile,
+                    host=target_host,
+                    pred=target_pred,
+                    forensic=target_forensic,
+                    mitre_techniques=target_mitre,
+                    alert_id=target_alert_id,
+                    playbook=target_playbook,
+                    ai_explanation=ai_text,
+                )
+                update_alert_preview(target_alert_id, final_msg[:300], db_path=DB_PATH)
+                dispatch_alert_background(target_alert_id, final_msg)
+
+            background_tasks.add_task(
+                _investigate_and_dispatch_task,
+                target_alert_id=alert_id,
+                target_user=payload.user_id,
+                target_profile=payload.profile_baseline,
+                target_host=agent_id,
+                target_win_start=payload.window_start,
+                target_pred=pred,
+                target_forensic=forensic_dict,
+                target_mitre=mitre_techniques,
+                target_playbook=recommended_playbook,
+                use_llm=payload.enable_llm_explainer,
             )
-            update_alert_preview(alert_id, msg_text[:300], db_path=DB_PATH)
-            background_tasks.add_task(dispatch_alert_background, alert_id, msg_text)
             telegram_status = "DISPATCHED_ASYNC"
     else:
         telegram_status = "SKIPPED"
@@ -870,6 +942,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         "mitre_techniques": mitre_techniques,
         "context_flags": context_flags,
         "baseline_lifecycle": lifecycle_info,
+        "recommended_playbook": recommended_playbook,
         "forensic_evidence": forensic_dict,
         "integrations": {
             "telegram_alert_triggered": should_alert,
@@ -1303,7 +1376,7 @@ def _write_collector_reset_signal(scope: str, agent_id: Optional[str]) -> Option
 @app.post("/api/v1/system/reset")
 def reset_system_database(
     payload: SystemResetRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     if not is_system_reset_allowed():
         raise HTTPException(
@@ -1364,7 +1437,19 @@ def reset_system_database(
 # =============================================================================
 
 
-@app.get("/api/v1/system/settings", dependencies=[Depends(verify_soc_read)])
+@app.get("/api/v1/system/ui-preferences", dependencies=[Depends(verify_soc_read)])
+def get_soc_ui_preferences():
+    """Mengembalikan preferensi UI & status reset non-sensitif untuk seluruh peran SOC."""
+    from backend.database import get_all_preferences
+    return {
+        "status": "ok",
+        "app_env": get_app_env(),
+        "allow_system_reset": is_system_reset_allowed(),
+        "ui_preferences": get_all_preferences(DB_PATH),
+    }
+
+
+@app.get("/api/v1/system/settings", dependencies=[Depends(verify_super_admin)])
 def get_system_settings(audit_limit: int = Query(default=25, ge=1, le=100)):
     logs = fetch_audit_logs(limit=audit_limit, db_path=DB_PATH)
     return build_settings_overview(env_path=ENV_FILE_PATH, db_path=DB_PATH, audit_logs=logs)
@@ -1373,7 +1458,7 @@ def get_system_settings(audit_limit: int = Query(default=25, ge=1, le=100)):
 @app.patch("/api/v1/system/settings/policies")
 def patch_operational_policies(
     payload: OperationalPoliciesUpdateRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     if is_public_read_only_locked():
         raise HTTPException(
@@ -1408,7 +1493,7 @@ def patch_operational_policies(
 @app.patch("/api/v1/system/settings/connectivity")
 def patch_connectivity_settings(
     payload: ConnectivitySettingsUpdateRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     if is_public_read_only_locked():
         raise HTTPException(
@@ -1446,7 +1531,7 @@ def patch_connectivity_settings(
 @app.patch("/api/v1/system/settings/preferences")
 def patch_ui_preferences(
     payload: UiPreferencesUpdateRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     if is_public_read_only_locked():
         raise HTTPException(
@@ -1474,7 +1559,7 @@ def patch_ui_preferences(
 
 
 @app.post("/api/v1/integrations/wazuh/test")
-def test_wazuh_integration(raw_actor: str = Depends(verify_api_key)):
+def test_wazuh_integration(raw_actor: str = Depends(verify_super_admin)):
     result = wazuh_connector.test_connection()
     actor = _actor_label(raw_actor)
     insert_audit_log(
@@ -1488,7 +1573,7 @@ def test_wazuh_integration(raw_actor: str = Depends(verify_api_key)):
     return result
 
 
-@app.get("/api/v1/system/api-keys", dependencies=[Depends(verify_soc_read)])
+@app.get("/api/v1/system/api-keys", dependencies=[Depends(verify_super_admin)])
 def get_system_api_keys_inventory():
     """Zero-Plaintext Inventory: Mengembalikan masked fingerprint .env & daftar service keys tanpa secret mentah."""
     return {
@@ -1503,7 +1588,7 @@ def get_system_api_keys_inventory():
 @app.post("/api/v1/system/api-keys/rotate-env")
 def rotate_environment_secrets(
     payload: RotateEnvSecretsRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     if is_public_read_only_locked():
         raise HTTPException(
@@ -1544,7 +1629,7 @@ def rotate_environment_secrets(
 @app.post("/api/v1/system/service-keys")
 def create_internal_service_key(
     payload: ServiceApiKeyCreateRequest,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     actor = _actor_label(raw_actor)
     try:
@@ -1577,7 +1662,7 @@ def create_internal_service_key(
 @app.post("/api/v1/system/service-keys/{key_id}/rotate")
 def rotate_internal_service_key(
     key_id: str,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     actor = _actor_label(raw_actor)
     rotated = rotate_service_api_key(key_id=key_id, actor=actor, db_path=DB_PATH)
@@ -1604,7 +1689,7 @@ def rotate_internal_service_key(
 @app.post("/api/v1/system/service-keys/{key_id}/revoke")
 def revoke_internal_service_key(
     key_id: str,
-    raw_actor: str = Depends(verify_api_key),
+    raw_actor: str = Depends(verify_super_admin),
 ):
     actor = _actor_label(raw_actor)
     revoked = revoke_service_api_key(key_id=key_id, db_path=DB_PATH)

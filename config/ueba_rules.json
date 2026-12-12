@@ -429,5 +429,269 @@
         "replacement": "sk-[REDACTED]"
       }
     ]
+  },
+  "response_playbooks": {
+    "linux": [
+      {
+        "playbook_id": "linux_brute_force_ssh",
+        "title": "Investigasi & Isolasi SSH Brute Force (Linux)",
+        "match_techniques": ["T1110"],
+        "match_features": ["failed_auth_count", "unseen_source_ip_count"],
+        "triage_steps": [
+          "Cek log autentikasi SSH terbaru untuk memastikan apakah login setelah percobaan gagal berhasil: grep -E 'Failed|Accepted|Invalid user' /var/log/auth.log | tail -n 30",
+          "Periksa sesi SSH yang sedang aktif pada host terkait dengan perintah who -a dan last -n 15 -i.",
+          "Verifikasi apakah IP sumber penyerang merupakan host terotorisasi atau IP eksternal/anomali baru."
+        ],
+        "containment_summary": "Blokir IP penyerang melalui firewall/NSG dan hentikan sesi aktif bila ditemukan akses tidak sah.",
+        "containment_commands": [
+          {"label": "Blokir IP sumber di UFW", "command": "sudo ufw deny from {source_ip} to any"},
+          {"label": "Kunci sementara akun target (bila akun valid kompromi)", "command": "sudo usermod -L {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Pastikan PasswordAuthentication tetap nonaktif pada /etc/ssh/sshd_config dan hanya memakai autentikasi kunci SSH.",
+          "Lakukan audit ~/.ssh/authorized_keys milik akun terdampak dan ambil snapshot log sebelum pembersihan."
+        ]
+      },
+      {
+        "playbook_id": "linux_priv_esc_sudo",
+        "title": "Penanganan Eskalasi Hak Akses Sudo Ilegal (Linux)",
+        "match_techniques": ["T1548.003"],
+        "match_features": ["sudo_exec_count", "admin_cmd_ratio"],
+        "triage_steps": [
+          "Tinjau jejak sudo dan auditd untuk akun {user_id}: sudo ausearch -k ueba_exec -ts recent | tail -n 30",
+          "Pastikan apakah perubahan izin sudo atau eksekusi administratif sesuai tiket pemeliharaan resmi."
+        ],
+        "containment_summary": "Bekukan sesi pengguna dan kunci akun sementara secara out-of-band jika eskalasi tidak sah.",
+        "containment_commands": [
+          {"label": "Kunci akun lokal sementara", "command": "sudo usermod -L {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Hentikan seluruh proses milik user", "command": "sudo pkill -KILL -u {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Periksa integritas /etc/sudoers serta direktori /etc/sudoers.d/ terhadap aturan baru yang disisipkan.",
+          "Rotasi kredensial dan ambil snapshot VM bila ditemukan modifikasi hak akses root."
+        ]
+      },
+      {
+        "playbook_id": "linux_credential_access",
+        "title": "Respons Akses Berkas Kredensial Sensitif (Linux)",
+        "match_techniques": ["T1003.008", "T1552.004"],
+        "match_features": ["sensitive_file_access_count"],
+        "triage_steps": [
+          "Audit jejak akses file sensitif via auditd: sudo ausearch -k ueba_sensitive -ts recent",
+          "Identifikasi apakah private key SSH atau hash /etc/shadow berpotensi terbaca atau disalin."
+        ],
+        "containment_summary": "Isolasi akun terdampak dan cabut kredensial/kunci SSH yang berpotensi terekspos.",
+        "containment_commands": [
+          {"label": "Kunci akun segera", "command": "sudo usermod -L {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Terminasi sesi aktif user", "command": "sudo pkill -TERM -u {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Buat ulang seluruh SSH keypair dan rotasi password akun yang bersinggungan dengan berkas kredensial.",
+          "Preservasi /var/log/audit/audit.log sebagai barang bukti sebelum melakukan remediate."
+        ]
+      },
+      {
+        "playbook_id": "linux_persistence_or_temp_exec",
+        "title": "Penanganan Persistensi & Eksekusi Payload Temp/Obfuscated (Linux)",
+        "match_techniques": ["T1053.003", "T1098.004", "T1059.004", "T1027"],
+        "match_features": ["persistence_or_account_mod_count", "exec_from_temp_or_obfuscated_count"],
+        "triage_steps": [
+          "Periksa biner atau skrip mencurigakan di /tmp dan /dev/shm: ls -la /tmp /dev/shm && sudo ausearch -k ueba_temp_exec -ts recent",
+          "Audit jadwal persistensi dan perubahan akun: sudo ausearch -k ueba_persist -ts recent && crontab -u {user_id} -l"
+        ],
+        "containment_summary": "Hentikan eksekusi payload dari direktori sementara dan kunci akun untuk mencegah eksekusi ulang.",
+        "containment_commands": [
+          {"label": "Kunci akun terdampak", "command": "sudo usermod -L {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Hentikan proses berjalan milik user", "command": "sudo pkill -KILL -u {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Inspeksi isi crontab & authorized_keys", "command": "sudo ls -la /var/spool/cron/crontabs /etc/systemd/system", "skip_if_unauthenticated": false}
+        ],
+        "recovery_steps": [
+          "Ambil snapshot disk sebelum menghapus skrip di /dev/shm atau entri crontab/systemd berbahaya.",
+          "Periksa file biner SUID baru (find / -perm -4000 2>/dev/null) dan rotasi semua kunci SSH."
+        ]
+      },
+      {
+        "playbook_id": "linux_exfiltration_c2",
+        "title": "Penanganan Staging Arsip & Indikasi Eksfiltrasi Data (Linux)",
+        "match_techniques": ["T1041", "T1560.001", "T1105"],
+        "match_features": ["archive_transfer_count"],
+        "triage_steps": [
+          "Periksa koneksi jaringan aktif & tujuan transfer keluar: ss -tunap | grep -E 'ESTAB|SYN'",
+          "Identifikasi arsip staging tersembunyi di /tmp, /var/tmp, atau /dev/shm beserta proses yang membuatnya."
+        ],
+        "containment_summary": "Putuskan jalur keluar mencurigakan melalui firewall/NSG dan bekukan akun pelaku.",
+        "containment_commands": [
+          {"label": "Blokir koneksi dari/ke IP terkait di UFW", "command": "sudo ufw deny out to {source_ip}"},
+          {"label": "Kunci akun sementara", "command": "sudo usermod -L {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Identifikasi daftar berkas yang ikut terarsip atau terkirim keluar untuk evaluasi kebocoran data.",
+          "Ambil snapshot forensik lalu bersihkan file staging dan rotasi seluruh secret terkait."
+        ]
+      },
+      {
+        "playbook_id": "linux_discovery_recon",
+        "title": "Investigasi Aktivitas Pengintaian Sistem & Jaringan (Linux)",
+        "match_techniques": ["T1087.001", "T1046"],
+        "match_features": ["shell_recon_count", "unique_targets"],
+        "triage_steps": [
+          "Verifikasi apakah pemindaian layanan atau enumerasi akun oleh {user_id} merupakan bagian dari tugas QA/SysAdmin sah.",
+          "Tinjau kronologi perintah sebelumnya pada jendela evaluasi di Dashboard UEBA untuk mendeteksi langkah lanjutan."
+        ],
+        "containment_summary": "Pantau ketat sesi akun dan kunci akun secara out-of-band jika tidak ada otorisasi kerja.",
+        "containment_commands": [
+          {"label": "Kunci sementara akun jika mencurigakan", "command": "sudo usermod -L {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Jika aktivitas ternyata sah untuk pekerjaan, catat pada Triage (BENIGN_ANOMALY) disertai alasan operasional.",
+          "Jika berbahaya, audit proses lanjutan dan lakukan isolasi segmen jaringan."
+        ]
+      },
+      {
+        "playbook_id": "linux_behavioral_anomaly",
+        "title": "Verifikasi Deviasi Perilaku Statistik (Linux)",
+        "match_techniques": [],
+        "match_features": [],
+        "triage_steps": [
+          "Bandingkan fitur penyumbang Z-Score terbesar pada Top-3 Zero-Safe MAD dengan riwayat perintah CLI aktual di Flyout.",
+          "Cek apakah deviasi dipicu oleh tugas baru yang sah (mis. lembur terjadwal atau skrip rilis) atau aktivitas tidak wajar."
+        ],
+        "containment_summary": "Lakukan verifikasi analis sebelum kontainmen; kunci akun hanya jika bukti CLI mengindikasikan penyalahgunaan.",
+        "containment_commands": [
+          {"label": "Periksa sesi login aktif", "command": "who -a && ps -ef | grep {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Perbarui status Triage (CONFIRMED_TRUE / BENIGN_ANOMALY / FALSE_POSITIVE) agar baseline tetap bersih dari poisoning."
+        ]
+      }
+    ],
+    "windows": [
+      {
+        "playbook_id": "windows_brute_force_auth",
+        "title": "Investigasi & Isolasi Brute Force Autentikasi (Windows)",
+        "match_techniques": ["T1110"],
+        "match_features": ["failed_logon_count", "failed_count"],
+        "triage_steps": [
+          "Periksa Event ID 4625 (gagal logon) dan 4624 (berhasil setelahnya) di Event Viewer Security untuk akun {user_id}.",
+          "Cek alamat IP/workstation sumber serangan pada detail event atau Logon Type (Network Type 3 / RDP Type 10 / SSH loopback)."
+        ],
+        "containment_summary": "Nonaktifkan sementara akun target jika ditemukan login berhasil mencurigakan dan blokir IP sumber pada firewall.",
+        "containment_commands": [
+          {"label": "Nonaktifkan sementara akun lokal (PowerShell Admin)", "command": "Disable-LocalUser -Name {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Blokir IP penyerang di Windows Firewall", "command": "New-NetFirewallRule -DisplayName 'UEBA-Block-{source_ip}' -Direction Inbound -RemoteAddress {source_ip} -Action Block"}
+        ],
+        "recovery_steps": [
+          "Reset kata sandi akun {user_id} serta aktifkan kebijakan lockout akun yang aman.",
+          "Ekspor Security Event Log (.evtx) untuk dokumentasi forensik insiden."
+        ]
+      },
+      {
+        "playbook_id": "windows_encoded_or_lolbin",
+        "title": "Respons Eksekusi PowerShell Tersandi / LOLBin (Windows)",
+        "match_techniques": ["T1059.001", "T1105"],
+        "match_features": ["encoded_or_lolbin_count"],
+        "triage_steps": [
+          "Dekode argumen Base64 (-EncodedCommand) secara offline untuk mengetahui payload skrip sebenarnya tanpa mengeksekusinya.",
+          "Periksa pohon proses pada Sysmon Event ID 1 dan koneksi keluar Sysmon EID 3 / DNS EID 22 terkait PowerShell/certutil/mshta."
+        ],
+        "containment_summary": "Hentikan proses payload, nonaktifkan akun terdampak, dan isolasi host jika ditemukan kontak C2.",
+        "containment_commands": [
+          {"label": "Nonaktifkan sementara akun lokal", "command": "Disable-LocalUser -Name {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Periksa proses PowerShell/LOLBin aktif", "command": "Get-CimInstance Win32_Process | Where-Object {$_.Name -match 'powershell|certutil|mshta|bitsadmin'} | Select ProcessId,CommandLine"}
+        ],
+        "recovery_steps": [
+          "Ambil snapshot/memori dump host dan bersihkan berkas payload unduhan di folder Temp atau Users\\Public.",
+          "Periksa Scheduled Tasks dan Registry Run Keys dari kemungkinan persistensi lanjutan."
+        ]
+      },
+      {
+        "playbook_id": "windows_restricted_object_access",
+        "title": "Investigasi Akses Ditolak Folder Sensitif / SACL (Windows)",
+        "match_techniques": ["T1083"],
+        "match_features": ["object_access_denied_count"],
+        "triage_steps": [
+          "Tinjau Security Event ID 4656/4663 untuk melihat path objek terlarang (mis. C:\\UEBA-Lab\\Restricted) dan proses pemanggilnya.",
+          "Pastikan apakah akses dipicu kelalaian pengguna atau upaya eksplorasi data rahasia secara sengaja."
+        ],
+        "containment_summary": "Kunci sementara akun jika terbukti melakukan upaya akses sensitif berulang atau dikombinasikan dengan perintah recon.",
+        "containment_commands": [
+          {"label": "Nonaktifkan sementara akun lokal", "command": "Disable-LocalUser -Name {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Tutup paksa sesi pengguna aktif", "command": "quser"}
+        ],
+        "recovery_steps": [
+          "Validasi ulang hak akses NTFS ACL dan SACL folder sensitif serta arsipkan log Security 4656/4663."
+        ]
+      },
+      {
+        "playbook_id": "windows_persistence_or_account",
+        "title": "Penanganan Persistensi & Modifikasi Akun (Windows)",
+        "match_techniques": ["T1053.005", "T1547.001", "T1543.003", "T1098"],
+        "match_features": ["persistence_or_account_mod_count"],
+        "triage_steps": [
+          "Periksa Security EID 4698 (Scheduled Task), System EID 7045 (Service baru), EID 4720/4732 (Akun/Grup Admin), dan Sysmon EID 13 (Registry Run).",
+          "Cocokkan perubahan sistem tersebut dengan daftar maintenance atau ticket perubahan resmi."
+        ],
+        "containment_summary": "Nonaktifkan akun terdampak dan hentikan layanan/task baru yang dibuat di luar perubahan terotorisasi.",
+        "containment_commands": [
+          {"label": "Nonaktifkan akun terkait", "command": "Disable-LocalUser -Name {user_id}", "skip_if_unauthenticated": true},
+          {"label": "Periksa task non-Microsoft & Run keys", "command": "Get-ScheduledTask | Where-Object {$_.TaskPath -notlike '\\Microsoft\\*'}"}
+        ],
+        "recovery_steps": [
+          "Ambil snapshot VM, hapus persistensi tidak sah setelah dicatat, dan audit ulang keanggotaan grup Administrators."
+        ]
+      },
+      {
+        "playbook_id": "windows_lateral_or_exfil",
+        "title": "Respons Pergerakan Lateral & Eksfiltrasi (Windows)",
+        "match_techniques": ["T1021", "T1041", "T1560"],
+        "match_features": ["remote_or_explicit_logon_count", "archive_or_nonbrowser_net_count"],
+        "triage_steps": [
+          "Periksa Security EID 4648 (Explicit Credentials) dan koneksi keluar non-browser pada Sysmon EID 3.",
+          "Identifikasi arsip (.zip/.rar/.7z) terbaru yang dibuat oleh proses CLI di workstation target."
+        ],
+        "containment_summary": "Putuskan konektivitas host dari segmen internal/luar via Firewall/NSG dan nonaktifkan akun terlibat.",
+        "containment_commands": [
+          {"label": "Blokir koneksi ke IP tujuan/sumber", "command": "New-NetFirewallRule -DisplayName 'UEBA-Isolate-{source_ip}' -Direction Outbound -RemoteAddress {source_ip} -Action Block"},
+          {"label": "Nonaktifkan akun sementara", "command": "Disable-LocalUser -Name {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Audit host tujuan pada jejak lateral movement dan lakukan rotasi kredensial akun istimewa terkait."
+        ]
+      },
+      {
+        "playbook_id": "windows_priv_or_recon",
+        "title": "Investigasi Aktivitas Admin / Pengintaian Sistem (Windows)",
+        "match_techniques": ["T1087", "T1082"],
+        "match_features": ["recon_or_admin_cmd_count", "privileged_logon_count", "admin_action_count"],
+        "triage_steps": [
+          "Periksa apakah perintah enumerasi/admin oleh {user_id} sesuai dengan peran profil dan jam kerja sah.",
+          "Tinjau riwayat perintah CLI Security 4688 / Sysmon EID 1 pada panel forensik."
+        ],
+        "containment_summary": "Nonaktifkan akun secara out-of-band bila perintah dilakukan oleh akun General_Staff tanpa otorisasi.",
+        "containment_commands": [
+          {"label": "Nonaktifkan sementara akun", "command": "Disable-LocalUser -Name {user_id}", "skip_if_unauthenticated": true}
+        ],
+        "recovery_steps": [
+          "Tandai hasil triase di Dashboard dan periksa apakah ada modifikasi akun atau akses folder terbatas setelahnya."
+        ]
+      },
+      {
+        "playbook_id": "windows_behavioral_anomaly",
+        "title": "Verifikasi Deviasi Perilaku Statistik (Windows)",
+        "match_techniques": [],
+        "match_features": [],
+        "triage_steps": [
+          "Periksa Top-3 deviasi Zero-Safe MAD beserta sampel perintah terminal Security 4688 / Sysmon EID 1 pada Flyout.",
+          "Konfirmasikan kepada pengguna {user_id} apakah aktivitas di luar pola rutin tersebut memang sah."
+        ],
+        "containment_summary": "Utamakan verifikasi analis; terapkan penonaktifan akun hanya jika terindikasi kompromi.",
+        "containment_commands": [
+          {"label": "Cek sesi logon aktif pada host", "command": "quser", "skip_if_unauthenticated": false}
+        ],
+        "recovery_steps": [
+          "Catat status Triage (CONFIRMED_TRUE / BENIGN_ANOMALY / FALSE_POSITIVE) beserta catatan analis di Flyout."
+        ]
+      }
+    ]
   }
 }

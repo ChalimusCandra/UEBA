@@ -1477,6 +1477,21 @@
                     <span class="text-xs font-semibold text-slate-700">PUBLIC_API_BASE_URL</span>
                     <input id="set-pub-api" type="text" class="field w-full mt-1.5 mono" placeholder="https://ueba.domain.com" />
                   </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">ENABLE_LLM_EXPLAINER (Read-Only AI)</span>
+                    <select id="set-llm-enabled" class="field w-full mt-1.5 mono">
+                      <option value="true">true (Aktifkan OpenAI / LLM Compatible)</option>
+                      <option value="false">false (Gunakan Ringkasan Deterministik)</option>
+                    </select>
+                  </label>
+                  <label class="block">
+                    <span class="text-xs font-semibold text-slate-700">LLM_MODEL</span>
+                    <input id="set-llm-model" type="text" class="field w-full mt-1.5 mono" placeholder="gpt-4o-mini" />
+                  </label>
+                  <label class="block sm:col-span-2">
+                    <span class="text-xs font-semibold text-slate-700">LLM_BASE_URL (OpenAI-Compatible)</span>
+                    <input id="set-llm-base-url" type="text" class="field w-full mt-1.5 mono" placeholder="https://api.openai.com/v1" />
+                  </label>
                 </div>
                 <div class="pt-2 flex justify-end">
                   <button id="btn-save-connectivity" type="submit" class="btn btn-primary w-full sm:w-auto">Simpan Konektivitas</button>
@@ -1812,8 +1827,22 @@ UEBA_HOST_ROLE="wazuh_manager"
         </div>
 
         <div id="insp-ai-box" class="hidden p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-1.5">
-          <div class="text-xs font-semibold text-blue-800">Ringkasan Forensik Berbantuan AI</div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-xs font-semibold text-blue-800">Investigator Forensik (Read-Only AI · gpt-4o-mini)</div>
+            <span class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-white border border-blue-200 text-blue-700">Prompt-Injection Guarded</span>
+          </div>
           <div id="insp-ai-text" class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed"></div>
+        </div>
+
+        <div id="insp-playbook-box" class="hidden p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div class="text-xs font-semibold uppercase tracking-wider text-slate-600">Saran Tindakan Respons (NIST SP 800-61)</div>
+              <div id="insp-pb-title" class="text-sm font-bold text-slate-900 mt-0.5">--</div>
+            </div>
+            <span id="insp-pb-mode" class="mono text-[10.5px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">HITL Only · No Auto-Exec</span>
+          </div>
+          <div id="insp-pb-phases" class="space-y-2.5 text-xs text-slate-700"></div>
         </div>
 
         <div id="flyout-triage-card" class="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
@@ -2082,6 +2111,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.7.0-mobile-ui"></script>
+  <script src="./app.js?v=3.8.0-wave1-rbac-playbook-llm"></script>
 </body>
 </html>

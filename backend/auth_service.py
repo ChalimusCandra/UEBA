@@ -2,8 +2,9 @@
 SELF-HOSTED JWT (HS256) + RBAC AUTHENTICATION SERVICE (Rp 0 · Tanpa Kartu Kredit)
 - Password hashing aman menggunakan PBKDF2-HMAC-SHA256 (200.000 iterasi + 16-byte salt acak).
 - Signed JWT RFC 7519 HS256 (pure Python stdlib, bebas dependensi eksternal) dengan TTL 8 jam.
-- Role-Based Access Control (RBAC):
-    * 'soc_analyst'     : akses penuh SOC Dashboard + boleh mengakses Deploy Portal.
+- Role-Based Access Control (RBAC 3 Peran - Least Privilege):
+    * 'super_admin'     : akses penuh SOC + Pengaturan Sistem + Manajemen API Key + Reset/Hapus + Deploy Portal.
+    * 'soc_analyst'     : akses operasional SOC (Dashboard, Fleet, Event, Triage, Playbook, Simulator, Benchmark, Monitor Resource) + Deploy Portal; ditolak (403) pada Settings, API Key, Reset DB & Hapus Agent.
     * 'deploy_operator' : khusus Deploy Portal (OTT); ditolak (403) pada endpoint SOC.
 - Dilengkapi JTI revocation set saat logout dan sliding-window brute-force rate limiter (5 gagal/menit).
 """
@@ -24,7 +25,13 @@ from dotenv import load_dotenv
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LAB_JWT_SECRET = "ueba-jwt-lab-secret-2026-change-in-public"
 DEFAULT_LAB_SOC_PASS = "SocAdmin#2026!"
+DEFAULT_LAB_ANALYST_PASS = "AnalystSoc#2026!"
 DEFAULT_LAB_DEPLOY_PASS = "DeployOps#2026!"
+
+VALID_ROLES = frozenset({"super_admin", "soc_analyst", "deploy_operator"})
+SOC_ACCESS_ROLES = frozenset({"super_admin", "soc_analyst"})
+SUPER_ADMIN_ROLES = frozenset({"super_admin"})
+DEPLOY_PORTAL_ROLES = frozenset({"deploy_operator", "soc_analyst", "super_admin"})
 
 PBKDF2_ITERATIONS = 200_000
 JWT_TTL_SECONDS = 8 * 3600  # 8 jam
@@ -93,12 +100,17 @@ def is_read_auth_required() -> bool:
 
 
 def get_default_seed_accounts() -> List[Dict[str, str]]:
-    """Akun bawaan yang di-seed sekali ke tabel auth_users (password diambil dari .env bila diset)."""
+    """Akun bawaan 3 peran RBAC yang di-seed ke tabel auth_users (sandi diambil dari .env bila diset)."""
     load_dotenv(SYSTEM_ROOT / ".env", override=False)
-    soc_user = os.getenv("UEBA_SOC_ADMIN_USER", "admin_soc").strip().lower() or "admin_soc"
-    soc_pass = os.getenv("UEBA_SOC_ADMIN_PASS", "").strip()
-    if not soc_pass or soc_pass.startswith("YOUR_"):
-        soc_pass = DEFAULT_LAB_SOC_PASS
+    admin_user = os.getenv("UEBA_SOC_ADMIN_USER", "admin_soc").strip().lower() or "admin_soc"
+    admin_pass = os.getenv("UEBA_SOC_ADMIN_PASS", "").strip()
+    if not admin_pass or admin_pass.startswith("YOUR_"):
+        admin_pass = DEFAULT_LAB_SOC_PASS
+
+    analyst_user = os.getenv("UEBA_ANALYST_USER", "analyst_soc").strip().lower() or "analyst_soc"
+    analyst_pass = os.getenv("UEBA_ANALYST_PASS", "").strip()
+    if not analyst_pass or analyst_pass.startswith("YOUR_"):
+        analyst_pass = DEFAULT_LAB_ANALYST_PASS
 
     dep_user = os.getenv("UEBA_DEPLOY_USER", "deployer").strip().lower() or "deployer"
     dep_pass = os.getenv("UEBA_DEPLOY_USER_PASS", "").strip()
@@ -107,10 +119,16 @@ def get_default_seed_accounts() -> List[Dict[str, str]]:
 
     return [
         {
-            "username": soc_user,
-            "password": soc_pass,
+            "username": admin_user,
+            "password": admin_pass,
+            "role": "super_admin",
+            "display_name": "Super Admin SOC",
+        },
+        {
+            "username": analyst_user,
+            "password": analyst_pass,
             "role": "soc_analyst",
-            "display_name": "SOC Analyst Lead",
+            "display_name": "SOC Analyst",
         },
         {
             "username": dep_user,

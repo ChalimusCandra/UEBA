@@ -24,6 +24,7 @@ import pandas as pd
 from backend.auth_service import get_default_seed_accounts, hash_password
 from backend.inference_engine import build_context_flags
 from backend.mitre_mapper import map_forensic_to_mitre
+from backend.playbook_recommender import build_response_playbook
 from backend.rules_registry import rules_registry
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
@@ -340,6 +341,35 @@ def _migrate_v25_to_v30_if_needed(conn: sqlite3.Connection, now_iso: str) -> Non
         conn.execute("PRAGMA foreign_keys = ON;")
 
 
+def _seed_auth_users(conn: sqlite3.Connection, now_iso: str) -> None:
+    """Mengisi akun RBAC 3-peran bawaan dan menaikkan admin bawaan lama ke super_admin secara aman."""
+    for acc in get_default_seed_accounts():
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO auth_users (
+                username, password_hash, role, display_name, is_active, created_at
+            ) VALUES (?, ?, ?, ?, 1, ?)
+            """,
+            (
+                acc["username"],
+                hash_password(acc["password"]),
+                acc["role"],
+                acc["display_name"],
+                now_iso,
+            ),
+        )
+    admin_username = os.getenv("UEBA_SOC_ADMIN_USER", "admin_soc").strip().lower() or "admin_soc"
+    conn.execute(
+        """
+        UPDATE auth_users
+        SET role = 'super_admin',
+            display_name = CASE WHEN display_name = 'SOC Analyst Lead' THEN 'Super Admin SOC' ELSE display_name END
+        WHERE username = ? AND role = 'soc_analyst';
+        """,
+        (admin_username,),
+    )
+
+
 def init_db(db_path: Path = DB_PATH) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -566,22 +596,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
             conn.execute("ALTER TABLE incident_alerts ADD COLUMN triaged_at TEXT DEFAULT NULL;")
 
         _seed_default_agents(conn, now_iso)
-        for acc in get_default_seed_accounts():
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO auth_users (
-                    username, password_hash, role, display_name, is_active, created_at
-                ) VALUES (?, ?, ?, ?, 1, ?)
-                """,
-                (
-                    acc["username"],
-                    hash_password(acc["password"]),
-                    acc["role"],
-                    acc["display_name"],
-                    now_iso,
-                ),
-            )
-
+        _seed_auth_users(conn, now_iso)
         _ensure_default_preferences(conn, now_iso)
 
         # Pastikan seluruh baris memiliki triage_status valid: >= 65.0 wajib UNREVIEWED, < 65.0 NORMAL berstatus AUTO_CLEARED
@@ -836,22 +851,7 @@ def reset_to_baseline(
         conn.execute("UPDATE agents SET baseline_status = 'NEW', updated_at = ? WHERE agent_source = 'wazuh_live';", (now_iso,))
 
         _seed_default_agents(conn, now_iso)
-        for acc in get_default_seed_accounts():
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO auth_users (
-                    username, password_hash, role, display_name, is_active, created_at
-                ) VALUES (?, ?, ?, ?, 1, ?)
-                """,
-                (
-                    acc["username"],
-                    hash_password(acc["password"]),
-                    acc["role"],
-                    acc["display_name"],
-                    now_iso,
-                ),
-            )
-
+        _seed_auth_users(conn, now_iso)
         _ensure_default_preferences(conn, now_iso)
 
         for aid, uid, prof, host, os_t, bstat in DEFAULT_USERS:
@@ -1355,6 +1355,15 @@ def _hydrate_evaluation_row(r: sqlite3.Row) -> Dict[str, Any]:
         sev,
         score,
     )
+    d["recommended_playbook"] = build_response_playbook(
+        os_type=os_t,
+        severity_level=sev,
+        user_id=str(d.get("user_id") or ""),
+        agent_id=str(d.get("agent_id") or d.get("host_assigned") or ""),
+        mitre_techniques=d["mitre_techniques"],
+        explainability_mad=d["explainability_mad"],
+        forensic_evidence=d["forensic_evidence"],
+    )
     return d
 
 
@@ -1613,6 +1622,15 @@ def fetch_recent_alerts(limit: int = 20, agent_id: Optional[str] = None, db_path
         feats = json.loads(raw_feats) if raw_feats else {}
         d["mitre_techniques"] = map_forensic_to_mitre(
             d["forensic_evidence"], feats, d.get("severity_level", ""), os_type=d.get("os_type", "windows")
+        )
+        d["recommended_playbook"] = build_response_playbook(
+            os_type=d.get("os_type", "windows"),
+            severity_level=str(d.get("severity_level") or "WARNING"),
+            user_id=str(d.get("user_id") or ""),
+            agent_id=str(d.get("agent_id") or ""),
+            mitre_techniques=d["mitre_techniques"],
+            explainability_mad=[],
+            forensic_evidence=d["forensic_evidence"],
         )
         out.append(d)
     return out
@@ -2269,4 +2287,63 @@ def delete_agent_safely(
         "deleted_snapshots": int(del_snaps),
         "deleted_host_metrics": int(del_metrics),
     }
+
+
+def fetch_read_only_forensic_context(
+    agent_id: str,
+    user_id: str,
+    current_window_start: str,
+    db_path: Path = DB_PATH,
+) -> Dict[str, Any]:
+    """
+    Konteks Read-Only untuk Forensic Investigator (maksimal 3 kueri SELECT ringan):
+    1. Profil & status kematangan baseline entitas (agent_id, user_id).
+    2. Riwayat 5 jendela evaluasi terakhir sebelum/pada window berjalan.
+    3. Intipan aktivitas elevated user yang sama pada host/agent lain (indikasi lintas-host).
+    """
+    aid = str(agent_id or "").strip()
+    uid = str(user_id or "").strip().lower()
+    win = str(current_window_start or "").strip()
+
+    with _db_lock, get_connection(db_path) as conn:
+        prof_row = conn.execute(
+            """
+            SELECT agent_id, user_id, profile_baseline, baseline_status,
+                   clean_window_count, quarantined_window_count, observation_days
+            FROM users_profile
+            WHERE agent_id = ? AND user_id = ?
+            LIMIT 1
+            """,
+            (aid, uid),
+        ).fetchone()
+
+        recent_rows = conn.execute(
+            """
+            SELECT window_start, ensemble_risk_score, severity_level, detection_source, is_quarantined
+            FROM telemetry_evaluations
+            WHERE agent_id = ? AND user_id = ? AND is_baseline_seed = 0 AND window_start <= ?
+            ORDER BY window_start DESC
+            LIMIT 5
+            """,
+            (aid, uid, win or "9999"),
+        ).fetchall()
+
+        cross_rows = conn.execute(
+            """
+            SELECT agent_id, window_start, ensemble_risk_score, severity_level, detection_source
+            FROM telemetry_evaluations
+            WHERE user_id = ? AND agent_id != ? AND is_baseline_seed = 0
+              AND severity_level IN ('WARNING', 'CRITICAL')
+            ORDER BY window_start DESC
+            LIMIT 3
+            """,
+            (uid, aid),
+        ).fetchall()
+
+    return {
+        "entity_profile": dict(prof_row) if prof_row else {},
+        "recent_windows": [dict(r) for r in recent_rows],
+        "cross_agent_elevated": [dict(r) for r in cross_rows],
+    }
+
 

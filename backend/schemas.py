@@ -163,6 +163,10 @@ class EvaluateRequest(BaseModel):
     features: Union[WindowsFeaturesInput, WindowsV3FeaturesInput, LinuxFeaturesInput]
     forensic_evidence: Optional[ForensicEvidence] = None
     trigger_alert: bool = Field(default=True, description="Aktifkan dispatch notifikasi Telegram bila severity CRITICAL/WARNING")
+    enable_llm_explainer: bool = Field(
+        default=True,
+        description="Set False saat Batch Replay untuk menonaktifkan panggilan API LLM eksternal secara otomatis",
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -343,6 +347,7 @@ class EvaluateResponse(BaseModel):
     mitre_techniques: List[MitreTechnique] = Field(default_factory=list)
     context_flags: Dict[str, Any] = Field(default_factory=dict)
     baseline_lifecycle: Dict[str, Any] = Field(default_factory=dict)
+    recommended_playbook: Optional[Dict[str, Any]] = None
     forensic_evidence: ForensicEvidence
     integrations: Dict[str, Any]
 
@@ -370,6 +375,9 @@ class ConnectivitySettingsUpdateRequest(BaseModel):
     WAZUH_MANAGER_PUBLIC_HOST: Optional[str] = Field(default=None, max_length=128)
     TELEGRAM_CHAT_ID: Optional[str] = Field(default=None, max_length=64)
     PUBLIC_API_BASE_URL: Optional[str] = Field(default=None, max_length=256)
+    ENABLE_LLM_EXPLAINER: Optional[bool] = Field(default=None)
+    LLM_BASE_URL: Optional[str] = Field(default=None, max_length=256)
+    LLM_MODEL: Optional[str] = Field(default=None, max_length=80)
 
 
 class UiPreferencesUpdateRequest(BaseModel):

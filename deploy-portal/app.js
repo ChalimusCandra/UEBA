@@ -90,7 +90,7 @@ async function restoreDeploySession() {
     });
     if (!res.ok) throw new Error("Sesi tidak valid");
     const data = await res.json();
-    if (!data.user || !["deploy_operator", "soc_analyst"].includes(data.user.role)) {
+    if (!data.user || !["deploy_operator", "soc_analyst", "super_admin"].includes(data.user.role)) {
       throw new Error("Peran akun tidak memiliki akses Portal Deployment.");
     }
     hideDeployLoginOverlay(data.user);

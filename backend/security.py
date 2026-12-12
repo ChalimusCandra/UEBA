@@ -14,7 +14,13 @@ from dotenv import load_dotenv
 from fastapi import HTTPException, Security, status
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
-from backend.auth_service import is_read_auth_required, jwt_manager
+from backend.auth_service import (
+    DEPLOY_PORTAL_ROLES,
+    SOC_ACCESS_ROLES,
+    SUPER_ADMIN_ROLES,
+    is_read_auth_required,
+    jwt_manager,
+)
 from backend.database import verify_service_api_key
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
@@ -128,13 +134,13 @@ def verify_api_key(
     bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
 ) -> str:
     """
-    Guard operasi tulis/mutasi SOC:
-    - Menerima Bearer JWT dengan role 'soc_analyst' (menolak 'deploy_operator' dengan 403 Forbidden), ATAU
+    Guard operasi tulis/mutasi SOC (triage, simulator, registrasi, telegram test):
+    - Menerima Bearer JWT dengan role 'super_admin' atau 'soc_analyst' (menolak 'deploy_operator' dengan 403 Forbidden), ATAU
     - Menerima header X-API-Key yang cocok dengan UEBA_API_KEY.
     """
     jwt_payload = _extract_jwt_payload(bearer)
     if jwt_payload is not None:
-        if jwt_payload.get("role") != "soc_analyst":
+        if jwt_payload.get("role") not in SOC_ACCESS_ROLES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Peran akun tidak memiliki izin operasi SOC.",
@@ -165,18 +171,60 @@ def verify_api_key(
     return clean_key
 
 
+def verify_super_admin(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> str:
+    """
+    Guard operasi administratif sensitif (Settings, Rules Reload, API Keys, Reset DB, Hapus Agent):
+    - Menerima HANYA Bearer JWT dengan role 'super_admin' (menolak 'soc_analyst' & 'deploy_operator' dengan 403), ATAU
+    - Menerima master header X-API-Key yang cocok dengan UEBA_API_KEY (menolak Service Key ueba_svc_* dengan 403).
+    """
+    jwt_payload = _extract_jwt_payload(bearer)
+    if jwt_payload is not None:
+        if jwt_payload.get("role") not in SUPER_ADMIN_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Operasi ini terkunci khusus untuk peran super_admin.",
+            )
+        return f"jwt:{jwt_payload.get('sub')}"
+
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if clean_key.startswith("ueba_svc_"):
+        svc = verify_service_api_key(clean_key)
+        if svc is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Service API Key scope '{svc['scope']}' tidak memiliki hak akses super_admin.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Service API Key tidak valid atau telah dicabut.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    expected = get_expected_api_key()
+    if not clean_key or not hmac.compare_digest(clean_key, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Login super_admin (Bearer JWT) atau master X-API-Key sah diperlukan.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return clean_key
+
+
 def verify_soc_read(
     api_key: Optional[str] = Security(api_key_header),
     bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
 ) -> Optional[str]:
     """
     Guard pembacaan data forensik SOC (GET):
-    - Jika REQUIRE_AUTH_ON_READ=true (atau APP_ENV=public), wajib menyertakan Bearer JWT 'soc_analyst' atau X-API-Key.
+    - Jika REQUIRE_AUTH_ON_READ=true (atau APP_ENV=public), wajib menyertakan Bearer JWT ('super_admin'/'soc_analyst') atau X-API-Key.
     - Jika mode lab dengan REQUIRE_AUTH_ON_READ=false, tetap menolak JWT ber-role 'deploy_operator' (403).
     """
     jwt_payload = _extract_jwt_payload(bearer)
     if jwt_payload is not None:
-        if jwt_payload.get("role") != "soc_analyst":
+        if jwt_payload.get("role") not in SOC_ACCESS_ROLES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Peran deploy_operator tidak diizinkan membaca data forensik SOC.",
@@ -222,7 +270,7 @@ def verify_deploy_key(
     """
     jwt_payload = _extract_jwt_payload(bearer)
     if jwt_payload is not None:
-        if jwt_payload.get("role") not in {"deploy_operator", "soc_analyst"}:
+        if jwt_payload.get("role") not in DEPLOY_PORTAL_ROLES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Peran akun tidak diizinkan mengakses Portal Deployment.",
@@ -248,7 +296,7 @@ def _authorize_master_or_service(
 ) -> str:
     jwt_payload = _extract_jwt_payload(bearer)
     if jwt_payload is not None:
-        if jwt_payload.get("role") != "soc_analyst":
+        if jwt_payload.get("role") not in SOC_ACCESS_ROLES:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Forbidden: Peran akun tidak diizinkan mengakses {endpoint_label}.",

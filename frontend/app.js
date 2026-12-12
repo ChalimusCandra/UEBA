@@ -337,6 +337,27 @@ function showSocLoginOverlay(errMsg = "") {
   }
 }
 
+function isSuperAdmin() {
+  return String(socCurrentUser?.role || "").toLowerCase() === "super_admin";
+}
+
+function applyRoleBasedUiAccess() {
+  const admin = isSuperAdmin();
+  ["settings", "apikeys"].forEach(view => {
+    document.querySelectorAll(`.nav-link[data-view="${view}"]`).forEach(btn => {
+      btn.classList.toggle("hidden", !admin);
+    });
+  });
+  const resetBtn = document.getElementById("btn-reset-db");
+  if (resetBtn) {
+    resetBtn.classList.toggle("hidden", !admin);
+  }
+  const delBtn = document.getElementById("btn-open-delete-agent");
+  if (delBtn && !admin) {
+    delBtn.classList.add("hidden");
+  }
+}
+
 function hideSocLoginOverlay(userObj) {
   socCurrentUser = userObj || socCurrentUser;
   const ov = document.getElementById("soc-auth-overlay");
@@ -354,6 +375,7 @@ function hideSocLoginOverlay(userObj) {
     avatar.textContent = String(socCurrentUser.username || "SA").slice(0, 2).toUpperCase();
     avatar.title = `${socCurrentUser.display_name || socCurrentUser.username} (${socCurrentUser.role})`;
   }
+  applyRoleBasedUiAccess();
 }
 
 async function apiFetch(url, options = {}) {
@@ -382,8 +404,8 @@ async function restoreSocSession() {
     });
     if (!res.ok) throw new Error("Sesi tidak valid");
     const data = await res.json();
-    if (!data.user || data.user.role !== "soc_analyst") {
-      throw new Error("Akun ini bukan peran soc_analyst.");
+    if (!data.user || !["super_admin", "soc_analyst"].includes(data.user.role)) {
+      throw new Error("Akun ini tidak memiliki izin akses Dashboard SOC.");
     }
     hideSocLoginOverlay(data.user);
     return true;
@@ -863,6 +885,10 @@ function syncSeverityChip() {
 // 1. NAVIGASI HEAD BAR, HEADER KONTEKSTUAL & FLYOUT (RINGKASAN vs JSON)
 // ============================================================================
 function switchView(viewName) {
+  if ((viewName === "settings" || viewName === "apikeys") && !isSuperAdmin()) {
+    showToast("Akses menu Pengaturan & API Key terkunci khusus untuk peran super_admin.", "warn");
+    viewName = "dashboard";
+  }
   document.querySelectorAll(".view").forEach(sec => sec.classList.add("hidden"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
@@ -1674,6 +1700,93 @@ function updateSeverityChart(items, forceUpdate = false) {
 // ============================================================================
 // 5. FLYOUT DOCUMENT DETAILS & TABEL EVENTS (DISCOVER)
 // ============================================================================
+function renderFlyoutPlaybook(playbook) {
+  const pbBox = document.getElementById("insp-playbook-box");
+  const pbTitle = document.getElementById("insp-pb-title");
+  const pbMode = document.getElementById("insp-pb-mode");
+  const pbPhases = document.getElementById("insp-pb-phases");
+  if (!pbBox || !pbPhases) return;
+
+  if (!playbook || !playbook.phases) {
+    pbBox.classList.add("hidden");
+    pbPhases.innerHTML = "";
+    return;
+  }
+
+  if (pbTitle) pbTitle.textContent = playbook.title || "Saran Tindakan Respons";
+  if (pbMode) pbMode.textContent = playbook.execution_mode || "HITL Only (remote_commands=0)";
+
+  const phases = playbook.phases || {};
+  const triage = Array.isArray(phases.triage_verification) ? phases.triage_verification : [];
+  const contain = phases.containment_out_of_band || {};
+  const cmds = Array.isArray(contain.commands) ? contain.commands : [];
+  const recovery = Array.isArray(phases.evidence_and_recovery) ? phases.evidence_and_recovery : [];
+
+  pbPhases.innerHTML = "";
+
+  const addPhaseBlock = (badgeTxt, badgeCls, heading, itemsList) => {
+    if (!itemsList || itemsList.length === 0) return;
+    const card = document.createElement("div");
+    card.className = "p-3 rounded-xl bg-white border border-slate-200 space-y-1.5";
+    const hdr = document.createElement("div");
+    hdr.className = "flex items-center gap-2";
+    hdr.innerHTML = `<span class="mono text-[10px] px-2 py-0.5 rounded-full font-semibold ${badgeCls}">${escapeHtml(badgeTxt)}</span><span class="font-semibold text-slate-800">${escapeHtml(heading)}</span>`;
+    card.appendChild(hdr);
+    const ul = document.createElement("ul");
+    ul.className = "list-disc pl-4 space-y-1 text-slate-600 leading-relaxed";
+    itemsList.forEach(t => {
+      const li = document.createElement("li");
+      li.textContent = String(t);
+      ul.appendChild(li);
+    });
+    card.appendChild(ul);
+    pbPhases.appendChild(card);
+  };
+
+  addPhaseBlock("TAHAP 1", "bg-blue-50 text-blue-700 border border-blue-200", "Verifikasi Cepat (Triage)", triage);
+
+  if (contain.applicable && (contain.summary || cmds.length > 0)) {
+    const cCard = document.createElement("div");
+    cCard.className = "p-3 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2";
+    const hdr = document.createElement("div");
+    hdr.className = "flex items-center gap-2";
+    hdr.innerHTML = `<span class="mono text-[10px] px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 border border-amber-300">TAHAP 2</span><span class="font-semibold text-slate-900">Kontainmen Out-of-Band (Manual Eksekusi Analis)</span>`;
+    cCard.appendChild(hdr);
+    if (contain.summary) {
+      const p = document.createElement("p");
+      p.className = "text-slate-700 leading-relaxed";
+      p.textContent = String(contain.summary);
+      cCard.appendChild(p);
+    }
+    cmds.forEach(c => {
+      const row = document.createElement("div");
+      row.className = "flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-lg p-2";
+      const left = document.createElement("div");
+      left.className = "min-w-0 flex-1";
+      left.innerHTML = `<div class="text-[11px] font-medium text-slate-500">${escapeHtml(c.label || "Perintah")}</div><code class="mono text-[11px] text-slate-800 break-all">${escapeHtml(c.command || "")}</code>`;
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn btn-sm shrink-0";
+      copyBtn.textContent = "Salin";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(String(c.command || ""));
+          showToast("Perintah kontainmen disalin ke clipboard.", "info");
+        } catch {
+          showToast("Salin manual perintah dari kotak kode.", "warn");
+        }
+      });
+      row.appendChild(left);
+      row.appendChild(copyBtn);
+      cCard.appendChild(row);
+    });
+    pbPhases.appendChild(cCard);
+  }
+
+  addPhaseBlock("TAHAP 3", "bg-emerald-50 text-emerald-700 border border-emerald-200", "Preservasi Bukti & Pemulihan", recovery);
+  pbBox.classList.remove("hidden");
+}
+
 function populateFlyout(item) {
   if (!item) return;
 
@@ -1837,6 +1950,8 @@ function populateFlyout(item) {
       aiBox.classList.add("hidden");
     }
   }
+
+  renderFlyoutPlaybook(item.recommended_playbook);
 
   const triageCard = document.getElementById("flyout-triage-card");
   if (triageCard) {
@@ -2539,6 +2654,10 @@ function updateResetModalState() {
 }
 
 function openResetModal() {
+  if (!isSuperAdmin()) {
+    showToast("Operasi Reset Baseline hanya diizinkan untuk peran super_admin.", "warn");
+    return;
+  }
   const modal = document.getElementById("confirm-modal");
   if (!modal) return;
 
@@ -2776,7 +2895,7 @@ function updateFleetDetailHeader(ag) {
   const delBtn = document.getElementById("btn-open-delete-agent");
   if (delBtn) {
     const isProtected = String(ag.agent_id || "").toUpperCase() === "WIN-SIM-VM01" || ag.agent_source === "simulator_seed";
-    delBtn.classList.toggle("hidden", isProtected);
+    delBtn.classList.toggle("hidden", isProtected || !isSuperAdmin());
   }
 }
 
@@ -3492,7 +3611,7 @@ function applyRuntimePreferences(prefs) {
 
 async function syncRuntimeSettingsSilent() {
   try {
-    const res = await apiFetch(`${API_BASE}/system/settings?audit_limit=5`);
+    const res = await apiFetch(`${API_BASE}/system/ui-preferences`);
     if (!res.ok) return;
     const data = await res.json();
     if (data.ui_preferences) applyRuntimePreferences(data.ui_preferences);
@@ -3500,6 +3619,7 @@ async function syncRuntimeSettingsSilent() {
     if (resetBtn) {
       const blocked = data.allow_system_reset === false;
       resetBtn.disabled = blocked;
+      resetBtn.classList.toggle("hidden", !isSuperAdmin());
       resetBtn.title = blocked
         ? "Dinonaktifkan di sisi server (ALLOW_SYSTEM_RESET=false)"
         : "Reset baseline terproteksi verifikasi 2 lapis (sandi admin + frasa konfirmasi)";
@@ -3575,6 +3695,9 @@ async function loadSystemSettings() {
     setVal("set-wazuh-pub", conn.WAZUH_MANAGER_PUBLIC_HOST || "");
     setVal("set-tg-chat", conn.TELEGRAM_CHAT_ID || "");
     setVal("set-pub-api", conn.PUBLIC_API_BASE_URL || "");
+    setVal("set-llm-enabled", conn.ENABLE_LLM_EXPLAINER === false ? "false" : "true");
+    setVal("set-llm-model", conn.LLM_MODEL || "gpt-4o-mini");
+    setVal("set-llm-base-url", conn.LLM_BASE_URL || "https://api.openai.com/v1");
 
     const prefs = data.ui_preferences || {};
     applyRuntimePreferences(prefs);
@@ -3665,7 +3788,10 @@ function bindSettingsHandlers() {
         WAZUH_MANAGER_TAILSCALE_IP: (document.getElementById("set-wazuh-ts")?.value || "").trim(),
         WAZUH_MANAGER_PUBLIC_HOST: (document.getElementById("set-wazuh-pub")?.value || "").trim(),
         TELEGRAM_CHAT_ID: (document.getElementById("set-tg-chat")?.value || "").trim(),
-        PUBLIC_API_BASE_URL: (document.getElementById("set-pub-api")?.value || "").trim()
+        PUBLIC_API_BASE_URL: (document.getElementById("set-pub-api")?.value || "").trim(),
+        ENABLE_LLM_EXPLAINER: document.getElementById("set-llm-enabled")?.value !== "false",
+        LLM_MODEL: (document.getElementById("set-llm-model")?.value || "").trim() || "gpt-4o-mini",
+        LLM_BASE_URL: (document.getElementById("set-llm-base-url")?.value || "").trim() || "https://api.openai.com/v1"
       };
       const res = await apiFetch(`${API_BASE}/system/settings/connectivity`, {
         method: "PATCH",
@@ -4304,6 +4430,10 @@ function closeDeleteAgentModal() {
 }
 
 async function openDeleteAgentModal(agentId) {
+  if (!isSuperAdmin()) {
+    showToast("Penghapusan agent hanya diizinkan untuk peran super_admin.", "warn");
+    return;
+  }
   if (!agentId) return;
   try {
     const res = await apiFetch(`${API_BASE}/agents/${encodeURIComponent(agentId)}/delete-preview`);

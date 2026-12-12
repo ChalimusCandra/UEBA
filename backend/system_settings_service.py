@@ -50,6 +50,9 @@ CONNECTIVITY_ENV_ALLOWLIST = (
     "WAZUH_MANAGER_PUBLIC_HOST",
     "TELEGRAM_CHAT_ID",
     "PUBLIC_API_BASE_URL",
+    "ENABLE_LLM_EXPLAINER",
+    "LLM_BASE_URL",
+    "LLM_MODEL",
 )
 
 # Secret .env yang boleh dirotasi secara write-only
@@ -59,6 +62,7 @@ SECRET_ENV_ALLOWLIST = (
     "WAZUH_API_PASS",
     "TELEGRAM_BOT_TOKEN",
     "OPENAI_API_KEY",
+    "LLM_API_KEY",
     "GEMINI_API_KEY",
 )
 
@@ -110,8 +114,16 @@ ENV_KEY_DEFINITIONS = [
     },
     {
         "env_var": "OPENAI_API_KEY",
-        "label": "OpenAI API Key (Opsional)",
-        "scope": "AI Alert Summarization Fallback",
+        "label": "OpenAI API Key (gpt-4o-mini)",
+        "scope": "Read-Only Forensic Investigator (Default OpenAI)",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "LLM_API_KEY",
+        "label": "Custom OpenAI-Compatible API Key (Opsional)",
+        "scope": "Override Key bila memakai LLM_BASE_URL Non-OpenAI",
         "mutable_via_ui": True,
         "default_lab_value": None,
         "show_fingerprint_only": False,
@@ -275,14 +287,14 @@ def validate_connectivity_updates(raw: Dict[str, Any]) -> Dict[str, str]:
         if key not in raw or raw[key] is None:
             continue
         val = _sanitize_env_value(raw[key])
-        if key in {"WAZUH_API_URL", "PUBLIC_API_BASE_URL"} and val:
+        if key in {"WAZUH_API_URL", "PUBLIC_API_BASE_URL", "LLM_BASE_URL"} and val:
             parsed = urlparse(val)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 raise ValueError(f"{key} harus berupa URL http:// atau https:// yang valid.")
-        elif key == "WAZUH_VERIFY_SSL":
+        elif key in {"WAZUH_VERIFY_SSL", "ENABLE_LLM_EXPLAINER"}:
             lowered = val.lower()
             if lowered not in {"true", "false", "1", "0", "yes", "no"}:
-                raise ValueError("WAZUH_VERIFY_SSL harus bernilai true atau false.")
+                raise ValueError(f"{key} harus bernilai true atau false.")
             val = "true" if lowered in {"true", "1", "yes"} else "false"
         validated[key] = val
     return validated
@@ -291,6 +303,7 @@ def validate_connectivity_updates(raw: Dict[str, Any]) -> Dict[str, str]:
 def get_connectivity_settings(env_path: Path = ENV_FILE_PATH) -> Dict[str, Any]:
     env_map = _read_effective_env_map(env_path)
     verify_raw = env_map.get("WAZUH_VERIFY_SSL", "false").lower()
+    llm_enabled_raw = env_map.get("ENABLE_LLM_EXPLAINER", "true").lower()
     return {
         "WAZUH_API_URL": env_map.get("WAZUH_API_URL", ""),
         "WAZUH_API_USER": env_map.get("WAZUH_API_USER", "wazuh-wui"),
@@ -299,6 +312,9 @@ def get_connectivity_settings(env_path: Path = ENV_FILE_PATH) -> Dict[str, Any]:
         "WAZUH_MANAGER_PUBLIC_HOST": env_map.get("WAZUH_MANAGER_PUBLIC_HOST", ""),
         "TELEGRAM_CHAT_ID": env_map.get("TELEGRAM_CHAT_ID", ""),
         "PUBLIC_API_BASE_URL": env_map.get("PUBLIC_API_BASE_URL", ""),
+        "ENABLE_LLM_EXPLAINER": llm_enabled_raw not in {"0", "false", "no", "off"},
+        "LLM_BASE_URL": env_map.get("LLM_BASE_URL", "https://api.openai.com/v1"),
+        "LLM_MODEL": env_map.get("LLM_MODEL", "gpt-4o-mini"),
     }
 
 
