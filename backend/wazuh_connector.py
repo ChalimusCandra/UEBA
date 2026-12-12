@@ -14,6 +14,7 @@ import urllib3
 from dotenv import load_dotenv
 
 from backend.database import DB_PATH, prune_stale_live_agents, resolve_live_agent_status, upsert_agent
+from backend.system_settings_service import summarize_process_inventory
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -499,9 +500,7 @@ class WazuhAPIConnector:
             res_divisor = (1024.0 * 1024.0) if res_is_bytes else 1024.0
 
             normalized_procs: List[Dict[str, Any]] = []
-            app_buckets: Dict[str, Dict[str, Any]] = {}
             latest_scan_time: Optional[str] = None
-            tracked_ram_mb = 0.0
 
             for item in raw_procs:
                 if not isinstance(item, dict):
@@ -524,7 +523,6 @@ class WazuhAPIConnector:
                 raw_vm = float(item.get("vm_size") or 0.0)
                 resident_mb = round(raw_res / res_divisor, 1)
                 vm_size_mb = round(raw_vm / 1024.0, 1)
-                tracked_ram_mb += resident_mb
                 ram_pct_host = (
                     round(min(100.0, (resident_mb / ram_total_mb) * 100.0), 2)
                     if ram_total_mb and ram_total_mb > 0
@@ -532,65 +530,30 @@ class WazuhAPIConnector:
                 )
                 utime = int(item.get("utime") or 0)
                 stime = int(item.get("stime") or 0)
-                cpu_ticks = utime + stime
 
-                proc_row = {
-                    "pid": str(item.get("pid") or ""),
-                    "ppid": str(item.get("ppid") or ""),
-                    "name": proc_name,
-                    "user": str(item.get("euser") or item.get("ruser") or "").strip(),
-                    "state": str(item.get("state") or "").strip(),
-                    "resident_mb": resident_mb,
-                    "vm_size_mb": vm_size_mb,
-                    "ram_percent_host": ram_pct_host,
-                    "utime": utime,
-                    "stime": stime,
-                    "cpu_ticks": cpu_ticks,
-                    "cmd": full_cmd[:300],
-                }
-                normalized_procs.append(proc_row)
-
-                app_key = proc_name.lower()
-                grp = app_buckets.get(app_key)
-                if grp is None:
-                    grp = {
+                normalized_procs.append(
+                    {
+                        "pid": str(item.get("pid") or ""),
+                        "ppid": str(item.get("ppid") or ""),
                         "name": proc_name,
-                        "instances": 0,
-                        "total_resident_mb": 0.0,
-                        "total_vm_size_mb": 0.0,
-                        "total_cpu_ticks": 0,
-                        "users": [],
-                        "sample_cmd": full_cmd[:240],
+                        "user": str(item.get("euser") or item.get("ruser") or "").strip(),
+                        "state": str(item.get("state") or "").strip(),
+                        "resident_mb": resident_mb,
+                        "vm_size_mb": vm_size_mb,
+                        "ram_percent_host": ram_pct_host,
+                        "utime": utime,
+                        "stime": stime,
+                        "cpu_ticks": utime + stime,
+                        "cmd": full_cmd[:300],
                     }
-                    app_buckets[app_key] = grp
-                grp["instances"] += 1
-                grp["total_resident_mb"] = round(grp["total_resident_mb"] + resident_mb, 1)
-                grp["total_vm_size_mb"] = round(grp["total_vm_size_mb"] + vm_size_mb, 1)
-                grp["total_cpu_ticks"] += cpu_ticks
-                if proc_row["user"] and proc_row["user"] not in grp["users"]:
-                    grp["users"].append(proc_row["user"])
-                if not grp["sample_cmd"] and full_cmd:
-                    grp["sample_cmd"] = full_cmd[:240]
-
-            if sort_by == "cpu_time":
-                normalized_procs.sort(key=lambda r: (r["cpu_ticks"], r["resident_mb"]), reverse=True)
-                app_sort_key = lambda g: (g["total_cpu_ticks"], g["total_resident_mb"])
-            elif sort_by == "vm_size":
-                normalized_procs.sort(key=lambda r: (r["vm_size_mb"], r["resident_mb"]), reverse=True)
-                app_sort_key = lambda g: (g["total_vm_size_mb"], g["total_resident_mb"])
-            else:
-                normalized_procs.sort(key=lambda r: (r["resident_mb"], r["cpu_ticks"]), reverse=True)
-                app_sort_key = lambda g: (g["total_resident_mb"], g["total_cpu_ticks"])
-
-            top_applications: List[Dict[str, Any]] = []
-            for grp in sorted(app_buckets.values(), key=app_sort_key, reverse=True)[:limit]:
-                tot_res = grp["total_resident_mb"]
-                grp["total_ram_percent_host"] = (
-                    round(min(100.0, (tot_res / ram_total_mb) * 100.0), 2)
-                    if ram_total_mb and ram_total_mb > 0
-                    else None
                 )
-                top_applications.append(grp)
+
+            sorted_procs, top_applications, tracked_ram_mb = summarize_process_inventory(
+                normalized_procs,
+                ram_total_mb=ram_total_mb,
+                limit=limit,
+                sort_by=sort_by,
+            )
 
             ports_list: List[Dict[str, Any]] = []
             try:
@@ -637,9 +600,9 @@ class WazuhAPIConnector:
                 "resident_unit_detected": "bytes" if res_is_bytes else "kb",
                 "scan_time": latest_scan_time or ((hw.get("scan") or {}).get("time") if isinstance(hw.get("scan"), dict) else None),
                 "top_applications": top_applications,
-                "processes": normalized_procs[:limit],
+                "processes": sorted_procs,
                 "ports": ports_list[:40],
-                "detail": f"Menampilkan {min(limit, len(normalized_procs))} dari {total_processes} proses Syscollector agent {num_id}.",
+                "detail": f"Menampilkan {len(sorted_procs)} dari {total_processes} proses Syscollector agent {num_id}.",
             }
         except Exception as exc:
             err_msg = str(exc).strip().replace("\n", " ")[:150]

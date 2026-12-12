@@ -1660,9 +1660,12 @@ UEBA_HOST_ROLE="wazuh_manager"
 
           <!-- Layer 1A: Backend FastAPI Host (psutil) -->
           <div class="space-y-3">
-            <div class="flex items-center justify-between">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 class="text-sm font-bold uppercase tracking-wider text-slate-500">Layer 1A · Node Backend UEBA (<span class="mono">psutil</span> Real-Time)</h2>
-              <span id="res-local-host-label" class="mono text-xs text-slate-500">--</span>
+              <div class="flex items-center gap-3">
+                <span id="res-local-host-label" class="mono text-xs text-slate-500">--</span>
+                <button id="btn-open-local-proc" type="button" class="btn btn-sm py-1 px-2.5 text-[11.5px] text-blue-700 border-blue-200 bg-blue-50/70 hover:bg-blue-100">Lihat Proses Manager →</button>
+              </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               <div class="kpi-card">
@@ -2146,7 +2149,7 @@ UEBA_HOST_ROLE="wazuh_manager"
       </div>
 
       <div class="px-4 sm:px-6 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0 text-[11.5px] text-slate-500">
-        <span>Data ditarik read-only dari Wazuh Manager API (<span class="mono">:55000/syscollector/&lt;id&gt;/processes</span>) · klik nama aplikasi untuk melihat daftar PID.</span>
+        <span id="sysproc-source-note">Data ditarik read-only dari Wazuh Manager API (<span class="mono">:55000/syscollector/&lt;id&gt;/processes</span>) · klik nama aplikasi untuk melihat daftar PID.</span>
         <button id="btn-close-sysproc" type="button" class="btn btn-sm">Tutup</button>
       </div>
     </div>
@@ -2159,6 +2162,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.8.1-syscollector-5m-proc"></script>
+  <script src="./app.js?v=3.8.2-manager-layer2-proc"></script>
 </body>
 </html>

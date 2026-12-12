@@ -134,6 +134,7 @@ from backend.system_settings_service import (
     SECRET_ENV_ALLOWLIST,
     build_settings_overview,
     collect_local_host_metrics,
+    collect_local_host_processes,
     evaluate_resource_alerts,
     get_env_key_inventory,
     is_public_read_only_locked,
@@ -1792,3 +1793,12 @@ def get_syscollector_agent_processes(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/system/local/processes", dependencies=[Depends(verify_soc_read)])
+def get_local_host_processes_endpoint(
+    limit: int = Query(default=40, ge=5, le=100),
+    sort_by: Literal["resident", "cpu_time", "vm_size"] = Query(default="resident"),
+):
+    """Layer-1A/Layer-2 Drill-down: Mengambil daftar proses & port VPS manager/backend via psutil real-time."""
+    return collect_local_host_processes(limit=limit, sort_by=sort_by)

@@ -604,6 +604,212 @@ def collect_local_host_metrics(
     }
 
 
+def summarize_process_inventory(
+    normalized_procs: List[Dict[str, Any]],
+    ram_total_mb: Optional[float],
+    limit: int = 35,
+    sort_by: str = "resident",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], float]:
+    """Mengelompokkan dan mengurutkan daftar proses endpoint/VPS menurut pemakaian RAM atau CPU."""
+    app_buckets: Dict[str, Dict[str, Any]] = {}
+    tracked_ram_mb = 0.0
+
+    for row in normalized_procs:
+        resident_mb = float(row.get("resident_mb") or 0.0)
+        vm_size_mb = float(row.get("vm_size_mb") or 0.0)
+        cpu_ticks = int(row.get("cpu_ticks") or 0)
+        cpu_pct = row.get("cpu_percent")
+        tracked_ram_mb += resident_mb
+        proc_name = str(row.get("name") or f"pid_{row.get('pid', '?')}").strip()
+        cmd = str(row.get("cmd") or "").strip()
+        user = str(row.get("user") or "").strip()
+
+        app_key = proc_name.lower()
+        grp = app_buckets.get(app_key)
+        if grp is None:
+            grp = {
+                "name": proc_name,
+                "instances": 0,
+                "total_resident_mb": 0.0,
+                "total_vm_size_mb": 0.0,
+                "total_cpu_ticks": 0,
+                "total_cpu_percent": 0.0 if cpu_pct is not None else None,
+                "users": [],
+                "sample_cmd": cmd[:240],
+            }
+            app_buckets[app_key] = grp
+        grp["instances"] += 1
+        grp["total_resident_mb"] = round(grp["total_resident_mb"] + resident_mb, 1)
+        grp["total_vm_size_mb"] = round(grp["total_vm_size_mb"] + vm_size_mb, 1)
+        grp["total_cpu_ticks"] += cpu_ticks
+        if cpu_pct is not None:
+            grp["total_cpu_percent"] = round(float(grp["total_cpu_percent"] or 0.0) + float(cpu_pct), 1)
+        if user and user not in grp["users"]:
+            grp["users"].append(user)
+        if not grp["sample_cmd"] and cmd:
+            grp["sample_cmd"] = cmd[:240]
+
+    def _proc_sort_key(r: Dict[str, Any]) -> Tuple[Any, ...]:
+        if sort_by == "cpu_time":
+            return (float(r.get("cpu_percent") or 0.0), int(r.get("cpu_ticks") or 0), float(r.get("resident_mb") or 0.0))
+        if sort_by == "vm_size":
+            return (float(r.get("vm_size_mb") or 0.0), float(r.get("resident_mb") or 0.0))
+        return (float(r.get("resident_mb") or 0.0), float(r.get("cpu_percent") or 0.0), int(r.get("cpu_ticks") or 0))
+
+    def _app_sort_key(g: Dict[str, Any]) -> Tuple[Any, ...]:
+        if sort_by == "cpu_time":
+            return (float(g.get("total_cpu_percent") or 0.0), int(g.get("total_cpu_ticks") or 0), float(g.get("total_resident_mb") or 0.0))
+        if sort_by == "vm_size":
+            return (float(g.get("total_vm_size_mb") or 0.0), float(g.get("total_resident_mb") or 0.0))
+        return (float(g.get("total_resident_mb") or 0.0), float(g.get("total_cpu_percent") or 0.0), int(g.get("total_cpu_ticks") or 0))
+
+    sorted_procs = sorted(normalized_procs, key=_proc_sort_key, reverse=True)[:limit]
+    top_apps: List[Dict[str, Any]] = []
+    for grp in sorted(app_buckets.values(), key=_app_sort_key, reverse=True)[:limit]:
+        tot_res = grp["total_resident_mb"]
+        grp["total_ram_percent_host"] = (
+            round(min(100.0, (tot_res / ram_total_mb) * 100.0), 2)
+            if ram_total_mb and ram_total_mb > 0
+            else None
+        )
+        top_apps.append(grp)
+
+    return sorted_procs, top_apps, round(tracked_ram_mb, 1)
+
+
+def collect_local_host_processes(
+    limit: int = 40,
+    sort_by: str = "resident",
+) -> Dict[str, Any]:
+    """Mengambil proses & port aktif VPS manager/backend memakai psutil secara real-time."""
+    host_name = socket.gethostname()
+    os_family = platform.system().lower()
+    ram_total_mb: Optional[float] = None
+    ram_used_mb: Optional[float] = None
+    ram_pct: Optional[float] = None
+    cpu_cores = int(os.cpu_count() or 1)
+    normalized_procs: List[Dict[str, Any]] = []
+    ports_list: List[Dict[str, Any]] = []
+
+    if psutil is not None:
+        vm = psutil.virtual_memory()
+        ram_total_mb = round(vm.total / (1024 * 1024), 1)
+        ram_used_mb = round(vm.used / (1024 * 1024), 1)
+        ram_pct = round(float(vm.percent), 1)
+        cpu_cores = int(psutil.cpu_count(logical=True) or cpu_cores)
+
+        procs_pass1 = []
+        for p in psutil.process_iter(["pid"]):
+            try:
+                p.cpu_percent(None)
+                procs_pass1.append(p)
+            except Exception:
+                continue
+        time.sleep(0.12)
+
+        for p in procs_pass1:
+            try:
+                with p.oneshot():
+                    info = p.as_dict(attrs=["pid", "ppid", "name", "username", "status", "memory_info", "cpu_times", "cmdline"])
+                    cpu_pct = round(float(p.cpu_percent(None)), 1)
+            except Exception:
+                continue
+
+            mem_info = info.get("memory_info")
+            rss_mb = round(float(getattr(mem_info, "rss", 0) or 0) / (1024 * 1024), 1)
+            vms_mb = round(float(getattr(mem_info, "vms", 0) or 0) / (1024 * 1024), 1)
+            ctimes = info.get("cpu_times")
+            utime_ticks = int(round(float(getattr(ctimes, "user", 0) or 0) * 100))
+            stime_ticks = int(round(float(getattr(ctimes, "system", 0) or 0) * 100))
+            cmdline = info.get("cmdline") or []
+            cmd_str = " ".join(str(part) for part in cmdline).strip() if isinstance(cmdline, list) else str(cmdline or "")
+            proc_name = str(info.get("name") or "").strip() or f"pid_{info.get('pid', '?')}"
+            ram_pct_host = round(min(100.0, (rss_mb / ram_total_mb) * 100.0), 2) if ram_total_mb and ram_total_mb > 0 else None
+            normalized_procs.append(
+                {
+                    "pid": str(info.get("pid") or ""),
+                    "ppid": str(info.get("ppid") or ""),
+                    "name": proc_name,
+                    "user": str(info.get("username") or "").strip(),
+                    "state": str(info.get("status") or "").strip(),
+                    "resident_mb": rss_mb,
+                    "vm_size_mb": vms_mb,
+                    "ram_percent_host": ram_pct_host,
+                    "utime": utime_ticks,
+                    "stime": stime_ticks,
+                    "cpu_ticks": utime_ticks + stime_ticks,
+                    "cpu_percent": cpu_pct,
+                    "cmd": (cmd_str or proc_name)[:300],
+                }
+            )
+
+        pid_names = {row["pid"]: row["name"] for row in normalized_procs}
+        try:
+            seen_ports = set()
+            for conn in psutil.net_connections(kind="inet"):
+                laddr = getattr(conn, "laddr", None)
+                if not laddr:
+                    continue
+                ip_val = str(getattr(laddr, "ip", "") or "*")
+                port_val = int(getattr(laddr, "port", 0) or 0)
+                st_val = str(getattr(conn, "status", "") or "").upper()
+                if st_val != "LISTEN":
+                    continue
+                proto = "TCP" if conn.type == socket.SOCK_STREAM else "UDP"
+                pid_str = str(conn.pid or "")
+                key = (proto, ip_val, port_val, pid_str)
+                if key in seen_ports:
+                    continue
+                seen_ports.add(key)
+                ports_list.append(
+                    {
+                        "protocol": proto,
+                        "local_ip": ip_val,
+                        "local_port": port_val,
+                        "state": "LISTENING",
+                        "process": pid_names.get(pid_str, "-"),
+                        "pid": pid_str,
+                    }
+                )
+            ports_list.sort(key=lambda x: x["local_port"])
+        except Exception:
+            ports_list = []
+
+    sorted_procs, top_apps, tracked_ram_mb = summarize_process_inventory(
+        normalized_procs,
+        ram_total_mb=ram_total_mb,
+        limit=limit,
+        sort_by=sort_by,
+    )
+    return {
+        "configured": True,
+        "connected": True,
+        "source": "psutil_local",
+        "wazuh_numeric_id": "local",
+        "agent": {
+            "wazuh_numeric_id": "local",
+            "agent_name": host_name,
+            "ip_address": "VPS Lokal (Backend + Wazuh Manager)",
+            "wazuh_status": "active",
+            "is_online": True,
+            "os_family": os_family,
+            "cpu_cores": cpu_cores,
+            "ram_total_mb": ram_total_mb,
+            "ram_used_mb": ram_used_mb,
+            "ram_percent": ram_pct,
+        },
+        "sort_by": sort_by,
+        "total_processes": len(normalized_procs),
+        "tracked_processes_ram_mb": tracked_ram_mb,
+        "resident_unit_detected": "psutil",
+        "scan_time": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "top_applications": top_apps,
+        "processes": sorted_procs,
+        "ports": ports_list[:50],
+        "detail": f"Menampilkan {len(sorted_procs)} dari {len(normalized_procs)} proses aktif VPS {host_name} via psutil.",
+    }
+
+
 def _parse_iso_age_seconds(iso_text: Optional[str]) -> Optional[int]:
     if not iso_text:
         return None

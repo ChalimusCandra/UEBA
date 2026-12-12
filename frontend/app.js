@@ -4165,6 +4165,7 @@ async function loadSystemResources(silent = false) {
 
     renderResourceAlerts(data.alerts || []);
     const l1 = data.layer_1 || {};
+    lastLocalBackendMeta = l1.local_backend || null;
     renderLocalBackendMetrics(l1.local_backend || {});
     renderWazuhObservability(l1.wazuh_observability || {});
     const l2 = data.layer_2 || {};
@@ -4220,7 +4221,9 @@ function renderLocalBackendMetrics(m) {
 }
 
 let lastSyscollectorAgents = [];
+let lastLocalBackendMeta = null;
 let activeSyscollectorAgentId = null;
+let activeProcInspectorTarget = null;
 let activeSyscollectorTab = "apps";
 let activeSyscollectorData = null;
 
@@ -4295,6 +4298,7 @@ function renderWazuhObservability(obs) {
 
 function closeSyscollectorProcModal() {
   activeSyscollectorAgentId = null;
+  activeProcInspectorTarget = null;
   const modal = document.getElementById("modal-syscollector-proc");
   if (modal) {
     modal.classList.add("hidden");
@@ -4393,7 +4397,9 @@ function renderSyscollectorProcBody() {
                   <div class="text-[11px] text-slate-500">${pct} RAM</div>
                 </td>
                 <td class="text-right mono text-xs text-slate-600">${Number(p.vm_size_mb || 0).toFixed(1)} MB</td>
-                <td class="text-right mono text-xs text-slate-700" title="utime=${p.utime}, stime=${p.stime}">${Number(p.cpu_ticks || 0).toLocaleString("id-ID")} ticks</td>
+                <td class="text-right mono text-xs text-slate-700" title="utime=${p.utime}, stime=${p.stime}">
+                  ${p.cpu_percent !== null && p.cpu_percent !== undefined ? `<span class="font-semibold text-slate-900">${Number(p.cpu_percent).toFixed(1)}%</span> <span class="text-slate-400">(${Number(p.cpu_ticks || 0).toLocaleString("id-ID")}t)</span>` : `${Number(p.cpu_ticks || 0).toLocaleString("id-ID")} ticks`}
+                </td>
               </tr>
             `;
           }).join("")}
@@ -4440,7 +4446,9 @@ function renderSyscollectorProcBody() {
                 </div>
               </td>
               <td class="text-right mono text-xs text-slate-600">${Number(g.total_vm_size_mb || 0).toFixed(1)} MB</td>
-              <td class="text-right mono text-xs text-slate-700">${Number(g.total_cpu_ticks || 0).toLocaleString("id-ID")} ticks</td>
+              <td class="text-right mono text-xs text-slate-700">
+                ${g.total_cpu_percent !== null && g.total_cpu_percent !== undefined ? `<span class="font-semibold text-slate-900">${Number(g.total_cpu_percent).toFixed(1)}%</span> <span class="text-slate-400">(${Number(g.total_cpu_ticks || 0).toLocaleString("id-ID")}t)</span>` : `${Number(g.total_cpu_ticks || 0).toLocaleString("id-ID")} ticks`}
+              </td>
             </tr>
           `;
         }).join("")}
@@ -4449,12 +4457,14 @@ function renderSyscollectorProcBody() {
   `;
 }
 
-async function openSyscollectorProcModal(wazuhNumericId) {
-  const numId = String(wazuhNumericId || "").trim();
-  if (!numId) return;
-  const isSwitchingAgent = numId !== activeSyscollectorAgentId;
-  activeSyscollectorAgentId = numId;
-  if (isSwitchingAgent) {
+async function openProcessInspectorModal(target) {
+  if (!target || !target.mode) return;
+  const targetKey = target.mode === "local" ? "local" : `sys:${String(target.numId || "").trim()}`;
+  const isSwitchingTarget = targetKey !== activeSyscollectorAgentId;
+  activeSyscollectorAgentId = targetKey;
+  activeProcInspectorTarget = target;
+
+  if (isSwitchingTarget) {
     activeSyscollectorData = null;
     const searchEl = document.getElementById("sysproc-search");
     if (searchEl) searchEl.value = "";
@@ -4466,7 +4476,11 @@ async function openSyscollectorProcModal(wazuhNumericId) {
     if (sortEl) sortEl.classList.remove("hidden");
   }
 
-  const cached = lastSyscollectorAgents.find(a => String(a.wazuh_numeric_id) === numId) || {};
+  const isLocal = target.mode === "local";
+  const cached = isLocal
+    ? (lastLocalBackendMeta || {})
+    : (lastSyscollectorAgents.find(a => String(a.wazuh_numeric_id) === String(target.numId || "")) || {});
+
   const modal = document.getElementById("modal-syscollector-proc");
   const titleEl = document.getElementById("sysproc-title");
   const subEl = document.getElementById("sysproc-subtitle");
@@ -4474,17 +4488,34 @@ async function openSyscollectorProcModal(wazuhNumericId) {
   const bannerEl = document.getElementById("sysproc-banner");
   const summaryEl = document.getElementById("sysproc-summary");
   const bodyEl = document.getElementById("sysproc-body");
+  const noteEl = document.getElementById("sysproc-source-note");
 
-  if (titleEl) titleEl.textContent = `${cached.agent_name || `Agent ${numId}`} · Sumber Pemakaian Resource`;
-  if (subEl) subEl.textContent = `ID ${numId} · ${cached.ip_address || "--"} · ${cached.os_label || cached.os_family || "--"}`;
+  const initialName = isLocal
+    ? (target.hostLabel || cached.host_name || "manager")
+    : (cached.agent_name || `Agent ${target.numId}`);
+  if (titleEl) titleEl.textContent = `${initialName} · Sumber Pemakaian Resource`;
+  if (subEl) {
+    subEl.textContent = isLocal
+      ? `Node Lokal (psutil real-time) · ${cached.platform_release || "--"}`
+      : `ID ${target.numId} · ${cached.ip_address || "--"} · ${cached.os_label || cached.os_family || "--"}`;
+  }
   if (badgeEl) {
-    const on = Boolean(cached.is_online);
+    const on = isLocal ? true : Boolean(cached.is_online);
     badgeEl.textContent = on ? "ON" : "OFF";
     badgeEl.className = on ? "sev sev-normal" : "sev border-slate-200 bg-slate-100 text-slate-500";
   }
-  if (bannerEl) bannerEl.classList.add("hidden");
-  if (summaryEl) summaryEl.textContent = "Menarik daftar proses dari Wazuh Syscollector (:55000)...";
-  if (bodyEl) bodyEl.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Memuat proses &amp; port endpoint...</div>`;
+  if (bannerEl) bannerEl.className = "hidden";
+  if (summaryEl) {
+    summaryEl.textContent = isLocal
+      ? "Mengambil metrik proses & port real-time VPS via psutil..."
+      : "Menarik daftar proses dari Wazuh Syscollector (:55000)...";
+  }
+  if (noteEl) {
+    noteEl.innerHTML = isLocal
+      ? `Data ditarik read-only langsung dari host VPS (<span class="mono">psutil real-time · /api/v1/system/local/processes</span>) · klik nama aplikasi untuk melihat daftar PID.`
+      : `Data ditarik read-only dari Wazuh Manager API (<span class="mono">:55000/syscollector/&lt;id&gt;/processes</span>) · klik nama aplikasi untuk melihat daftar PID.`;
+  }
+  if (bodyEl) bodyEl.innerHTML = `<div class="p-8 text-center text-sm text-slate-500">Memuat proses &amp; port host...</div>`;
 
   if (modal) {
     modal.classList.remove("hidden");
@@ -4493,18 +4524,23 @@ async function openSyscollectorProcModal(wazuhNumericId) {
 
   try {
     const sortBy = document.getElementById("sysproc-sort")?.value || "resident";
-    const res = await apiFetch(`${API_BASE}/system/syscollector/${encodeURIComponent(numId)}/processes?limit=40&sort_by=${encodeURIComponent(sortBy)}`);
+    const url = isLocal
+      ? `${API_BASE}/system/local/processes?limit=40&sort_by=${encodeURIComponent(sortBy)}`
+      : `${API_BASE}/system/syscollector/${encodeURIComponent(String(target.numId || ""))}/processes?limit=40&sort_by=${encodeURIComponent(sortBy)}`;
+    const res = await apiFetch(url);
     const data = await res.json();
     if (!res.ok) throw new Error(formatSystemEndpointError(res, data));
-    if (activeSyscollectorAgentId !== numId) return;
+    if (activeSyscollectorAgentId !== targetKey) return;
 
     activeSyscollectorData = data;
     const ag = data.agent || {};
-    const on = ag.is_online !== undefined ? Boolean(ag.is_online) : Boolean(cached.is_online);
-    if (titleEl) titleEl.textContent = `${ag.agent_name || cached.agent_name || `Agent ${numId}`} · Sumber Pemakaian Resource`;
+    const on = isLocal ? true : (ag.is_online !== undefined ? Boolean(ag.is_online) : Boolean(cached.is_online));
+    if (titleEl) titleEl.textContent = `${ag.agent_name || initialName} · Sumber Pemakaian Resource`;
     if (subEl) {
       const scanTxt = data.scan_time ? `Snapshot: ${formatCompactTime(data.scan_time)}` : "Snapshot: --";
-      subEl.textContent = `ID ${numId} · ${ag.ip_address || cached.ip_address || "--"} · ${cached.os_label || ag.os_family || "--"} · ${scanTxt}`;
+      subEl.textContent = isLocal
+        ? `VPS Manager (${ag.cpu_cores || "--"} Core · psutil real-time) · ${scanTxt}`
+        : `ID ${target.numId} · ${ag.ip_address || cached.ip_address || "--"} · ${cached.os_label || ag.os_family || "--"} · ${scanTxt}`;
     }
     if (badgeEl) {
       badgeEl.textContent = on ? "ON" : "OFF";
@@ -4522,15 +4558,24 @@ async function openSyscollectorProcModal(wazuhNumericId) {
       const totalRam = ag.ram_total_mb ? `${Math.round(ag.ram_used_mb || 0)} / ${Math.round(ag.ram_total_mb)} MB (${Number(ag.ram_percent || 0).toFixed(0)}%)` : "--";
       summaryEl.innerHTML = `
         <span><strong>${Number(data.total_processes || 0)}</strong> proses aktif terlacak · Total RSS daftar: <span class="mono font-semibold">${Number(data.tracked_processes_ram_mb || 0).toFixed(1)} MB</span> · RAM Host: <span class="mono">${escapeHtml(totalRam)}</span></span>
-        <span class="mono text-[11px] text-slate-500">${Number((data.ports || []).length)} port · unit RSS=${escapeHtml(String(data.resident_unit_detected || "kb").toUpperCase())}</span>
+        <span class="mono text-[11px] text-slate-500">${Number((data.ports || []).length)} port · sumber=${escapeHtml(String(data.resident_unit_detected || "kb").toUpperCase())}</span>
       `;
     }
     renderSyscollectorProcBody();
   } catch (err) {
     activeSyscollectorData = { connected: false, detail: err.message };
-    if (summaryEl) summaryEl.textContent = "Gagal mengambil rincian proses Syscollector.";
+    if (summaryEl) summaryEl.textContent = "Gagal mengambil rincian proses resource.";
     renderSyscollectorProcBody();
   }
+}
+
+function openSyscollectorProcModal(wazuhNumericId) {
+  const numId = String(wazuhNumericId || "").trim();
+  if (numId) openProcessInspectorModal({ mode: "syscollector", numId });
+}
+
+function openLocalManagerProcModal(hostLabel) {
+  openProcessInspectorModal({ mode: "local", hostLabel: hostLabel || lastLocalBackendMeta?.host_name || "manager" });
 }
 
 function renderHeartbeatHosts(hosts, selectedHost) {
@@ -4580,8 +4625,17 @@ function renderHeartbeatHosts(hosts, selectedHost) {
            <span>alerts.json: ${h.alerts_size_mb ?? "-"} MB</span>
          </div>`
       : "";
+    const matchedSys = lastSyscollectorAgents.find(a =>
+      String(a.wazuh_numeric_id) === String(h.agent_id || "") ||
+      String(a.agent_name || "").toLowerCase() === String(h.host_name || "").toLowerCase()
+    );
+    const isLocalHost = ["wazuh_manager", "ueba_backend"].includes(String(h.host_role || "").toLowerCase()) ||
+      (lastLocalBackendMeta?.host_name && String(h.host_name || "").toLowerCase() === String(lastLocalBackendMeta.host_name).toLowerCase());
+    const actionLabel = isLocalHost
+      ? "Lihat Proses Manager (psutil) →"
+      : (matchedSys ? "Lihat Proses Syscollector →" : "Cek Sumber Proses →");
     return `
-      <div class="panel p-6 space-y-4">
+      <div class="panel p-6 space-y-4 cursor-pointer hover:border-blue-300 hover:shadow-md transition-all" data-hb-host="${escapeHtml(h.host_name)}" data-hb-role="${escapeHtml(h.host_role || "")}" data-hb-agent="${escapeHtml(h.agent_id || "")}" title="Klik untuk melihat proses & penggunaan resource">
         <div class="flex items-start justify-between gap-3">
           <div>
             <div class="text-base font-bold text-slate-900 mono">${escapeHtml(h.host_name)}</div>
@@ -4596,6 +4650,10 @@ function renderHeartbeatHosts(hosts, selectedHost) {
           ${barRow("Disk (/)", h.disk_percent, h.disk_total_gb ? `${Number(h.disk_used_gb || 0).toFixed(1)}/${Number(h.disk_total_gb).toFixed(1)} GB` : "")}
         </div>
         ${logsMeta}
+        <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-blue-700">
+          <span>${isLocalHost ? "Sumber: psutil Real-Time VPS" : "Sumber: Inventaris Endpoint"}</span>
+          <span>${actionLabel}</span>
+        </div>
       </div>
     `;
   }).join("");
@@ -4651,11 +4709,39 @@ function bindResourcesHandlers() {
     document.getElementById("heartbeat-guide-card")?.classList.toggle("hidden");
   });
 
+  document.getElementById("btn-open-local-proc")?.addEventListener("click", () => {
+    openLocalManagerProcModal();
+  });
+
   document.getElementById("tbody-syscollector")?.addEventListener("click", e => {
     const trigger = e.target.closest("[data-syscollector-id]");
     if (!trigger) return;
     const id = trigger.getAttribute("data-syscollector-id");
     if (id) openSyscollectorProcModal(id);
+  });
+
+  document.getElementById("heartbeat-hosts-grid")?.addEventListener("click", e => {
+    const card = e.target.closest("[data-hb-host]");
+    if (!card) return;
+    const hostName = card.getAttribute("data-hb-host") || "";
+    const hostRole = (card.getAttribute("data-hb-role") || "").toLowerCase();
+    const hbAgentId = card.getAttribute("data-hb-agent") || "";
+
+    const isLocalHost = ["wazuh_manager", "ueba_backend"].includes(hostRole) ||
+      (lastLocalBackendMeta?.host_name && hostName.toLowerCase() === String(lastLocalBackendMeta.host_name).toLowerCase());
+    if (isLocalHost) {
+      openLocalManagerProcModal(hostName);
+      return;
+    }
+    const matchedSys = lastSyscollectorAgents.find(a =>
+      (hbAgentId && String(a.wazuh_numeric_id) === String(hbAgentId)) ||
+      String(a.agent_name || "").toLowerCase() === hostName.toLowerCase()
+    );
+    if (matchedSys?.wazuh_numeric_id) {
+      openSyscollectorProcModal(matchedSys.wazuh_numeric_id);
+      return;
+    }
+    showToast(`Host '${hostName}' belum terhubung ke ID Syscollector (:55000). Buka baris endpoint pada tabel Layer 1B di atas untuk melihat daftar prosesnya.`, "info");
   });
 
   document.getElementById("btn-close-sysproc")?.addEventListener("click", closeSyscollectorProcModal);
@@ -4671,10 +4757,10 @@ function bindResourcesHandlers() {
   });
 
   document.getElementById("sysproc-sort")?.addEventListener("change", () => {
-    if (activeSyscollectorAgentId) openSyscollectorProcModal(activeSyscollectorAgentId);
+    if (activeProcInspectorTarget) openProcessInspectorModal(activeProcInspectorTarget);
   });
   document.getElementById("btn-refresh-sysproc")?.addEventListener("click", () => {
-    if (activeSyscollectorAgentId) openSyscollectorProcModal(activeSyscollectorAgentId);
+    if (activeProcInspectorTarget) openProcessInspectorModal(activeProcInspectorTarget);
   });
   document.getElementById("sysproc-search")?.addEventListener("input", renderSyscollectorProcBody);
 
