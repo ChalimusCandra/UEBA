@@ -48,6 +48,16 @@ DEFAULT_VPS_USER = "ubuntu"
 DEFAULT_REMOTE_ARCHIVE = "/var/ossec/logs/archives/archives.json"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 UNAUTHENTICATED_USER = "__unauthenticated_ssh__"
+UNAUTHENTICATED_WIN_USER = "__unauthenticated_win__"
+
+# Fallback akun simulasi standar Windows UEBA v3.0 (selaras DEFAULT_LINUX_UID_MAP)
+DEFAULT_WINDOWS_LAB_USERS: Set[str] = {
+    "user_01",
+    "user_02",
+    "user_03",
+    "user_04",
+    "user_05",
+}
 
 # Fallback UID akun simulasi standar LIN-AZURE-01 bila log session-open sudah terotasi
 DEFAULT_LINUX_UID_MAP: Dict[str, str] = {
@@ -1054,6 +1064,7 @@ class CrossOSCollector:
             "cursor": {"source": "", "inode": None, "byte_offset": 0},
             "uid_maps": {},
             "win_sid_maps": {},
+            "known_win_users": {},
             "entity_profiles": {},
             "open_buckets": {},
             "open_bucket_meta": {},
@@ -1479,17 +1490,39 @@ class CrossOSCollector:
         user_id = normalize_win_user(raw_u)
         ts = dt_local.timestamp()
 
+        if eid == "4625":
+            if not user_id or user_id in self.exclude_users:
+                return ""
+            sub_status = str(ev.get("subStatus") or "").strip().lower()
+            sid_users = {
+                normalize_win_user(u)
+                for u in self.state.get("win_sid_maps", {}).get(agent_id, {}).values()
+            }
+            known_from_state = {
+                normalize_win_user(u)
+                for u in self.state.get("known_win_users", {}).get(agent_id, [])
+            }
+            known_win_accounts = (DEFAULT_WINDOWS_LAB_USERS | sid_users | known_from_state) - {""}
+            if sub_status == "0xc0000064" or user_id not in known_win_accounts:
+                if UNAUTHENTICATED_WIN_USER in self.exclude_users:
+                    return ""
+                return UNAUTHENTICATED_WIN_USER
+            return user_id
+
         if user_id and user_id not in self.exclude_users:
-            if eid != "4625":
-                if raw_sid.startswith("S-1-5-21-"):
-                    self.state.setdefault("win_sid_maps", {}).setdefault(agent_id, {})[raw_sid] = user_id
-                self._track_win_pid(
-                    agent_id,
-                    ev.get("processId") or ev.get("newProcessId") or sys_meta.get("executionProcessID") or sys_meta.get("processID"),
-                    user_id,
-                    ts,
-                )
-                self._last_win_user_by_agent[agent_id] = (user_id, ts)
+            if raw_sid.startswith("S-1-5-21-"):
+                self.state.setdefault("win_sid_maps", {}).setdefault(agent_id, {})[raw_sid] = user_id
+            if eid in {"4624", "4672", "4688", "1"}:
+                known_win = self.state.setdefault("known_win_users", {}).setdefault(agent_id, [])
+                if user_id not in known_win and len(known_win) < 500:
+                    known_win.append(user_id)
+            self._track_win_pid(
+                agent_id,
+                ev.get("processId") or ev.get("newProcessId") or sys_meta.get("executionProcessID") or sys_meta.get("processID"),
+                user_id,
+                ts,
+            )
+            self._last_win_user_by_agent[agent_id] = (user_id, ts)
             return user_id
 
         if eid == "4104":
@@ -1514,7 +1547,11 @@ class CrossOSCollector:
             win_hour = dt_local.replace(minute=0, second=0, microsecond=0).isoformat()
             for bucket in reversed(list(self.open_buckets.values())):
                 if bucket.agent_id == agent_id and bucket.os_type == "windows" and bucket.window_start == win_hour:
-                    if bucket.user_id and bucket.user_id not in self.exclude_users:
+                    if (
+                        bucket.user_id
+                        and bucket.user_id not in self.exclude_users
+                        and bucket.user_id not in {UNAUTHENTICATED_USER, UNAUTHENTICATED_WIN_USER}
+                    ):
                         return bucket.user_id
             last_entry = self._last_win_user_by_agent.get(agent_id)
             if last_entry and abs(ts - last_entry[1]) <= 21600.0 and last_entry[0] not in self.exclude_users:
@@ -1644,7 +1681,15 @@ class CrossOSCollector:
             src_ip = str(ev.get("ipAddress") or "-").strip()
             if src_ip not in _LOOPBACK_IPS:
                 bucket.add_unique(bucket.source_ips, src_ip)
-            bucket.add_command_sample(f"EID 4625 Failed Logon from {src_ip}", self.scrubbers, priority=True)
+            if user_id == UNAUTHENTICATED_WIN_USER:
+                attempted_u = normalize_win_user(ev.get("targetUserName") or ev.get("subjectUserName"))
+                bucket.add_command_sample(
+                    f"EID 4625 Failed Logon ({attempted_u or 'unknown'}) from {src_ip}",
+                    self.scrubbers,
+                    priority=True,
+                )
+            else:
+                bucket.add_command_sample(f"EID 4625 Failed Logon from {src_ip}", self.scrubbers, priority=True)
             return
 
         if eid == "4648":
@@ -2139,11 +2184,15 @@ class CrossOSCollector:
         if scope == "full_seed":
             self.open_buckets.clear()
             self.state["entity_profiles"] = {}
+            self.state["win_sid_maps"] = {}
+            self.state["known_win_users"] = {}
             self.state["open_bucket_meta"] = {}
             self.state["closed_windows"] = []
         elif scope == "agent_specific" and target_agent:
             for bkey in [k for k, b in self.open_buckets.items() if b.agent_id == target_agent]:
                 self.open_buckets.pop(bkey, None)
+            self.state.get("win_sid_maps", {}).pop(target_agent, None)
+            self.state.get("known_win_users", {}).pop(target_agent, None)
             profiles = self.state.get("entity_profiles", {})
             for ekey in [k for k in profiles.keys() if k.startswith(f"{target_agent}::")]:
                 profiles.pop(ekey, None)

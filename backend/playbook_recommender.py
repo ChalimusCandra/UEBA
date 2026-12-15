@@ -109,7 +109,7 @@ def build_response_playbook(
         return None
 
     raw_user = str(user_id or "").strip().lower()
-    is_unauthenticated = raw_user == "__unauthenticated_ssh__"
+    is_unauthenticated = raw_user in {"__unauthenticated_ssh__", "__unauthenticated_win__"}
     safe_user = _sanitize_identifier(user_id, "<USER_TARGET>")
     safe_agent = _sanitize_identifier(agent_id, "<HOST_AGENT>")
     safe_ip = _extract_primary_source_ip(forensic_evidence)
