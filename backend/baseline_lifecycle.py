@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from backend.database import DB_PATH, _db_lock, get_connection
+from backend.rules_registry import rules_registry
 
 CRITICAL_WAZUH_RULES = {
     "5404", "5405", "5551", "5712", "5763",
@@ -29,12 +30,13 @@ def evaluate_sanitization_gate(
     severity_level: str,
     mitre_techniques: List[Dict[str, Any]],
     forensic_dict: Optional[Dict[str, Any]],
+    features_dict: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, List[str]]:
     """
     Context-Aware Sanitization Gate:
     Memblokir jendela mencurigakan agar tidak masuk ke perhitungan baseline (anti-poisoning).
     Karena pemeta MITRE bersifat kontekstual (Tahap 0), aktivitas normal seperti backup tar standar
-    atau curl -I tidak memicu teknik MITRE sehingga tidak terkarantina palsu.
+    atau curl -I serta 1x salah ketik password (60122 di bawah ambang brute force) tidak memicu karantina palsu.
     """
     reasons: List[str] = []
     if mitre_techniques:
@@ -49,11 +51,30 @@ def evaluate_sanitization_gate(
         reasons.append(f"ELEVATED_RISK({sev}:{ensemble_score:.2f})")
 
     fe = forensic_dict or {}
+    feats = features_dict or {}
+    policies = rules_registry.get_policies()
+    bf_threshold = float(policies.get("failed_count_brute_force_threshold", 3))
+    auth_ctx = fe.get("auth_context") if isinstance(fe.get("auth_context"), dict) else {}
+    failed_val = float(
+        feats.get(
+            "failed_logon_count",
+            feats.get("failed_auth_count", feats.get("failed_count", auth_ctx.get("failed_logons", 0))),
+        )
+        or 0
+    )
+    has_failed_context = bool(feats) or ("failed_logons" in auth_ctx)
+
     triggered_rules = [str(r) for r in (fe.get("triggered_wazuh_rules") or [])]
-    matched_critical_rules = [
-        r for r in triggered_rules
-        if any(code in r for code in CRITICAL_WAZUH_RULES)
-    ]
+    matched_critical_rules: List[str] = []
+    for r in triggered_rules:
+        matched_codes = [code for code in CRITICAL_WAZUH_RULES if code in r]
+        if not matched_codes:
+            continue
+        # 1x-2x salah ketik password (rule 60122) di bawah ambang brute force tidak mengkarantina baseline
+        if matched_codes == ["60122"] and has_failed_context and failed_val < bf_threshold:
+            continue
+        matched_critical_rules.append(r)
+
     if matched_critical_rules:
         reasons.append(f"WAZUH_HIGH_RULE({','.join(matched_critical_rules[:3])})")
 

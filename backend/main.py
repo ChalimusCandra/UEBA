@@ -864,6 +864,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         severity_level=ens_sev,
         mitre_techniques=mitre_techniques,
         forensic_dict=forensic_dict,
+        features_dict=features_dict,
     )
 
     ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")

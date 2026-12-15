@@ -62,16 +62,16 @@
         "admin_cmd_ratio",
         "remote_or_explicit_logon_count",
         "persistence_or_account_mod_count",
-        "encoded_or_lolbin_count",
-        "unseen_process_count",
-        "unique_targets"
+        "encoded_or_lolbin_count"
       ],
       "contextual_amplifier": [
         "total_events",
         "off_hours_events",
         "is_weekend",
         "avg_hour",
-        "logon_count"
+        "logon_count",
+        "unseen_process_count",
+        "unique_targets"
       ],
       "low_impact": [
         "unique_processes",
@@ -106,18 +106,18 @@
         "sensitive_file_access_count",
         "shell_recon_count",
         "archive_transfer_count",
-        "unique_targets",
         "unseen_source_ip_count",
         "persistence_or_account_mod_count",
-        "exec_from_temp_or_obfuscated_count",
-        "unseen_command_count"
+        "exec_from_temp_or_obfuscated_count"
       ],
       "contextual_amplifier": [
         "total_events",
         "off_hours_events",
         "is_weekend",
         "avg_hour",
-        "ssh_logon_count"
+        "ssh_logon_count",
+        "unseen_command_count",
+        "unique_targets"
       ],
       "low_impact": [
         "unique_commands",
@@ -222,121 +222,230 @@
         "technique_id": "T1087",
         "name": "Account Discovery",
         "tactic": "Discovery",
-        "keywords": ["whoami", "net user", "net localgroup", "4798", "4799", "lusrmgr", "quser", "get-acl"]
+        "keywords": ["whoami", "net user", "net localgroup", "4798", "4799", "lusrmgr", "quser", "get-acl"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
+        "falsepositives": ["Skrip inventory/helpdesk sah; disaring via worker allowlist bila relevan"],
+        "blind_spots": ["Enumerasi akun langsung lewat Win32 API/LDAP tanpa binary CLI"]
       },
       {
         "technique_id": "T1560",
         "name": "Archive Collected Data",
         "tactic": "Collection",
-        "keywords": ["tar.exe", "compress-archive", ".zip", ".7z", "rar.exe", "91812", "92039", "sysmon eid 11", "archive staging"]
+        "keywords": ["tar.exe", "compress-archive", ".zip", ".7z", "rar.exe"],
+        "required_any_context": ["\\temp\\", "\\users\\public\\", "\\restricted\\", "staging", "92039", "archive staging", "tar.exe -a -cf", "tar.exe -cf"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "File: File Creation (EID 11)"],
+        "falsepositives": ["Arsip kerja normal ke folder dokumen pribadi atau unduhan browser di \\Downloads\\ tidak memicu tanpa konteks staging"],
+        "blind_spots": ["Enkripsi/pengarsipan custom menggunakan library biner internal tanpa ekstensi arsip umum"]
+      },
+      {
+        "technique_id": "T1560",
+        "name": "Archive Collected Data (Wazuh Staging Alert)",
+        "tactic": "Collection",
+        "keywords": ["91812", "92039", "archive staging"],
+        "data_sources": ["Wazuh Rules 91812/92039", "Sysmon EID 1/11"],
+        "falsepositives": ["Hampir nol pada alur kerja kantor normal karena terikat aturan staging Wazuh"],
+        "blind_spots": ["Aktivitas arsip di host dengan agent offline atau syslog drop"]
       },
       {
         "technique_id": "T1110",
         "name": "Brute Force",
         "tactic": "Credential Access",
-        "keywords": ["4625", "60122", "failed logon", "failed_login", "logon failure"]
+        "keywords": ["hydra", "password spray", "brute force"],
+        "data_sources": ["Logon Session: Logon Failure (Security EID 4625)", "Feature failed_logon_count >= 3"],
+        "falsepositives": ["1x-2x salah ketik sandi (60122/4625) sengaja dikecualikan; baru aktif saat failed_logon_count >= 3"],
+        "blind_spots": ["Password spraying lambat (< 3 kali gagal per jendela 1 jam)"]
       },
       {
         "technique_id": "T1083",
         "name": "File and Directory Discovery",
         "tactic": "Discovery",
-        "keywords": ["4663", "60109", "object access denied", "findstr", "get-childitem", "dir ", "tree ", "snooping"]
+        "keywords": ["4663", "60109", "object access denied", "snooping"],
+        "data_sources": ["File: File Access SACL (Security EID 4656/4663)", "Wazuh Rule 60109"],
+        "falsepositives": ["Indeksasi aplikasi sah ke folder terlarang apabila izin ACL salah konfigurasi"],
+        "blind_spots": ["Folder tanpa SACL FileSystemAuditRule eksplisit"]
+      },
+      {
+        "technique_id": "T1083",
+        "name": "File and Directory Discovery (Sensitive Search)",
+        "tactic": "Discovery",
+        "keywords": ["findstr", "get-childitem", "tree "],
+        "regex_patterns": ["(?:^|\\s)dir(?:\\s|$)"],
+        "required_any_context": ["\\restricted\\", "password", "credential", "secret", "gaji"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
+        "falsepositives": ["Listing folder kerja atau perintah mkdir rutin tanpa target kata kunci sensitif tidak memicu"],
+        "blind_spots": ["Pencarian file melalui GUI Windows Explorer tanpa argumen CLI"]
       },
       {
         "technique_id": "T1059.001",
         "name": "PowerShell / Command Interpreter",
         "tactic": "Execution",
-        "keywords": ["-enc", "-encodedcommand", "frombase64string", "downloadstring", "invoke-expression", "-windowstyle hidden", "mshta", "bitsadmin", "92032"]
+        "keywords": ["frombase64string", "downloadstring", "invoke-expression", "-windowstyle hidden", "mshta", "bitsadmin", "92032"],
+        "regex_patterns": ["(?:^|\\s)-(?:enc|encodedcommand)(?:\\s|$)"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "PowerShell ScriptBlock (EID 4104)"],
+        "falsepositives": ["Parameter PowerShell normal seperti Out-File -Encoding UTF8 dihindari dengan word-boundary regex"],
+        "blind_spots": ["Obfuskasi tingkat string splitting berat di luar cakupan kata kunci"]
       },
       {
         "technique_id": "T1059.001",
         "name": "PowerShell / Command Interpreter (Suspicious Context)",
         "tactic": "Execution",
         "keywords": ["powershell", "cmd.exe"],
-        "required_any_context": ["whoami", "net user", "net localgroup", "schtasks", "reg add", "certutil", "curl.exe", "invoke-webrequest", "bypass", "hidden", "base64", "encoded", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"]
+        "required_any_context": ["whoami", "net user", "net localgroup", "schtasks", "reg add", "certutil", "curl.exe", "invoke-webrequest", "bypass", "hidden", "base64", "encoded", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
+        "falsepositives": ["Skrip otomasi terotorisasi; cmd.exe polos atau mkdir/ping tidak memicu"],
+        "blind_spots": ["Eksekusi skrip interaktif langsung tanpa argumen baris perintah awal"]
       },
       {
         "technique_id": "T1053.005",
         "name": "Scheduled Task/Job",
         "tactic": "Persistence",
-        "keywords": ["schtasks", "at.exe", "4698", "scheduled task recon"]
+        "keywords": ["schtasks", "at.exe", "4698", "scheduled task recon"],
+        "data_sources": ["Scheduled Job: Job Creation (Security EID 4698)", "Process: Process Creation (EID 1/4688)"],
+        "falsepositives": ["Tugas pemeliharaan OS sah atau installer resmi"],
+        "blind_spots": ["Modifikasi tugas via COM TaskScheduler interface tanpa EID 4698"]
       },
       {
         "technique_id": "T1547.001",
         "name": "Boot or Logon Autostart Execution: Registry Run Keys",
         "tactic": "Persistence",
-        "keywords": ["currentversion\\run", "sysmon eid 13", "eid 13", "officesynchelper"]
+        "keywords": ["currentversion\\run", "sysmon eid 13", "eid 13", "officesynchelper"],
+        "data_sources": ["Windows Registry: Registry Key Modification (Sysmon EID 13)"],
+        "falsepositives": ["Updater vendor resmi di Program Files (OneDriveSetup, EdgeUpdate, Teams, Zoom) disaring di Sysmon XML & Collector"],
+        "blind_spots": ["Persistence melalui Registry Hive non-standar di luar daftar Sysmon EID 13"]
       },
       {
         "technique_id": "T1543.003",
         "name": "Create or Modify System Process: Windows Service",
         "tactic": "Persistence",
-        "keywords": ["7045", "sc create", "new-service", "service installed"]
+        "keywords": ["7045", "sc create", "new-service", "service installed"],
+        "data_sources": ["Service: Service Creation (System EID 7045)", "Process: Process Creation (EID 1/4688)"],
+        "falsepositives": ["Pemasangan driver/layanan aplikasi sah oleh administrator"],
+        "blind_spots": ["Modifikasi layanan eksisting tanpa EID 7045 atau CLI sc/New-Service"]
       },
       {
         "technique_id": "T1098",
         "name": "Account Manipulation / Creation",
         "tactic": "Persistence",
-        "keywords": ["4720", "4732", "net localgroup administrators", "user account created"]
+        "keywords": ["4720", "4732", "net localgroup administrators", "user account created"],
+        "data_sources": ["User Account: Account Creation/Modification (Security EID 4720/4732)"],
+        "falsepositives": ["Onboarding akun sah atau perubahan keanggotaan grup oleh admin TI"],
+        "blind_spots": ["Manipulasi akun domain di Active Directory luar host lokal"]
       },
       {
         "technique_id": "T1041",
         "name": "Exfiltration Over C2 Channel",
         "tactic": "Exfiltration",
-        "keywords": ["92041", "/upload", "method post", "suspicious outbound http"]
+        "keywords": ["92041", "/upload", "method post", "suspicious outbound http"],
+        "data_sources": ["Network Traffic: Sysmon EID 3", "Command: CLI Network Execution"],
+        "falsepositives": ["Pengujian endpoint API internal oleh developer bila tidak dikecualikan"],
+        "blind_spots": ["Eksfiltrasi melalui browser GUI atau protokol DNS tunneling berkecepatan sangat rendah"]
       },
       {
         "technique_id": "T1105",
-        "name": "Ingress Tool Transfer / Certutil",
+        "name": "Ingress Tool Transfer (Certutil / Context)",
         "tactic": "Command and Control",
-        "keywords": ["certutil", "-urlcache", "-encode", "bitsadmin /transfer", "92213"]
+        "keywords": ["certutil"],
+        "required_any_context": ["-encode", "-urlcache", "-decode", "-split", "http://", "https://"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
+        "falsepositives": ["Operasi manajemen sertifikat normal tanpa flag -encode/-urlcache/URL tidak memicu"],
+        "blind_spots": ["Transfer payload melalui SMB/UNC share internal tanpa CLI downloader"]
+      },
+      {
+        "technique_id": "T1105",
+        "name": "Ingress Tool Transfer (BITS / Sysmon Alert)",
+        "tactic": "Command and Control",
+        "keywords": ["bitsadmin /transfer", "92213"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rule 92213"],
+        "falsepositives": ["Job BITS admin manual jarang digunakan dalam aktivitas staf biasa"],
+        "blind_spots": ["Transfer file via API COM BackgroundCopyManager tanpa bitsadmin.exe"]
       },
       {
         "technique_id": "T1105",
         "name": "Ingress Tool Transfer (CLI Network)",
         "tactic": "Command and Control",
         "keywords": ["invoke-webrequest", "curl.exe", "wget.exe"],
-        "required_any_context": ["http://", "https://", "-outfile", "-x post", "--data-binary", "--upload-file"]
+        "required_any_context": ["http://", "https://", "-outfile", "-x post", "--data-binary", "--upload-file"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Network Traffic: Sysmon EID 3"],
+        "falsepositives": ["Skrip pemeriksaan API terotorisasi yang memanggil URL eksternal lewat CLI"],
+        "blind_spots": ["Unduhan browser interaktif (dipantau di MOTW EID 15 tanpa memicu T1105 secara otomatis)"]
       },
       {
         "technique_id": "T1082",
         "name": "System Information Discovery",
         "tactic": "Discovery",
-        "keywords": ["systeminfo", "ipconfig", "hostname", "92052", "92036"]
+        "keywords": ["systeminfo", "92052", "92036"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rules 92036/92052"],
+        "falsepositives": ["Audit kesehatan host oleh admin; perintah diagnostik ringan seperti ipconfig/ping dipisahkan"],
+        "blind_spots": ["Query WMI/CIM langsung dari in-memory .NET assembly tanpa proses anak"]
+      },
+      {
+        "technique_id": "T1082",
+        "name": "System Information Discovery (Diagnostic + Recon Context)",
+        "tactic": "Discovery",
+        "keywords": ["ipconfig", "hostname"],
+        "required_any_context": ["whoami", "net user", "net localgroup", "nltest", "systeminfo", "92036", "92052"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
+        "falsepositives": ["Diagnostik jaringan rutin (ipconfig/ping) tanpa rantai recon akun/sistem tidak memicu"],
+        "blind_spots": ["Perintah terpisah di jendela waktu berbeda tanpa signature recon lain"]
       },
       {
         "technique_id": "T1021",
-        "name": "Remote Services / Explicit Credentials",
+        "name": "Remote Services / Lateral Movement",
         "tactic": "Lateral Movement",
-        "keywords": ["net use", "net.exe use", "ipc$", "psexec", "winrm", "4648", "mstsc"]
+        "keywords": ["net use", "net.exe use", "ipc$", "psexec", "winrm", "mstsc"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Logon Session: Network/Remote"],
+        "falsepositives": ["Mapping network share administratif atau RDP terjadwal ke host tertentu"],
+        "blind_spots": ["Pergerakan lateral antar-host melalui protokol kerberos/NTLM non-CLI tanpa log EID 4648"]
+      },
+      {
+        "technique_id": "T1021",
+        "name": "Remote Services / Explicit Credentials (Non-Local 4648)",
+        "tactic": "Lateral Movement",
+        "keywords": [],
+        "regex_patterns": ["eid\\s+4648\\s+explicit\\s+credentials\\s+target=(?!localhost\\b|127\\.0\\.0\\.1\\b|-\\s|$)(?:[a-z0-9_.\\\\-]+)"],
+        "data_sources": ["Logon Session: Explicit Credentials (Security EID 4648)"],
+        "falsepositives": ["Target lokal (localhost, 127.0.0.1, nama host sendiri) dan proses OS sistem disaring agar tidak menimbulkan FP"],
+        "blind_spots": ["Explicit logon non-4648 jika kebijakan audit Logon/Logoff dinonaktifkan"]
       },
       {
         "technique_id": "T1566.001",
         "name": "Phishing: Spearphishing Attachment (Macro/Document Child Execution)",
         "tactic": "Initial Access",
         "keywords": ["winword.exe ->", "excel.exe ->", "powerpnt.exe ->", "outlook.exe ->", "msaccess.exe ->", "acrobat.exe ->", "acrord32.exe ->"],
-        "required_any_context": ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe", "curl.exe"]
+        "required_any_context": ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe", "curl.exe"],
+        "data_sources": ["Process: Parent-Child Lineage (Sysmon EID 1)"],
+        "falsepositives": ["Add-in Office komersial lama yang memanggil cmd/powershell secara internal"],
+        "blind_spots": ["Serangan makro yang hanya menggunakan COM in-process tanpa spawning proses anak"]
       },
       {
         "technique_id": "T1204.002",
         "name": "User Execution: Malicious File (Office/Browser Parent-Child)",
         "tactic": "Execution",
         "keywords": ["suspicious lineage", "msedge.exe ->", "chrome.exe ->", "firefox.exe ->"],
-        "required_any_context": ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe", "curl.exe"]
+        "required_any_context": ["cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "certutil.exe", "bitsadmin.exe", "curl.exe"],
+        "data_sources": ["Process: Parent-Child Lineage (Sysmon EID 1)"],
+        "falsepositives": ["Ekstensi browser/native messaging host spesifik bila memanggil shell anak"],
+        "blind_spots": ["Eksekusi file dari Windows Explorer (explorer.exe -> binary) tanpa riwayat LOLBin/script"]
       },
       {
         "technique_id": "T1059.001",
         "name": "PowerShell Script Block Obfuscation / Download Cradle",
         "tactic": "Execution",
         "keywords": ["eid 4104", "powershell 4104", "scriptblock"],
-        "required_any_context": ["frombase64string", "invoke-expression", "iex ", "iex(", "| iex", "|iex", "; iex", ";iex", "downloadstring", "downloadfile", "net.webclient", "amsiutils", "add-mppreference", "set-mppreference", "-encodedcommand", "start-bitstransfer"]
+        "required_any_context": ["frombase64string", "invoke-expression", "iex ", "iex(", "| iex", "|iex", "; iex", ";iex", "downloadstring", "downloadfile", "net.webclient", "amsiutils", "add-mppreference", "set-mppreference", "-encodedcommand", "start-bitstransfer"],
+        "data_sources": ["Script Execution: PowerShell ScriptBlock (EID 4104)"],
+        "falsepositives": ["Cmdlet normal PowerShell & modul bawaan OS disaring di parser EID 4104"],
+        "blind_spots": ["Downgrade PowerShell v2.0 engine atau nonaktifkannya ScriptBlockLogging"]
       },
       {
         "technique_id": "T1052.001",
         "name": "Exfiltration Over Physical Medium: USB Device",
         "tactic": "Exfiltration",
         "keywords": ["usb_device_connected"],
-        "required_any_context": ["eid 6416", "usbstor", "usb\\", "diskdrive"]
+        "required_any_context": ["eid 6416", "usbstor", "diskdrive", "wpd", "removable"],
+        "data_sources": ["Device Hardware: Plug & Play Event (Security EID 6416)", "Behavioral Context (Staging/Denied Access >= 1)"],
+        "falsepositives": ["Colok USB flashdisk biasa atau mouse/keyboard HID tanpa staging arsip/akses ditolak tidak memicu T1052.001"],
+        "blind_spots": ["Salinan file ke USB melalui GUI drag-and-drop jika tidak ada staging arsip atau akses Restricted yang ditolak"]
       }
     ],
     "linux": [
@@ -344,82 +453,121 @@
         "technique_id": "T1548.003",
         "name": "Sudo and Sudo Caching",
         "tactic": "Privilege Escalation",
-        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "5404", "5405"]
+        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "5404", "5405"],
+        "data_sources": ["Authentication Logs: auth.log / sudo", "Wazuh Rules 5404/5405"],
+        "falsepositives": ["Salah ketik sandi sudo tunggal oleh administrator"],
+        "blind_spots": ["Eskalasi privilese lewat SUID biner custom atau kernel exploit tanpa sudo"]
       },
       {
         "technique_id": "T1003.008",
         "name": "OS Credential Dumping (/etc/shadow)",
         "tactic": "Credential Access",
-        "keywords": ["/etc/shadow", "/etc/gshadow", "unshadow"]
+        "keywords": ["/etc/shadow", "/etc/gshadow", "unshadow"],
+        "data_sources": ["Linux Auditd: EXECVE/PATH (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Skrip backup sistem atau manajemen akun sah milik root"],
+        "blind_spots": ["Pembacaan file bayangan langsung via syscalls non-execve atau memory dump"]
       },
       {
         "technique_id": "T1552.004",
         "name": "Unsecured Credentials (SSH Private Keys)",
         "tactic": "Credential Access",
-        "keywords": [".ssh/id_rsa", ".ssh/id_ed25519", ".ssh/authorized_keys", "cat ~/.ssh"]
+        "keywords": [".ssh/id_rsa", ".ssh/id_ed25519", ".ssh/authorized_keys", "cat ~/.ssh"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Rotasi kunci SSH administratif yang dijadwalkan"],
+        "blind_spots": ["Akses kunci privat dalam memori ssh-agent tanpa pembacaan berkas CLI"]
       },
       {
         "technique_id": "T1560.001",
         "name": "Archive Collected Data (Sensitive/Staging)",
         "tactic": "Collection",
         "keywords": ["tar ", "/bin/tar", "zip ", "7z ", "gzip "],
-        "required_any_context": ["/etc/shadow", "/etc/passwd", "/etc/sudoers", "/etc/gshadow", ".ssh", "/tmp/", "/var/tmp/", "/dev/shm/", "id_rsa", "staging", "secret"]
+        "required_any_context": ["/etc/shadow", "/etc/passwd", "/etc/sudoers", "/etc/gshadow", ".ssh", "/tmp/", "/var/tmp/", "/dev/shm/", "id_rsa", "staging", "secret"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Backup harian rutin di direktori $HOME tanpa konteks staging /tmp/ sensitif tidak memicu"],
+        "blind_spots": ["Pengarsipan berbasis pustaka python tarfile/zipfile secara internal"]
       },
       {
         "technique_id": "T1041",
         "name": "Exfiltration Over Network / HTTP POST / SCP",
         "tactic": "Exfiltration",
         "keywords": ["curl ", "/usr/bin/curl", "wget ", "scp ", "rsync "],
-        "required_any_context": ["-x post", "--data", "--data-binary", "--data-raw", "-d @", "file=@", "--upload-file", "/upload", "/dev/shm/", "/tmp/", "@198.51.", "@203.0."]
+        "required_any_context": ["-x post", "--data", "--data-binary", "--data-raw", "-d @", "file=@", "--upload-file", "/upload", "/dev/shm/", "/tmp/", "@198.51.", "@203.0."],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Health check HTTP GET/HEAD (mis. curl -I) tanpa flag POST/upload tidak memicu"],
+        "blind_spots": ["Eksfiltrasi menggunakan socket Python/C/Go kustom tanpa biner curl/wget/scp"]
       },
       {
         "technique_id": "T1105",
         "name": "Ingress Tool Transfer",
         "tactic": "Command and Control",
         "keywords": ["curl ", "wget "],
-        "required_any_context": ["| sh", "| bash", "|sh", "|bash", "-o /tmp/", "-o /dev/shm/", "chmod +x"]
+        "required_any_context": ["| sh", "| bash", "|sh", "|bash", "-o /tmp/", "-o /dev/shm/", "chmod +x"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Skrip instalasi resmi berbasis curl | bash jika tidak dibatasi"],
+        "blind_spots": ["Transfer file via sftp interaktif atau base64 paste ke editor"]
       },
       {
         "technique_id": "T1053.003",
         "name": "Scheduled Task/Job: Cron Persistence",
         "tactic": "Persistence",
-        "keywords": ["crontab -e", "crontab -r", "crontab -", "/etc/crontab", "/etc/cron.", "/var/spool/cron", "ueba_persist"]
+        "keywords": ["crontab -e", "crontab -r", "crontab -", "/etc/crontab", "/etc/cron.", "/var/spool/cron", "ueba_persist"],
+        "data_sources": ["Linux Auditd: EXECVE/PATH (ueba_persist)", "File Modification"],
+        "falsepositives": ["Penambahan cronjob operasional sah oleh SysAdmin"],
+        "blind_spots": ["Persistence melalui systemd timer non-cron atau anacron"]
       },
       {
         "technique_id": "T1098.004",
         "name": "Account Manipulation: SSH Keys / Chmod +s",
         "tactic": "Persistence",
-        "keywords": ["authorized_keys", "usermod ", "useradd ", "chmod +s", "chmod 4755", "/etc/systemd/system/"]
+        "keywords": ["authorized_keys", "usermod ", "useradd ", "chmod +s", "chmod 4755", "/etc/systemd/system/"],
+        "data_sources": ["Linux Auditd: EXECVE/PATH (ueba_persist)", "Command Execution"],
+        "falsepositives": ["Provisioning pengguna atau deployment service systemd sah"],
+        "blind_spots": ["Backdoor PAM module atau SSHd configuration override non-authorized_keys"]
       },
       {
         "technique_id": "T1059.004",
         "name": "Unix Shell Execution from Temp/SHM",
         "tactic": "Execution",
-        "keywords": ["/dev/shm/", "/tmp/.", "bash /tmp/", "sh /tmp/", "bash /var/tmp/", "sh /var/tmp/", "ueba_temp_exec"]
+        "keywords": ["/dev/shm/", "/tmp/.", "bash /tmp/", "sh /tmp/", "bash /var/tmp/", "sh /var/tmp/", "ueba_temp_exec"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_temp_exec)", "Command Execution"],
+        "falsepositives": ["Runner instalasi paket temporer sah di /tmp/"],
+        "blind_spots": ["Eksekusi ELF fileless langsung via memfd_create"]
       },
       {
         "technique_id": "T1027",
         "name": "Obfuscated Files or Information (Encoded Pipe)",
         "tactic": "Defense Evasion",
-        "keywords": ["base64 -d", "base64 --decode", "| sh", "| bash"]
+        "keywords": ["base64 -d", "base64 --decode", "| sh", "| bash"],
+        "data_sources": ["Linux Auditd: EXECVE", "Command Execution"],
+        "falsepositives": ["Decoding payload konfigurasi non-eksekusi bila pipe diarahkan ke shell"],
+        "blind_spots": ["Obfuskasi hex/gzip/python eval tanpa base64 -d"]
       },
       {
         "technique_id": "T1110",
         "name": "SSH Brute Force",
         "tactic": "Credential Access",
-        "keywords": ["failed password", "invalid user", "authentication failure", "hydra", "5710", "5712", "5763", "5551"]
+        "keywords": ["failed password", "invalid user", "authentication failure", "hydra", "5710", "5712", "5763", "5551"],
+        "data_sources": ["Authentication Logs: sshd auth.log", "Wazuh Rules 5710/5712/5763"],
+        "falsepositives": ["1x salah ketik password SSH tanpa ambang tinggi bila rule 5710 muncul terisolasi"],
+        "blind_spots": ["Password spraying sangat pelan dengan jeda jam antar percobaan"]
       },
       {
         "technique_id": "T1087.001",
         "name": "Account Discovery (Local Account)",
         "tactic": "Discovery",
-        "keywords": ["whoami", "id -a", "getent passwd", "cat /etc/passwd", "sudo -l"]
+        "keywords": ["whoami", "id -a", "getent passwd", "cat /etc/passwd", "sudo -l"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Skrip profil login/monitoring rutin jika memakai whoami tanpa allowlist"],
+        "blind_spots": ["Pembacaan NSSwitch langsung melalui API getpwnam C"]
       },
       {
         "technique_id": "T1046",
         "name": "Network Service Discovery",
         "tactic": "Discovery",
-        "keywords": ["nmap ", "ss -tulnp", "netstat -tulnp", "arp -a"]
+        "keywords": ["nmap ", "ss -tulnp", "netstat -tulnp", "arp -a"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Troubleshooting konektivitas jaringan oleh administrator server"],
+        "blind_spots": ["Port scanning pure python/socket/nc tanpa biner nmap atau ss"]
       }
     ]
   },

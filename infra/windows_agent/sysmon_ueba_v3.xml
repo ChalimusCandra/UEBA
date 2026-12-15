@@ -191,6 +191,31 @@
       </RegistryEvent>
     </RuleGroup>
 
+    <RuleGroup name="UEBA_RegistryValueSet_ExcludeBenignUpdaters" groupRelation="or">
+      <RegistryEvent onmatch="exclude">
+        <Rule groupRelation="and">
+          <Image condition="begin with">C:\Program Files\</Image>
+          <Image condition="end with">\OneDriveSetup.exe</Image>
+        </Rule>
+        <Rule groupRelation="and">
+          <Image condition="begin with">C:\Program Files (x86)\</Image>
+          <Image condition="end with">\MicrosoftEdgeUpdate.exe</Image>
+        </Rule>
+        <Rule groupRelation="and">
+          <Image condition="begin with">C:\Program Files\</Image>
+          <Image condition="end with">\Teams.exe</Image>
+        </Rule>
+        <Rule groupRelation="and">
+          <Image condition="begin with">C:\Program Files\</Image>
+          <Image condition="end with">\Zoom.exe</Image>
+        </Rule>
+        <Rule groupRelation="and">
+          <Image condition="begin with">C:\Program Files</Image>
+          <Image condition="end with">\Update.exe</Image>
+        </Rule>
+      </RegistryEvent>
+    </RuleGroup>
+
     <!-- 5. DnsQuery (EID 22): pantau resolusi DNS non-OS/non-localhost -->
     <RuleGroup name="UEBA_DnsQuery_ExcludeNoise" groupRelation="or">
       <DnsQuery onmatch="exclude">

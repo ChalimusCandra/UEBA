@@ -395,9 +395,13 @@ class UEBAInferenceEngine:
         if evasion_val >= 1:
             risk += 48.0 + min(25.0, (evasion_val - 1) * 12.0)
             triggered_hi.append(evasion_key)
-        if unseen_val >= 4 or (unseen_val >= 2 and (triggered_hi or mitre_list)):
-            risk += min(22.0, max(4.0, (unseen_val - 3) * 4.0))
-            triggered_hi.append(unseen_key)
+        # Novelty Tier (2D Gating): unseen_process_count / unseen_command_count sendirian
+        # tanpa High-Impact atau MITRE dibatasi di bawah 65.0 agar aplikasi GUI baru dipelajari.
+        if triggered_hi or mitre_list:
+            if unseen_val >= 2:
+                risk += min(18.0, max(4.0, (unseen_val - 1) * 4.0))
+        elif unseen_val >= 4:
+            risk += min(18.0, (unseen_val - 3) * 3.5)
         if mitre_list:
             risk = max(risk, 79.5 + min(16.0, (len(mitre_list) - 1) * 6.5))
         if off_hrs > 0 and (triggered_hi or mitre_list):

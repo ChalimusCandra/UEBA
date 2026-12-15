@@ -114,9 +114,7 @@ WINDOWS_RECON_ADMIN_PROCS = {
     "whoami.exe",
     "net.exe",
     "net1.exe",
-    "ipconfig.exe",
     "systeminfo.exe",
-    "tasklist.exe",
     "quser.exe",
     "qwinsta.exe",
     "nltest.exe",
@@ -144,6 +142,27 @@ WINDOWS_LOLBINS = {
 }
 
 WINDOWS_ARCHIVE_PROCS = {"tar.exe", "7z.exe", "7za.exe", "rar.exe", "winrar.exe", "zip.exe"}
+
+WINDOWS_RISKY_NET_PROCS = {
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "curl.exe",
+    "wget.exe",
+    "certutil.exe",
+    "bitsadmin.exe",
+    "mshta.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "python.exe",
+    "python3.exe",
+    "scp.exe",
+    "ssh.exe",
+    "sftp.exe",
+    "ftp.exe",
+}
 
 LINUX_RECON_CMDS = {
     "whoami",
@@ -427,11 +446,43 @@ WINDOWS_6416_VIRTUAL_NOISE_TOKENS = (
 
 WINDOWS_6416_USB_INDICATORS = (
     "usbstor",
-    "usb\\",
     "diskdrive",
     "wpd",
     "removable",
 )
+
+WINDOWS_6416_NON_STORAGE_TOKENS = (
+    "hid\\",
+    "hidclass",
+    "mouse",
+    "keyboard",
+    "input device",
+    "audio",
+    "headset",
+    "microphone",
+    "webcam",
+    "camera",
+    "bluetooth",
+    "bth\\",
+    "printer",
+)
+
+WINDOWS_4648_SYSTEM_PROCS = {
+    "winlogon.exe",
+    "svchost.exe",
+    "taskhostw.exe",
+    "lsass.exe",
+    "consent.exe",
+}
+
+WINDOWS_13_BENIGN_UPDATERS = {
+    "onedrivesetup.exe",
+    "microsoftedgeupdate.exe",
+    "teams.exe",
+    "zoom.exe",
+    "spotify.exe",
+    "update.exe",
+}
 
 WINDOWS_4104_BUILTIN_MODULE_PREFIXES = (
     "c:\\windows\\system32\\windowspowershell\\",
@@ -442,6 +493,11 @@ WINDOWS_4104_BUILTIN_MODULE_PREFIXES = (
 _WIN_SSHD_VIRTUAL_USER_RE = re.compile(r"^sshd(?:_\d+)?$")
 _WIN_EID15_HOST_RE = re.compile(r"^\s*(HostUrl|ReferrerUrl)\s*=\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _WIN_PATH_USER_RE = re.compile(r"(?i)^[A-Z]:\\Users\\([^\\]+)\\")
+_WIN_CMD_RISKY_ARGS_RE = re.compile(
+    r"(?:\b(?:whoami|net\s+(?:user|localgroup|group|use|share|view)|nltest|systeminfo|quser|qwinsta|netstat|arp|reg\s+(?:add|query|save|export)|sc\s+(?:create|config)|schtasks|wmic|certutil|bitsadmin|mshta|powershell|pwsh|rundll32|regsvr32|vssadmin|bcdedit|wevtutil|cipher|curl|wget|tar)\b|\\(?:restricted|temp|users\\public)\\)",
+    re.IGNORECASE,
+)
+_WIN_ARCHIVE_CREATE_RE = re.compile(r"(?:^|\s)(?:-[a-z]*c[a-z]*f?\b|--create\b|a\s+)", re.IGNORECASE)
 _PS_4104_ATTACK_RE = re.compile(
     r"(?:FromBase64String|Invoke-Expression|\bIEX\b|DownloadString|DownloadFile|Net\.WebClient|AmsiUtils|Add-MpPreference|Set-MpPreference|-EncodedCommand\b|Start-BitsTransfer)",
     re.IGNORECASE,
@@ -683,17 +739,18 @@ def _is_win_4104_noise(sb_text: str, sb_path: str) -> bool:
 
 
 def _is_real_win_6416_usb(ev: Dict[str, Any]) -> bool:
-    """Mengembalikan True hanya untuk perangkat USB/removable nyata (menyaring hardware virtual/OS VM)."""
+    """Mengembalikan True hanya untuk perangkat USB storage/portable nyata (menyaring hardware virtual & HID mouse/keyboard)."""
     dev_id = str(ev.get("deviceId") or "").strip()
     dev_desc = str(ev.get("deviceDescription") or "").strip()
     dev_class = str(ev.get("className") or "").strip()
     if not (dev_id or dev_desc):
         return False
-    combined_low = f"{dev_id} {dev_desc}".lower()
+    combined_low = f"{dev_id} {dev_desc} {dev_class}".lower()
     if any(tok in combined_low for tok in WINDOWS_6416_VIRTUAL_NOISE_TOKENS):
         return False
-    all_low = f"{dev_id} {dev_desc} {dev_class}".lower()
-    return any(ind in all_low for ind in WINDOWS_6416_USB_INDICATORS) or dev_class.lower() in {"diskdrive", "usb", "wpd"}
+    if any(tok in combined_low for tok in WINDOWS_6416_NON_STORAGE_TOKENS):
+        return False
+    return any(ind in combined_low for ind in WINDOWS_6416_USB_INDICATORS) or dev_class.lower() in {"diskdrive", "wpd"}
 
 
 def _is_safe_win_session_worker(proc_name: str, cmd_line: str) -> bool:
@@ -1497,6 +1554,29 @@ class CrossOSCollector:
         image_raw = str(ev.get("newProcessName") or ev.get("image") or "").strip()
         proc_name = Path(image_raw.replace("\\", "/")).name.lower() if image_raw else ""
         cmd_line = str(ev.get("commandLine") or image_raw or "").strip()
+        if eid == "4648":
+            caller_4648 = Path(str(ev.get("processName") or image_raw or "").replace("\\", "/")).name.lower()
+            raw_srv_4648 = str(ev.get("targetServerName") or "").strip()
+            target_4648 = raw_srv_4648 or str(ev.get("targetUserName") or "").strip()
+            srv_low = target_4648.lower()
+            srv_short = srv_low.split(".")[0] if srv_low else ""
+            agent_low = str(agent_id or "").lower()
+            if caller_4648 in WINDOWS_4648_SYSTEM_PROCS:
+                return
+            if "targetServerName" in ev and (
+                raw_srv_4648.lower() in _LOOPBACK_IPS
+                or raw_srv_4648.lower() == agent_low
+                or raw_srv_4648.split(".")[0].lower() == agent_low
+            ):
+                return
+            if srv_low in _LOOPBACK_IPS or srv_low == agent_low or (srv_short and srv_short == agent_low):
+                return
+        if eid == "13":
+            img_low_13 = image_raw.lower()
+            is_in_progfiles_13 = img_low_13.startswith(("c:\\program files\\", "c:\\program files (x86)\\"))
+            is_risky_path_13 = any(t in img_low_13 for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\"))
+            if is_in_progfiles_13 and not is_risky_path_13 and proc_name in WINDOWS_13_BENIGN_UPDATERS:
+                return
         is_temp_win_early = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
         if eid in {"4688", "1", "3", "11", "22"} and proc_name in WINDOWS_PLUMBING_PROCS and not is_temp_win_early:
             return
@@ -1606,10 +1686,21 @@ class CrossOSCollector:
                 parent_name in WINDOWS_LINEAGE_RISKY_PARENTS
                 and proc_name in WINDOWS_LINEAGE_RISKY_CHILDREN
             )
-            if proc_name in WINDOWS_RECON_ADMIN_PROCS and not is_safe_worker:
+            is_recon_proc = False
+            if proc_name == "cmd.exe":
+                is_recon_proc = bool(_WIN_CMD_RISKY_ARGS_RE.search(cmd_line))
+            elif proc_name in WINDOWS_RECON_ADMIN_PROCS:
+                is_recon_proc = True
+            if is_recon_proc and not is_safe_worker:
                 bucket.recon_or_admin_cmd_count += 1
                 is_priority = True
-            if proc_name in WINDOWS_ARCHIVE_PROCS or "compress-archive" in cmd_lower or ".zip" in cmd_lower or ".7z" in cmd_lower:
+            is_archive_create = bool(_WIN_ARCHIVE_CREATE_RE.search(cmd_line))
+            is_archive_staging = any(
+                p in cmd_lower for p in ("\\temp\\", "\\users\\public\\", "\\restricted\\", "staging")
+            )
+            if "compress-archive" in cmd_lower or (
+                proc_name in WINDOWS_ARCHIVE_PROCS and (is_archive_create or is_archive_staging)
+            ):
                 bucket.archive_or_nonbrowser_net_count += 1
                 is_priority = True
             is_temp_win = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
@@ -1628,13 +1719,16 @@ class CrossOSCollector:
             return
 
         if eid == "3":
-            img_proc = Path(str(ev.get("image") or "").replace("\\", "/")).name.lower()
+            img_raw = str(ev.get("image") or "").strip()
+            img_proc = Path(img_raw.replace("\\", "/")).name.lower() if img_raw else ""
             dest_ip = str(ev.get("destinationIp") or "").strip()
-            if dest_ip and dest_ip not in _LOOPBACK_IPS:
+            is_external_dest = bool(dest_ip) and dest_ip.lower() not in _LOOPBACK_IPS
+            if is_external_dest:
                 bucket.add_unique(bucket.targets, dest_ip)
-            if img_proc and img_proc not in WINDOWS_BROWSERS:
+            is_temp_net_bin = any(t in img_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
+            if is_external_dest and img_proc and (img_proc in WINDOWS_RISKY_NET_PROCS or is_temp_net_bin):
                 bucket.archive_or_nonbrowser_net_count += 1
-                bucket.add_command_sample(f"Sysmon EID 3 NonBrowser Net {img_proc} -> {dest_ip}", self.scrubbers, priority=True)
+                bucket.add_command_sample(f"Sysmon EID 3 Risky Net {img_proc} -> {dest_ip}", self.scrubbers, priority=True)
             return
 
         if eid == "15":
