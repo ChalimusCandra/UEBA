@@ -9,6 +9,30 @@ from typing import Any, Dict, List, Optional
 
 from backend.rules_registry import rules_registry
 
+_BARE_WHOAMI_RE = re.compile(r"\bwhoami(?:\.exe)?\b", re.IGNORECASE)
+_LIN_WHOAMI_OR_ID_RE = re.compile(
+    r"(?:^|[;&|]\s*|&&\s*|\bsudo\s+)(?:/usr/bin/)?(?:whoami|id(?:\s+-a)?)(?=\s*$|\s*[;&|])",
+    re.IGNORECASE,
+)
+_SUSPICIOUS_WIN_LINEAGE_RE = re.compile(
+    r"(?:suspicious lineage|(?:winword|excel|powerpnt|outlook|msaccess|acrobat|acrord32|msedge|chrome|firefox)\.exe\s*->)",
+    re.IGNORECASE,
+)
+
+
+def summarize_mitre_kill_chain(mitre_techniques: Optional[List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """Menghitung konektivitas multi-taktik MITRE ATT&CK dalam satu jendela evaluasi."""
+    tactics = sorted({
+        str(m.get("tactic") or "").strip()
+        for m in (mitre_techniques or [])
+        if isinstance(m, dict) and str(m.get("tactic") or "").strip()
+    })
+    return {
+        "unique_tactic_count": len(tactics),
+        "mitre_tactics": tactics,
+        "is_multi_tactic_kill_chain": len(tactics) >= 2,
+    }
+
 
 def _infer_os_type(features_dict: Optional[Dict[str, Any]], explicit_os: Optional[str] = None) -> str:
     if explicit_os and str(explicit_os).strip().lower() in {"windows", "linux"}:
@@ -113,6 +137,47 @@ def map_forensic_to_mitre(
                 "name": str(rule["name"]),
                 "tactic": str(rule["tactic"]),
                 "matched_indicator": indicator,
+            })
+
+    # Pemetaan kondisional untuk perintah dual-use polos `whoami` / `id` (Revisi 1 Palantir ADS)
+    if resolved_os == "windows" and "T1087" not in seen_ids and any(_BARE_WHOAMI_RE.search(c) for c in cmds):
+        win_recon_val = float(feats.get("recon_or_admin_cmd_count", feats.get("admin_action_count", 0)) or 0)
+        win_failed_val = float(feats.get("failed_logon_count", feats.get("failed_count", 0)) or 0)
+        win_has_hi = (
+            win_failed_val >= bf_threshold
+            or float(feats.get("object_access_denied_count", 0) or 0) >= 1
+            or float(feats.get("encoded_or_lolbin_count", 0) or 0) >= 1
+            or float(feats.get("persistence_or_account_mod_count", 0) or 0) >= 1
+            or float(feats.get("remote_or_explicit_logon_count", 0) or 0) >= 1
+            or bool(_SUSPICIOUS_WIN_LINEAGE_RE.search(corpus))
+            or bool(matched)
+        )
+        if win_recon_val >= 2 or win_has_hi:
+            seen_ids.add("T1087")
+            matched.append({
+                "technique_id": "T1087",
+                "name": "Account Discovery",
+                "tactic": "Discovery",
+                "matched_indicator": "whoami (contextual recon/impact)",
+            })
+    elif resolved_os == "linux" and "T1087.001" not in seen_ids and any(_LIN_WHOAMI_OR_ID_RE.search(c) for c in cmds):
+        lin_recon_val = float(feats.get("shell_recon_count", 0) or 0)
+        lin_failed_val = float(feats.get("failed_auth_count", feats.get("failed_count", 0)) or 0)
+        lin_has_hi = (
+            lin_failed_val >= bf_threshold
+            or float(feats.get("sensitive_file_access_count", 0) or 0) >= 1
+            or float(feats.get("persistence_or_account_mod_count", 0) or 0) >= 1
+            or float(feats.get("exec_from_temp_or_obfuscated_count", 0) or 0) >= 1
+            or float(feats.get("unseen_source_ip_count", 0) or 0) >= 1
+            or bool(matched)
+        )
+        if lin_recon_val >= 2 or lin_has_hi:
+            seen_ids.add("T1087.001")
+            matched.append({
+                "technique_id": "T1087.001",
+                "name": "Account Discovery (Local Account)",
+                "tactic": "Discovery",
+                "matched_indicator": "whoami/id (contextual recon/impact)",
             })
 
     # Pemetaan berbasis fitur apabila indikator gagal login melampaui ambang batas

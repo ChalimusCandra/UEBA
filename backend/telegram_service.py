@@ -24,7 +24,81 @@ load_dotenv(SYSTEM_ROOT / ".env")
 
 
 def _esc(val: Any) -> str:
-    return html.escape(str(val if val is not None else ""))
+    return html.escape(str(val if val is not None else ""), quote=False)
+
+
+def _render_inline_md_html(text: str) -> str:
+    """Mengescape HTML dan mengonversi **bold** / `code` ringan dari ringkasan AI secara aman."""
+    escaped = _esc(text)
+    escaped = re.sub(r"`([^`\n]{1,140})`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*([^*\n]{1,120})\*\*", r"<b>\1</b>", escaped)
+    return escaped
+
+
+def _clean_legacy_ai_header(raw_tag: str) -> str:
+    low = raw_tag.lower()
+    if "unsupported_country_region_terri" in low or ("403" in low and "region" in low):
+        return "Analisis Deterministik (Wilayah VPS tidak didukung API OpenAI HTTP 403)"
+    if "fallback deterministik" in low and "http " in low:
+        m_code = re.search(r"HTTP\s+\d{3}", raw_tag, re.IGNORECASE)
+        code_txt = f" ({m_code.group(0).upper()})" if m_code else ""
+        return f"Analisis Deterministik{code_txt}"
+    return raw_tag.strip()
+
+
+def _format_ai_explanation_telegram_html(clean_ai: str, has_playbook: bool = False) -> str:
+    """Memformat teks Investigator Forensik agar berstruktur rapi & nyaman dibaca di layar ponsel."""
+    raw_lines: List[str] = []
+    for ln in clean_ai.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        # Dukungan format lama: "[Fallback Deterministik (...)] Entitas ..."
+        m_legacy = re.match(r"^\[([^\]]+)\]\s*(.+)$", s)
+        if m_legacy and ("deterministik" in m_legacy.group(1).lower() or "fallback" in m_legacy.group(1).lower()):
+            raw_lines.append(f"Mode: {_clean_legacy_ai_header(m_legacy.group(1))}")
+            raw_lines.append(f"• Ringkasan: {m_legacy.group(2)}")
+            continue
+        raw_lines.append(ln.rstrip())
+
+    formatted: List[str] = []
+    cur_len = 0
+    for ln in raw_lines:
+        stripped = ln.strip()[:420]
+        if has_playbook and stripped.startswith(("• Verifikasi Awal:", "• Langkah Verifikasi Awal (HITL):")):
+            continue
+        if stripped.startswith("Mode:"):
+            mode_body = stripped.split(":", 1)[1].strip()
+            line_html = f"<i>Mode: {_esc(mode_body)}</i>"
+            formatted.append(line_html)
+            formatted.append("")
+            cur_len += len(line_html) + 2
+            continue
+
+        is_bullet = stripped.startswith(("• ", "- ", "* "))
+        body = stripped[2:].strip() if is_bullet else stripped
+        # Normalisasi "**Label**: isi" atau "Label: isi" menjadi label tebal rapi
+        m_lbl = re.match(r"^(?:\*\*)?([^:*\n]{2,36})(?:\*\*)?:\s*(?![\\/])(.+)$", body)
+        if is_bullet or (m_lbl and len(m_lbl.group(1).split()) <= 5 and "=" not in m_lbl.group(1)):
+            if m_lbl:
+                lbl_txt = m_lbl.group(1).strip().strip("*")
+                rest_txt = m_lbl.group(2).strip()
+                line_html = f"• <b>{_esc(lbl_txt)}:</b> {_render_inline_md_html(rest_txt)}"
+            else:
+                line_html = f"• {_render_inline_md_html(body)}"
+        elif re.match(r"^\d+\.\s+", stripped):
+            line_html = f"  {_render_inline_md_html(stripped)}"
+        else:
+            line_html = _render_inline_md_html(stripped)
+
+        if cur_len + len(line_html) + 1 > 1050 and formatted:
+            break
+        formatted.append(line_html)
+        cur_len += len(line_html) + 1
+
+    while formatted and not formatted[-1]:
+        formatted.pop()
+    return "\n".join(formatted)
 
 
 def get_telegram_credentials() -> tuple[str, str]:
@@ -101,15 +175,17 @@ def format_critical_alert_message(
         else ""
     )
 
-    ai_block = ""
-    clean_ai = str(ai_explanation or "").strip()
-    if clean_ai:
-        ai_block = f"\n\n<b>Investigator Forensik (AI / Read-Only)</b>\n{_esc(clean_ai[:750])}"
-
     playbook_block = ""
     pb_html = format_playbook_telegram_html(playbook)
     if pb_html:
         playbook_block = f"\n\n{pb_html}"
+
+    ai_block = ""
+    clean_ai = str(ai_explanation or "").strip()
+    if clean_ai:
+        ai_formatted = _format_ai_explanation_telegram_html(clean_ai, has_playbook=bool(pb_html))
+        if ai_formatted:
+            ai_block = f"\n\n<b>Investigator Forensik (AI / Read-Only)</b>\n{ai_formatted}"
 
     msg = (
         f"<b>UEBA Wazuh — Peringatan Keamanan [{_esc(sev)}]{_esc(header_id)}</b>\n\n"
@@ -133,7 +209,9 @@ def format_critical_alert_message(
         f"<code>/status {_esc(user_id)}</code> — Lihat profil akun\n"
         f"<code>/alerts</code> — Lihat daftar insiden"
     )
-    return msg[:3950] if len(msg) > 3950 else msg
+    if len(msg) > 3950:
+        msg = msg[:3950].rsplit("\n", 1)[0]
+    return msg
 
 
 def send_telegram_message(token: str, chat_id: str, text: str, timeout: float = 4.0) -> bool:

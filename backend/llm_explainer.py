@@ -92,6 +92,26 @@ def pseudonymize_internal_ips(text: str) -> str:
     return IP_IN_TEXT_RE.sub(_mask_match, str(text or ""))
 
 
+def _summarize_llm_error(exc: Exception) -> str:
+    """Mengubah error mentah API LLM menjadi keterangan ringkas yang mudah dibaca analis."""
+    err_txt = str(exc or "").strip()
+    low = err_txt.lower()
+    if "unsupported_country_region_territory" in low or ("403" in low and "region" in low):
+        return "Wilayah VPS tidak didukung API OpenAI · HTTP 403"
+    if "401" in low or "invalid_api_key" in low or "incorrect api key" in low:
+        return "API Key LLM tidak valid · HTTP 401"
+    if "429" in low or "rate_limit" in low or "insufficient_quota" in low:
+        return "Kuota atau batas permintaan LLM tercapai · HTTP 429"
+    if "timeout" in low or "timed out" in low:
+        return "Koneksi API LLM timeout"
+    if "connection" in low or "name resolution" in low:
+        return "Endpoint LLM tidak terjangkau"
+    m_code = re.search(r"\bHTTP\s+(\d{3})\b", err_txt, re.IGNORECASE)
+    if m_code:
+        return f"Gangguan layanan LLM · {m_code.group(0).upper()}"
+    return "Layanan LLM tidak tersedia"
+
+
 def _build_deterministic_fallback(
     *,
     agent_id: str,
@@ -112,26 +132,31 @@ def _build_deterministic_fallback(
 
     mad_parts = [
         f"{m.get('feature')}={m.get('observed_value')} (normal {m.get('profile_median')}, Z={m.get('robust_z_score')})"
-        for m in top_mad[:3]
+        for m in top_mad[:2]
         if isinstance(m, dict)
     ]
-    mitre_parts = [f"{m.get('technique_id')} ({m.get('name')})" for m in (mitre_techniques or [])[:3]]
+    mitre_parts = [f"{m.get('technique_id')} ({m.get('name')})" for m in (mitre_techniques or [])[:2]]
     ent = context.get("entity_profile") or {}
     recent = context.get("recent_windows") or []
     elevated_recent = sum(1 for r in recent if str(r.get("severity_level") or "").upper() in {"WARNING", "CRITICAL"})
     cross = context.get("cross_agent_elevated") or []
 
     lines: List[str] = [
-        f"[{note_tag}] Entitas {user_id}@{agent_id} ({profile_baseline}) memicu skor {score:.2f} [{sev}] via {src}.",
+        f"Mode: {note_tag}",
+        "",
+        f"• Ringkasan: Akun {user_id} di {agent_id} ({profile_baseline}) memicu {sev} (skor {score:.2f}) via {src}.",
     ]
+    focus_parts: List[str] = []
     if mitre_parts:
-        lines.append(f"• Indikasi Teknik: {', '.join(mitre_parts)}.")
+        focus_parts.append(", ".join(mitre_parts))
     if mad_parts:
-        lines.append(f"• Deviasi Utama (MAD): {'; '.join(mad_parts)}.")
+        focus_parts.append(", ".join(mad_parts))
+    if focus_parts:
+        lines.append(f"• Fokus Anomali: {' — '.join(focus_parts)}.")
     if ent:
         lines.append(
-            f"• Konteks Baseline: status={ent.get('baseline_status', 'PROFILING')}, "
-            f"clean={ent.get('clean_window_count', 0)}, riwayat_alert_terakhir={elevated_recent}/{len(recent)} window."
+            f"• Konteks Baseline: status {ent.get('baseline_status', 'PROFILING')}, "
+            f"{ent.get('clean_window_count', 0)} jendela bersih, riwayat alert {elevated_recent}/{len(recent)} jendela."
         )
     if cross:
         hosts = sorted({str(c.get("agent_id") or "") for c in cross if c.get("agent_id")})
@@ -140,7 +165,7 @@ def _build_deterministic_fallback(
     if playbook:
         triage_first = ((playbook.get("phases") or {}).get("triage_verification") or [""])[0]
         if triage_first:
-            lines.append(f"• Langkah Verifikasi Awal (HITL): {triage_first}")
+            lines.append(f"• Verifikasi Awal: {triage_first}")
     return "\n".join(lines)
 
 
@@ -314,6 +339,6 @@ def investigate_and_explain_alert(
             forensic=scrubbed_fe,
             context=context,
             playbook=playbook,
-            note_tag=f"Fallback Deterministik ({str(exc)[:60]})",
+            note_tag=f"Analisis Deterministik ({_summarize_llm_error(exc)})",
         )
         return fallback_txt, "deterministic_fallback"

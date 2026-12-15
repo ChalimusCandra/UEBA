@@ -57,6 +57,35 @@ def build_context_flags(
     }
 
 
+_HIGH_SEVERITY_DISCOVERY_MARKERS = (
+    "4663",
+    "60109",
+    "object access denied",
+    "snooping",
+    "whoami /all",
+    "whoami /priv",
+    "whoami /groups",
+    "whoami /user",
+    "net user",
+    "net localgroup",
+    "net group",
+    "nltest",
+    "dsquery",
+    "4798",
+    "4799",
+    "get-acl",
+    "cat /etc/passwd",
+    "getent passwd",
+    "sudo -l",
+    "compgen -u",
+    "-perm -4000",
+    "-perm /4000",
+    "-perm -u=s",
+    "/etc/shadow",
+    "/etc/sudoers",
+)
+
+
 class UEBAInferenceEngine:
     """Singleton engine yang memuat artefak terkalibrasi v2.5 ke memori dan membaca aturan dinamis."""
 
@@ -402,10 +431,37 @@ class UEBAInferenceEngine:
                 risk += min(18.0, max(4.0, (unseen_val - 1) * 4.0))
         elif unseen_val >= 4:
             risk += min(18.0, (unseen_val - 3) * 3.5)
-        if mitre_list:
-            risk = max(risk, 79.5 + min(16.0, (len(mitre_list) - 1) * 6.5))
+
         if off_hrs > 0 and (triggered_hi or mitre_list):
             risk += 6.0
+
+        unique_tactics = sorted({
+            str(m.get("tactic") or "").strip()
+            for m in mitre_list
+            if isinstance(m, dict) and str(m.get("tactic") or "").strip()
+        })
+        unique_tactic_count = len(unique_tactics)
+
+        if mitre_list:
+            heavy_impact = [f for f in triggered_hi if f != recon_key]
+            ind_corpus = " ".join(str(m.get("matched_indicator") or "") for m in mitre_list if isinstance(m, dict)).lower().replace(".exe", "")
+            has_high_sev_discovery = (
+                bool(heavy_impact)
+                or recon_val >= 3
+                or any(tok in ind_corpus for tok in _HIGH_SEVERITY_DISCOVERY_MARKERS)
+            )
+            if unique_tactic_count >= 2:
+                # Kill-Chain Reinforcement (Revisi 2): >=2 taktik berbeda dalam 1 jendela
+                has_critical_tactic = bool(set(unique_tactics) & {"Exfiltration", "Initial Access", "Credential Access"})
+                if unique_tactic_count >= 3 or has_critical_tactic:
+                    risk = max(risk, 91.5 + min(7.0, (len(mitre_list) - 2) * 2.0))
+                else:
+                    risk = max(risk, 85.0 + min(5.5, (len(mitre_list) - 1) * 2.5))
+            elif unique_tactics == ["Discovery"] and not has_high_sev_discovery:
+                # 1 taktik Discovery ringan tanpa indikator impact berat ditahan di NOTICE (65.0-78.4)
+                risk = min(78.4, max(risk, 68.5))
+            else:
+                risk = max(risk, 79.5 + min(12.0, (len(mitre_list) - 1) * 5.0))
 
         s_ens = round(float(np.clip(risk, 0.0, 99.5)), 2)
         raw_proxy = round(0.40 + (s_ens / 100.0) * 0.25, 4)
@@ -459,6 +515,8 @@ class UEBAInferenceEngine:
                 "is_compromised": s_ens >= 78.5,
                 "benign_guard_active": False,
                 "high_impact_features_triggered": triggered_hi,
+                "unique_tactic_count": unique_tactic_count,
+                "mitre_tactics": unique_tactics,
             },
             "explainability_mad": mad_items[:3],
         }

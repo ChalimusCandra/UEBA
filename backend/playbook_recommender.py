@@ -162,22 +162,44 @@ def build_response_playbook(
 
 
 def format_playbook_telegram_html(playbook: Optional[Dict[str, Any]]) -> str:
-    """Merangkum 2–3 poin aksi HITL NIST SP 800-61 yang padat dan aman HTML untuk Telegram."""
+    """Merangkum aksi HITL NIST SP 800-61 dalam blok terstruktur yang rapi dan mudah dibaca di Telegram."""
     if not playbook:
         return ""
     phases = playbook.get("phases") or {}
-    triage = (phases.get("triage_verification") or [])[:1]
+    triage = (phases.get("triage_verification") or [])[:2]
     contain = phases.get("containment_out_of_band") or {}
-    cmds = (contain.get("commands") or [])[:2]
-    recovery = (phases.get("evidence_and_recovery") or [])[:1]
+    cmds = (contain.get("commands") or [])[:3]
+    recovery = (phases.get("evidence_and_recovery") or [])[:2]
 
-    lines: List[str] = [f"<b>Saran Tindakan (NIST SP 800-61 · HITL)</b>"]
-    lines.append(f"<i>{html.escape(str(playbook.get('title') or ''))}</i>")
-    for idx, step in enumerate(triage, start=1):
-        lines.append(f"{idx}. <b>Verifikasi:</b> {html.escape(str(step)[:180])}")
+    lines: List[str] = ["<b>Saran Tindakan (NIST SP 800-61 · HITL)</b>"]
+    title = str(playbook.get("title") or "").strip()
+    if title:
+        lines.append(f"<i>{html.escape(title, quote=False)}</i>")
+
+    step_num = 1
+    if triage:
+        lines.append("")
+        lines.append(f"<b>{step_num}. Verifikasi Awal</b>")
+        for step in triage:
+            lines.append(f"• {html.escape(str(step).strip()[:220], quote=False)}")
+        step_num += 1
+
     if contain.get("applicable") and cmds:
-        cmd_str = " | ".join(html.escape(str(c.get("command") or "")) for c in cmds)
-        lines.append(f"2. <b>Isolasi Out-of-Band:</b> <code>{cmd_str[:220]}</code>")
-    for step in recovery:
-        lines.append(f"3. <b>Preservasi:</b> {html.escape(str(step)[:180])}")
+        lines.append("")
+        lines.append(f"<b>{step_num}. Isolasi Out-of-Band (Manual)</b>")
+        for cmd_item in cmds:
+            lbl = str(cmd_item.get("label") or "").strip()
+            cmd_txt = str(cmd_item.get("command") or "").strip()
+            if lbl:
+                lines.append(f"• {html.escape(lbl[:120], quote=False)}:")
+            if cmd_txt:
+                lines.append(f"<pre>{html.escape(cmd_txt[:320], quote=False)}</pre>")
+        step_num += 1
+
+    if recovery:
+        lines.append("")
+        lines.append(f"<b>{step_num}. Preservasi &amp; Pemulihan</b>")
+        for step in recovery:
+            lines.append(f"• {html.escape(str(step).strip()[:220], quote=False)}")
+
     return "\n".join(lines)

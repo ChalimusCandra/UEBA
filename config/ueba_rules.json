@@ -222,10 +222,14 @@
         "technique_id": "T1087",
         "name": "Account Discovery",
         "tactic": "Discovery",
-        "keywords": ["whoami", "net user", "net localgroup", "4798", "4799", "lusrmgr", "quser", "get-acl"],
+        "keywords": ["nltest", "dsquery", "4798", "4799", "lusrmgr", "quser", "get-acl"],
+        "regex_patterns": [
+          "\\bwhoami(?:\\.exe)?\\s+/(?:all|priv|groups|user)\\b",
+          "\\bnet1?(?:\\.exe)?\\s+(?:user|localgroup|group)\\b"
+        ],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
-        "falsepositives": ["Skrip inventory/helpdesk sah; disaring via worker allowlist bila relevan"],
-        "blind_spots": ["Enumerasi akun langsung lewat Win32 API/LDAP tanpa binary CLI"]
+        "falsepositives": ["Eksekusi whoami polos 1x berdiri sendiri dikecualikan; baru aktif bila memakai argumen enumerasi, parent-child berisiko, atau recon >= 2 / fitur High-Impact lain"],
+        "blind_spots": ["Enumerasi akun langsung lewat Win32 API/LDAP tanpa binary CLI; whoami polos 1x/jam tanpa rangkaian serangan"]
       },
       {
         "technique_id": "T1560",
@@ -326,7 +330,8 @@
         "technique_id": "T1098",
         "name": "Account Manipulation / Creation",
         "tactic": "Persistence",
-        "keywords": ["4720", "4732", "net localgroup administrators", "user account created"],
+        "keywords": ["4720", "4732", "user account created"],
+        "regex_patterns": ["\\bnet1?(?:\\.exe)?\\s+localgroup\\s+administrators\\b"],
         "data_sources": ["User Account: Account Creation/Modification (Security EID 4720/4732)"],
         "falsepositives": ["Onboarding akun sah atau perubahan keanggotaan grup oleh admin TI"],
         "blind_spots": ["Manipulasi akun domain di Active Directory luar host lokal"]
@@ -453,10 +458,20 @@
         "technique_id": "T1548.003",
         "name": "Sudo and Sudo Caching",
         "tactic": "Privilege Escalation",
-        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "5404", "5405"],
-        "data_sources": ["Authentication Logs: auth.log / sudo", "Wazuh Rules 5404/5405"],
+        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "sudo -l", "5404", "5405"],
+        "data_sources": ["Authentication Logs: auth.log / sudo", "Linux Auditd: EXECVE", "Wazuh Rules 5404/5405"],
         "falsepositives": ["Salah ketik sandi sudo tunggal oleh administrator"],
         "blind_spots": ["Eskalasi privilese lewat SUID biner custom atau kernel exploit tanpa sudo"]
+      },
+      {
+        "technique_id": "T1083",
+        "name": "File and Directory Discovery (Sensitive Search / SUID)",
+        "tactic": "Discovery",
+        "keywords": ["find ", "grep "],
+        "required_any_context": ["/etc/shadow", "/etc/sudoers", "/etc/passwd", ".ssh", "-perm -4000", "-perm /4000", "-perm -u=s", "id_rsa", "id_ed25519"],
+        "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
+        "falsepositives": ["Pencarian kode di $HOME (grep -rn validate src/) atau rotasi backup (find ~/backups) tanpa path/perm sensitif tidak memicu"],
+        "blind_spots": ["Listing folder biasa menggunakan ls/stat tanpa target file kredensial"]
       },
       {
         "technique_id": "T1003.008",
@@ -555,16 +570,16 @@
         "technique_id": "T1087.001",
         "name": "Account Discovery (Local Account)",
         "tactic": "Discovery",
-        "keywords": ["whoami", "id -a", "getent passwd", "cat /etc/passwd", "sudo -l"],
+        "keywords": ["id -a", "getent passwd", "cat /etc/passwd", "sudo -l", "compgen -u"],
         "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
-        "falsepositives": ["Skrip profil login/monitoring rutin jika memakai whoami tanpa allowlist"],
-        "blind_spots": ["Pembacaan NSSwitch langsung melalui API getpwnam C"]
+        "falsepositives": ["Eksekusi whoami/id polos 1x oleh admin/operator pada pemeliharaan rutin dikecualikan bila tanpa recon >= 2 atau indikator High-Impact lain"],
+        "blind_spots": ["Pembacaan NSSwitch langsung melalui API getpwnam C; whoami/id polos tunggal low-and-slow"]
       },
       {
         "technique_id": "T1046",
         "name": "Network Service Discovery",
         "tactic": "Discovery",
-        "keywords": ["nmap ", "ss -tulnp", "netstat -tulnp", "arp -a"],
+        "keywords": ["nmap ", "ss -tulnp", "ss -tulpn", "netstat -tulnp", "netstat -ano", "arp -a"],
         "data_sources": ["Linux Auditd: EXECVE (ueba_exec)", "Command Execution"],
         "falsepositives": ["Troubleshooting konektivitas jaringan oleh administrator server"],
         "blind_spots": ["Port scanning pure python/socket/nc tanpa biner nmap atau ss"]

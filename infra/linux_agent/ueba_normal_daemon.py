@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Simulator Aktivitas Normal 24/7 Berbasis CMU SEI GHOSTS & Daily Stochastic Planner.
+Simulator Aktivitas Normal 24/7 Berbasis CMU SEI GHOSTS & Daily Stochastic Planner (Opsi 1).
 Target Endpoint : LIN-AZURE-01 (1 GB RAM) & LIN-NEW-02 (Mode --run-session-now)
 Karakteristik   :
   - Hanya menggunakan Python Standard Library (RAM residen ~10-13 MB, nol tight loop).
   - Session-Based SSH Loopback (1 koneksi SSH publickey per sesi -> auid>=1000 & ssh_logon_count=1).
-  - Logical Workflow Chains (WF-1..WF-3 per persona, bukan acak perintah lepas).
-  - Two-Scale Human Think-Time (10-45s intra-workflow, 120-360s antar-workflow).
-  - Distribusi Long-Tail 24/7 (~75-85% jam kerja, ~10-15% sore, ~3-5% lembur dini hari sah, ~3-5% akhir pekan).
+  - Logical Workflow Chains kontekstual (WF-1..WF-3 per persona, bebas duplikasi beruntun).
+  - Two-Scale Human Think-Time (10-45s intra-workflow, 120-360s antar-workflow + penyelarasan durasi target).
+  - Persona-Driven 4-Block Planner + Morning Login Wave + Kalender Libur + Mid-Day Aware Catch-Up.
+  - Distribusi Long-Tail 24/7 (80-84% jam kerja, 10-13% lembur sore, 2-3% dini hari sah, 2-4% akhir pekan/libur).
   - Zero Contamination & Zero Textual Label Leakage pada argumen dan berkas kerja user.
 """
 
@@ -68,16 +69,55 @@ def get_agent_id() -> str:
     return socket.gethostname()
 
 
+# Kalender libur nasional (mengikuti pola penjadwalan weekend minimal)
+HOLIDAY_DATES = {"2026-12-25"}
+
+# Parameter persona & bobot stokastik per akun LIN-AZURE-01 (Spesifikasi Opsi 1 Bab 4.2)
+USER_SCHEDULING_PROFILES: Dict[str, Dict[str, Any]] = {
+    "lin_user01": {
+        "profile": "Linux_Standard_User",
+        "persona": "Backend / App Developer",
+        "weekday_session_range": (3, 4),
+        "morning_wave_prob": 0.90,
+        "early_bird_window": (10, 65),  # 08:10-09:05 WITA
+        "block_weights": {"morning_early": 1.05, "morning_late": 1.25, "afternoon": 1.25, "evening_close": 1.10},
+        "evening_overtime_prob": 0.45,
+        "late_night_prob": 0.14,
+        "late_night_max_14d": 2,
+        "weekend_prob": 0.10,
+    },
+    "lin_user02": {
+        "profile": "Linux_Sudoer_Admin",
+        "persona": "SysAdmin / DevOps",
+        "weekday_session_range": (4, 5),
+        "morning_wave_prob": 0.95,
+        "early_bird_window": (0, 35),   # 08:00-08:35 WITA
+        "block_weights": {"morning_early": 1.40, "morning_late": 1.15, "afternoon": 1.15, "evening_close": 1.10},
+        "evening_overtime_prob": 0.60,
+        "late_night_prob": 0.35,
+        "late_night_max_14d": 3,
+        "weekend_prob": 0.45,
+    },
+    "lin_user03": {
+        "profile": "Linux_Standard_User",
+        "persona": "QA / Deployment Operator",
+        "weekday_session_range": (3, 4),
+        "morning_wave_prob": 0.88,
+        "early_bird_window": (15, 70),  # 08:15-09:10 WITA
+        "block_weights": {"morning_early": 0.90, "morning_late": 1.15, "afternoon": 1.30, "evening_close": 1.30},
+        "evening_overtime_prob": 0.55,
+        "late_night_prob": 0.04,
+        "late_night_max_14d": 1,
+        "weekend_prob": 0.15,
+    },
+}
+
 USER_PROFILES: Dict[str, str] = {
-    "lin_user01": "Linux_Standard_User",
-    "lin_user02": "Linux_Sudoer_Admin",
-    "lin_user03": "Linux_Standard_User",
+    u: str(cfg["profile"]) for u, cfg in USER_SCHEDULING_PROFILES.items()
 }
 
 WEEKEND_PROB_BY_USER: Dict[str, float] = {
-    "lin_user01": 0.05,
-    "lin_user02": 0.20,
-    "lin_user03": 0.10,
+    u: float(cfg["weekend_prob"]) for u, cfg in USER_SCHEDULING_PROFILES.items()
 }
 
 
@@ -184,26 +224,56 @@ def _build_workflow_steps(username: str, wf_name: str, allow_apt_update: bool) -
     ]
 
 
-def _choose_workflows_for_context(time_context: str, rng: random.Random) -> List[str]:
-    pool = ["WF-1", "WF-2", "WF-3"]
-    if time_context in ("weekend", "late_night_maintenance"):
+def select_workflows_for_session(
+    username: str,
+    user_profile: str,
+    time_context: str,
+    rng: random.Random,
+) -> List[str]:
+    """Memilih rantai workflow kontekstual sesuai Bab 4.3 & bebas duplikasi beruntun (next_wf != prev_wf)."""
+    is_admin = username == "lin_user02" or user_profile == "Linux_Sudoer_Admin"
+    if time_context == "late_night_maintenance":
+        if is_admin:
+            pool = ["WF-2", "WF-1"]
+        elif username == "lin_user03":
+            pool = ["WF-1", "WF-3"]
+        else:
+            pool = ["WF-1", "WF-2"]
         count = rng.randint(1, 2)
     elif time_context == "evening_overtime":
-        count = rng.randint(2, 3)
+        pool = ["WF-1", "WF-2"]
+        count = rng.randint(1, 2)
+    elif time_context == "weekend":
+        pool = ["WF-1", "WF-2"] if is_admin else ["WF-1", "WF-3"]
+        count = rng.randint(1, 2)
     else:
+        pool = ["WF-1", "WF-2", "WF-3"]
         count = rng.randint(2, 4)
 
     chosen: List[str] = []
-    for i in range(count):
-        if i < len(pool) and i == 0:
-            chosen = list(rng.sample(pool, min(count, len(pool))))
-        elif len(chosen) < count:
-            chosen.append(rng.choice(pool))
-    return chosen[:count]
+    prev_wf: Optional[str] = None
+    for idx in range(count):
+        if idx == 0 and time_context == "late_night_maintenance" and is_admin:
+            next_wf = "WF-2"
+        else:
+            candidates = [wf for wf in pool if wf != prev_wf] or pool
+            next_wf = rng.choice(candidates)
+        chosen.append(next_wf)
+        prev_wf = next_wf
+    return chosen
+
+
+def _choose_workflows_for_context(
+    time_context: str,
+    rng: random.Random,
+    username: str = "lin_user01",
+    user_profile: str = "Linux_Standard_User",
+) -> List[str]:
+    return select_workflows_for_session(username, user_profile, time_context, rng)
 
 
 # ==============================================================================
-# 2. DAILY STOCHASTIC PLANNER (DISTRIBUSI LONG-TAIL 24/7 REALISTIS)
+# 2. DAILY STOCHASTIC PLANNER (PERSONA + 4 BLOK KERJA + MID-DAY AWARE)
 # ==============================================================================
 
 def _random_dt_between(target_day: date, start_hm: Tuple[int, int], end_hm: Tuple[int, int], tz, rng: random.Random) -> datetime:
@@ -221,80 +291,241 @@ def _ensure_min_spacing(candidates: List[Tuple[datetime, str, int]], min_gap_min
             accepted.append((dt_start, ctx, dur))
             continue
         prev_dt, _, prev_dur = accepted[-1]
-        prev_end = prev_dt + timedelta(minutes=prev_dur + 10)
-        if dt_start >= prev_end and (dt_start - prev_dt).total_seconds() >= min_gap_min * 60:
+        prev_end = prev_dt + timedelta(minutes=prev_dur)
+        min_next = prev_end + timedelta(minutes=min_gap_min)
+        if dt_start >= min_next:
             accepted.append((dt_start, ctx, dur))
+        elif ctx == "business_hours":
+            is_fri = dt_start.weekday() == 4
+            morning_cutoff = dtime(11, 45)
+            lunch_end = dtime(13, 30) if is_fri else dtime(13, 5)
+            min_end = (min_next + timedelta(minutes=dur)).time()
+            if dt_start.hour < 12 and min_next.hour < 12 and min_next.time() <= morning_cutoff:
+                accepted.append((min_next, ctx, dur))
+            elif dt_start.hour >= 13 and min_next.time() >= lunch_end and min_next.time() <= dtime(16, 45) and min_end <= dtime(17, 12):
+                accepted.append((min_next, ctx, dur))
+        elif ctx == "evening_overtime" and min_next.time() <= dtime(21, 15):
+            accepted.append((min_next, ctx, dur))
     return accepted
+
+
+def is_holiday_or_weekend(target_day: date) -> bool:
+    return target_day.weekday() >= 5 or target_day.isoformat() in HOLIDAY_DATES
+
+
+def _draw_midday_catchup_slot(
+    username: str,
+    target_day: date,
+    now_local: datetime,
+    tz,
+    rng: random.Random,
+) -> Optional[Tuple[datetime, str, int]]:
+    """
+    Mid-Day Aware Catch-Up: saat systemd service di-restart siang/sore hari, tetap jadwalkan
+    sesi tersisa pada hari yang sama tanpa menunggu 00:05 esok hari.
+    """
+    hr = now_local.hour + now_local.minute / 60.0
+    if is_holiday_or_weekend(target_day):
+        if hr >= 15.5:
+            return None
+        prob = 0.70 if username == "lin_user02" else 0.20
+        if rng.random() > prob:
+            return None
+        end_dt = min(
+            datetime.combine(target_day, dtime(15, 30), tzinfo=tz),
+            now_local + timedelta(minutes=75),
+        )
+        span = max(90, int((end_dt - (now_local + timedelta(seconds=45))).total_seconds()))
+        dt_start = now_local + timedelta(seconds=rng.randint(45, span))
+        return (dt_start, "weekend", rng.randint(10, 15))
+
+    if hr < 16.75:
+        biz_end = datetime.combine(target_day, dtime(16, 45), tzinfo=tz)
+        window_end = min(biz_end, now_local + timedelta(minutes=95))
+        span = max(90, int((window_end - (now_local + timedelta(seconds=45))).total_seconds()))
+        dt_start = now_local + timedelta(seconds=rng.randint(45, span))
+        return (dt_start, "business_hours", rng.randint(22, 35))
+
+    if hr < 21.25 and rng.random() < 0.65:
+        ev_end = min(
+            datetime.combine(target_day, dtime(21, 15), tzinfo=tz),
+            now_local + timedelta(minutes=75),
+        )
+        span = max(90, int((ev_end - (now_local + timedelta(seconds=45))).total_seconds()))
+        dt_start = now_local + timedelta(seconds=rng.randint(45, span))
+        return (dt_start, "evening_overtime", rng.randint(15, 25))
+
+    return None
+
+
+def schedule_overtime_slots(
+    target_day: date,
+    cfg: Dict[str, Any],
+    has_afternoon_activity: bool,
+    tz,
+    rng: random.Random,
+) -> Optional[Tuple[datetime, str, int]]:
+    """Menjadwalkan lembur sore bersambung: 70% (17:15-19:30) & 30% remote singkat (19:45-21:15)."""
+    if rng.random() >= float(cfg["evening_overtime_prob"]):
+        return None
+    is_friday = target_day.weekday() == 4
+    if is_friday and rng.random() < 0.25:
+        return None
+    use_early_overtime = rng.random() < 0.70
+    if use_early_overtime and (cfg["profile"] == "Linux_Sudoer_Admin" or has_afternoon_activity):
+        dt_ev = _random_dt_between(target_day, (17, 15), (19, 30), tz, rng)
+    else:
+        dt_ev = _random_dt_between(target_day, (19, 45), (21, 15), tz, rng)
+    return (dt_ev, "evening_overtime", rng.randint(15, 25))
+
+
+def _pick_weekday_session_count(target_day: date, cfg: Dict[str, Any], rng: random.Random) -> int:
+    _, hi = cfg["weekday_session_range"]
+    wd = target_day.weekday()
+    if wd in {1, 2, 3}:  # Selasa-Kamis paling padat (4-5 sesi/akun)
+        if hi <= 4:
+            return rng.choices([4, 5], weights=[0.65, 0.35], k=1)[0]
+        return rng.choices([4, 5], weights=[0.28, 0.72], k=1)[0]
+    if wd == 4:  # Jumat sedikit lebih ringan
+        if hi <= 4:
+            return rng.choices([3, 4], weights=[0.40, 0.60], k=1)[0]
+        return rng.choices([3, 4, 5], weights=[0.20, 0.55, 0.25], k=1)[0]
+    # Senin
+    if hi <= 4:
+        return rng.choices([3, 4], weights=[0.25, 0.75], k=1)[0]
+    return rng.choices([4, 5], weights=[0.55, 0.45], k=1)[0]
+
+
+def _pick_block_slot_for_day(
+    target_day: date,
+    block_name: str,
+    cfg: Dict[str, Any],
+    tz,
+    rng: random.Random,
+) -> datetime:
+    is_friday = target_day.weekday() == 4
+    if block_name == "morning_early":
+        lo_m, hi_m = cfg.get("early_bird_window", (5, 70))
+        s_h, s_m = 8 + (lo_m // 60), lo_m % 60
+        e_h, e_m = 8 + (hi_m // 60), hi_m % 60
+        return _random_dt_between(target_day, (s_h, s_m), (e_h, e_m), tz, rng)
+    if block_name == "morning_late":
+        end_hm = (11, 35) if is_friday else (11, 45)
+        return _random_dt_between(target_day, (9, 30), end_hm, tz, rng)
+    if block_name == "afternoon":
+        start_hm = (13, 30) if is_friday else (13, 5)
+        return _random_dt_between(target_day, start_hm, (15, 0), tz, rng)
+    # evening_close (bobot Jumat sudah diturunkan 0.45x setelah 15:30)
+    end_hm = (16, 15) if is_friday else (16, 45)
+    return _random_dt_between(target_day, (15, 15), end_hm, tz, rng)
 
 
 def generate_daily_schedule(
     target_day: date,
     now_local: Optional[datetime] = None,
     seed: Optional[int] = None,
+    late_night_tracker: Optional[Dict[str, int]] = None,
 ) -> List[PlannedSession]:
     """
-    Menghasilkan jadwal stokastik untuk 1 hari (independen per user, long-tail distribution):
-    - Senin-Jumat:
-        * Jam kerja utama (08:05-11:25 & 13:05-16:25) : ~75-85% total sesi (jam makan siang 12:00-13:00 sepi)
-        * Lembur sore/malam (17:30-21:00)            : ~15% per user/hari
-        * Larut malam / dini hari sah (00:20-02:05 / 22:30-23:45) : ~4% per user/hari (~1-2 kali per 14 hari)
-    - Sabtu-Minggu:
-        * Probabilitas per user (lin_user02=20%, lin_user03=10%, lin_user01=5%), maksimal 1 sesi cek 10-15 menit.
+    Daily Stochastic Planner Berbasis Persona & 4 Blok Kerja (Opsi 1 LIN-AZURE-01):
+      - Senin-Jumat (non-libur): 3-5 sesi/akun di 4 blok kerja (istirahat 12:00-13:00 kosong;
+        Jumat istirahat 11:45-13:30 dan bobot sore 0.45x; Selasa-Kamis paling padat).
+      - Target 14 hari penuh (3 akun): ~125-155 sesi (~42-52 sesi/akun, ~55-72 jendela 1 jam/akun).
+      - Proporsi Long-Tail: business_hours 80-84%, evening_overtime 10-13%,
+        late_night_maintenance 2-3%, weekend 2-4%.
+      - Akhir pekan & Hari Libur Nasional (2026-12-25): pola weekend minimal.
     """
     tz = get_local_tz()
-    rng = random.Random(seed if seed is not None else int(target_day.strftime("%Y%m%d")) ^ random.SystemRandom().randint(1, 10**6))
-    is_weekend = target_day.weekday() >= 5
+    day_seed = seed if seed is not None else int(target_day.strftime("%Y%m%d")) ^ random.SystemRandom().randint(1, 10**6)
+    rng = random.Random(day_seed)
+    holiday_mode = is_holiday_or_weekend(target_day)
+    is_friday = target_day.weekday() == 4
+    is_midday_today = now_local is not None and target_day == now_local.date() and now_local.hour >= 8
     planned: List[PlannedSession] = []
 
-    for username, profile in USER_PROFILES.items():
+    for username, cfg in USER_SCHEDULING_PROFILES.items():
+        profile = str(cfg["profile"])
         slots: List[Tuple[datetime, str, int]] = []
 
-        if is_weekend:
-            if rng.random() < WEEKEND_PROB_BY_USER[username]:
-                dt_wk = _random_dt_between(target_day, (9, 30), (15, 45), tz, rng)
+        if holiday_mode:
+            if rng.random() < float(cfg["weekend_prob"]):
+                if rng.random() < 0.55:
+                    dt_wk = _random_dt_between(target_day, (9, 0), (11, 45), tz, rng)
+                else:
+                    dt_wk = _random_dt_between(target_day, (13, 0), (15, 30), tz, rng)
                 slots.append((dt_wk, "weekend", rng.randint(10, 15)))
         else:
-            # 1. Jam kerja utama: santai (1-2 sesi: 30%), normal (2 sesi: 45%), sibuk (3 sesi: 25%)
-            roll = rng.random()
-            if roll < 0.30:
-                n_biz = rng.choice([1, 2])
-            elif roll < 0.75:
-                n_biz = 2
-            else:
-                n_biz = rng.choice([3, 4])
+            n_biz = _pick_weekday_session_count(target_day, cfg, rng)
+            has_morning_wave = rng.random() < float(cfg["morning_wave_prob"])
+            chosen_blocks: List[str] = []
 
-            morning_slots = [(8, 5), (11, 15)]
-            afternoon_slots = [(13, 5), (16, 15)]
-            for idx in range(n_biz):
-                # Sebar seimbang antara sesi pagi & sesi sore (hindari jam makan siang 12:00-13:00)
-                if idx == 0:
-                    dt_b = _random_dt_between(target_day, morning_slots[0], morning_slots[1], tz, rng)
-                elif idx == 1:
-                    dt_b = _random_dt_between(target_day, afternoon_slots[0], afternoon_slots[1], tz, rng)
-                elif rng.random() < 0.45:
-                    dt_b = _random_dt_between(target_day, morning_slots[0], morning_slots[1], tz, rng)
+            if has_morning_wave:
+                chosen_blocks.append("morning_early")
+
+            rem_blocks = ["morning_late", "afternoon", "evening_close"]
+            if not has_morning_wave and "morning_late" not in chosen_blocks:
+                chosen_blocks.append("morning_late")
+
+            b_weights = dict(cfg["block_weights"])
+            if is_friday:
+                b_weights["evening_close"] = float(b_weights.get("evening_close", 1.0)) * 0.45
+
+            while len(chosen_blocks) < n_biz:
+                unused = [b for b in rem_blocks if b not in chosen_blocks]
+                if unused:
+                    w_list = [float(b_weights.get(b, 1.0)) for b in unused]
+                    chosen_blocks.append(rng.choices(unused, weights=w_list, k=1)[0])
                 else:
-                    dt_b = _random_dt_between(target_day, afternoon_slots[0], afternoon_slots[1], tz, rng)
-                slots.append((dt_b, "business_hours", rng.randint(18, 36)))
+                    extra_blk = "morning_late" if chosen_blocks.count("morning_late") == 1 else rng.choice(["morning_late", "afternoon"])
+                    chosen_blocks.append(extra_blk)
 
-            # 2. Lembur sore / malam (17:30-21:00) ~10-15% dari total sesi (~20-22% peluang/user/hari kerja)
-            if rng.random() < 0.22:
-                dt_ev = _random_dt_between(target_day, (17, 30), (20, 50), tz, rng)
-                slots.append((dt_ev, "evening_overtime", rng.randint(15, 28)))
+            block_counts: Dict[str, int] = {}
+            for blk in chosen_blocks:
+                block_counts[blk] = block_counts.get(blk, 0) + 1
 
-            # 3. Larut malam / maintenance dini hari sah ~4.5% per user/hari (~1-2x per 14 hari)
-            if rng.random() < 0.045:
+            for blk, cnt in block_counts.items():
+                if cnt == 1:
+                    dt_b = _pick_block_slot_for_day(target_day, blk, cfg, tz, rng)
+                    slots.append((dt_b, "business_hours", rng.randint(22, 35)))
+                else:
+                    if blk == "morning_late":
+                        slots.append((_random_dt_between(target_day, (9, 30), (10, 10), tz, rng), "business_hours", rng.randint(22, 30)))
+                        slots.append((_random_dt_between(target_day, (10, 48), (11, 45), tz, rng), "business_hours", rng.randint(24, 35)))
+                    elif blk == "afternoon":
+                        s_aft = (13, 30) if is_friday else (13, 5)
+                        slots.append((_random_dt_between(target_day, s_aft, (13, 50), tz, rng), "business_hours", rng.randint(22, 28)))
+                        slots.append((_random_dt_between(target_day, (14, 30), (15, 5), tz, rng), "business_hours", rng.randint(24, 35)))
+                    else:
+                        slots.append((_pick_block_slot_for_day(target_day, blk, cfg, tz, rng), "business_hours", rng.randint(22, 35)))
+
+            has_afternoon = any(b in {"afternoon", "evening_close"} for b in chosen_blocks)
+            ot_slot = schedule_overtime_slots(target_day, cfg, has_afternoon, tz, rng)
+            if ot_slot is not None:
+                slots.append(ot_slot)
+
+            ln_count = int((late_night_tracker or {}).get(username, 0))
+            ln_max = int(cfg.get("late_night_max_14d", 1))
+            if ln_count < ln_max and rng.random() < float(cfg["late_night_prob"]):
                 if rng.random() < 0.55:
-                    dt_ln = _random_dt_between(target_day, (22, 30), (23, 45), tz, rng)
+                    dt_ln = _random_dt_between(target_day, (22, 30), (23, 50), tz, rng)
                 else:
-                    dt_ln = _random_dt_between(target_day, (0, 20), (2, 10), tz, rng)
-                slots.append((dt_ln, "late_night_maintenance", rng.randint(12, 22)))
+                    dt_ln = _random_dt_between(target_day, (0, 20), (2, 0), tz, rng)
+                slots.append((dt_ln, "late_night_maintenance", rng.randint(10, 20)))
 
-        spaced = _ensure_min_spacing(slots)
+        spaced = _ensure_min_spacing(slots, min_gap_min=35)
+        if now_local is not None:
+            spaced = [s for s in spaced if s[0] > now_local + timedelta(seconds=20)]
+
+        if is_midday_today and not spaced:
+            catchup = _draw_midday_catchup_slot(username, target_day, now_local, tz, rng)
+            if catchup is not None:
+                spaced.append(catchup)
+
+        if late_night_tracker is not None and any(ctx == "late_night_maintenance" for _, ctx, _ in spaced):
+            late_night_tracker[username] = int(late_night_tracker.get(username, 0)) + 1
+
         for dt_start, ctx, dur_min in spaced:
-            if now_local is not None and dt_start <= now_local:
-                continue
-            wfs = _choose_workflows_for_context(ctx, rng)
+            wfs = select_workflows_for_session(username, profile, ctx, rng)
             planned.append(
                 PlannedSession(
                     session_id=f"sess-{target_day.strftime('%Y%m%d')}-{username}-{uuid.uuid4().hex[:6]}",
@@ -339,14 +570,15 @@ def build_session_shell_script(
 ) -> Tuple[str, List[str]]:
     """
     Merangkai satu skrip bash berurutan untuk dijalankan di dalam 1 koneksi SSH tunggal,
-    menerapkan Two-Scale Human Think-Time:
+    menerapkan Two-Scale Human Think-Time yang diselaraskan ke target_duration_min:
       - Intra-workflow : 10-45 detik (fast mode: 1-2 detik)
       - Antar-workflow : 120-360 detik (fast mode: 2-4 detik)
     """
     r = rng or random.Random()
     local_day = session.scheduled_local.date()
-    lines: List[str] = ["set -e"]
+    entries: List[Tuple[str, Any]] = []
     executed_cmds: List[str] = []
+    total_sleep_sec = 0
 
     intra_range = (1, 2) if fast_mode else (10, 45)
     inter_range = (2, 4) if fast_mode else (120, 360)
@@ -359,15 +591,32 @@ def build_session_shell_script(
         )
         steps = _build_workflow_steps(session.username, wf_name, allow_apt_update=allow_apt)
         for st_idx, cmd in enumerate(steps):
-            lines.append(cmd)
+            entries.append(("cmd", cmd))
             executed_cmds.append(cmd)
             if st_idx < len(steps) - 1:
                 delay_s = r.randint(*intra_range)
-                lines.append(f"sleep {delay_s}")
+                entries.append(("sleep", delay_s))
+                total_sleep_sec += delay_s
         if wf_idx < len(session.workflows) - 1:
             gap_s = r.randint(*inter_range)
-            lines.append(f"sleep {gap_s}")
+            entries.append(("sleep", gap_s))
+            total_sleep_sec += gap_s
 
+    if not fast_mode and session.target_duration_min > 0:
+        target_sec = max(total_sleep_sec, int(session.target_duration_min * 60))
+        deficit = target_sec - total_sleep_sec
+        if deficit > 30:
+            sleep_indices = [idx for idx, item in enumerate(entries) if item[0] == "sleep"]
+            if sleep_indices:
+                per_gap = deficit // len(sleep_indices)
+                rem = deficit % len(sleep_indices)
+                for pos, idx in enumerate(sleep_indices):
+                    new_sec = int(entries[idx][1]) + per_gap + (1 if pos < rem else 0)
+                    entries[idx] = ("sleep", new_sec)
+
+    lines: List[str] = ["set -e"]
+    for kind, val in entries:
+        lines.append(f"sleep {int(val)}" if kind == "sleep" else str(val))
     lines.append("exit 0")
     return "\n".join(lines) + "\n", executed_cmds
 
@@ -455,6 +704,8 @@ def _run_daemon_loop() -> None:
     planned_date: Optional[date] = None
     day_queue: List[PlannedSession] = []
     active_threads: List[threading.Thread] = []
+    late_night_tracker: Dict[str, int] = {u: 0 for u in USER_SCHEDULING_PROFILES}
+    cycle_start_day: Optional[date] = None
 
     def _handle_sig(_signum, _frame):
         _STOP_EVENT.set()
@@ -466,17 +717,35 @@ def _run_daemon_loop() -> None:
         now_local = datetime.now(tz)
         today = now_local.date()
 
-        # Susun jadwal baru saat startup atau setiap lewat pukul 00:05 lokal
+        if cycle_start_day is None or (today - cycle_start_day).days >= 14:
+            cycle_start_day = today
+            late_night_tracker = {u: 0 for u in USER_SCHEDULING_PROFILES}
+
+        # Susun jadwal baru saat startup (Mid-Day Aware) atau setiap lewat pukul 00:05 lokal
         if planned_date != today and (planned_date is None or now_local.time() >= dtime(0, 5)):
-            day_queue = generate_daily_schedule(today, now_local=now_local)
+            day_queue = generate_daily_schedule(
+                today,
+                now_local=now_local,
+                late_night_tracker=late_night_tracker,
+            )
             planned_date = today
             print(
-                f"[PLANNER {now_local.strftime('%F %T')}] Jadwal {today.isoformat()} siap: {len(day_queue)} sesi.",
+                f"[PLANNER {now_local.strftime('%F %T')}] Jadwal {today.isoformat()} siap (Mid-Day Aware): {len(day_queue)} sesi.",
                 flush=True,
             )
+            for s in day_queue:
+                print(
+                    f"   -> {s.scheduled_local.strftime('%H:%M:%S')} | {s.username:10s} | "
+                    f"{s.time_context:22s} | wfs={','.join(s.workflows)} | est={s.target_duration_min}m",
+                    flush=True,
+                )
 
         while day_queue and day_queue[0].scheduled_local <= datetime.now(tz) and not _STOP_EVENT.is_set():
             due = day_queue.pop(0)
+            print(
+                f"[START {datetime.now(tz).strftime('%F %T')}] {due.username} ({due.time_context}, wfs={due.workflows})",
+                flush=True,
+            )
             th = threading.Thread(
                 target=execute_ssh_session,
                 args=(due, False),
@@ -500,7 +769,23 @@ def _run_daemon_loop() -> None:
         _STOP_EVENT.wait(wait_sec)
 
 
-def print_dry_run_plan(days: int = 1, seed: Optional[int] = None) -> None:
+def _estimate_hourly_windows(sessions: List[PlannedSession]) -> int:
+    """Menghitung estimasi jumlah jendela 1 jam unik yang disentuh langkah sesi aktif."""
+    buckets = set()
+    for s in sessions:
+        start_dt = s.scheduled_local
+        end_dt = start_dt + timedelta(minutes=max(1, int(s.target_duration_min)))
+        cur_hr = start_dt.replace(minute=0, second=0, microsecond=0)
+        while cur_hr <= end_dt:
+            next_hr = cur_hr + timedelta(hours=1)
+            overlap_sec = (min(end_dt, next_hr) - max(start_dt, cur_hr)).total_seconds()
+            if overlap_sec >= 120:
+                buckets.add(cur_hr.isoformat())
+            cur_hr = next_hr
+    return len(buckets)
+
+
+def print_dry_run_plan(days: int = 1, seed: Optional[int] = None, start_time: Optional[str] = None) -> None:
     tz = get_local_tz()
     start_day = datetime.now(tz).date()
     ctx_counts: Dict[str, int] = {
@@ -509,31 +794,62 @@ def print_dry_run_plan(days: int = 1, seed: Optional[int] = None) -> None:
         "late_night_maintenance": 0,
         "weekend": 0,
     }
+    per_user_sessions: Dict[str, List[PlannedSession]] = {u: [] for u in USER_SCHEDULING_PROFILES}
+    late_night_tracker: Dict[str, int] = {u: 0 for u in USER_SCHEDULING_PROFILES}
     total_sessions = 0
-    base_seed = seed if seed is not None else 20261206
+    base_seed = seed if seed is not None else 20261216
+
+    sim_now_first_day: Optional[datetime] = None
+    if start_time:
+        hh, mm = [int(p) for p in start_time.strip().split(":", 1)]
+        sim_now_first_day = datetime.combine(start_day, dtime(hh, mm), tzinfo=tz)
 
     for d_off in range(max(1, days)):
         day = start_day + timedelta(days=d_off)
-        sched = generate_daily_schedule(day, now_local=None, seed=base_seed + d_off)
+        now_arg = sim_now_first_day if d_off == 0 else None
+        sched = generate_daily_schedule(
+            day,
+            now_local=now_arg,
+            seed=base_seed + d_off,
+            late_night_tracker=late_night_tracker,
+        )
         total_sessions += len(sched)
         if days == 1 or d_off < 3:
-            print(f"\n=== Rencana Jadwal {day.isoformat()} ({day.strftime('%A')}) · {len(sched)} sesi ===")
+            hol_tag = " [HOLIDAY/WEEKEND]" if day.isoformat() in HOLIDAY_DATES else ""
+            note = f" [Mid-Day start={sim_now_first_day.strftime('%H:%M')}]" if now_arg else ""
+            print(f"\n=== Rencana Jadwal Linux {day.isoformat()} ({day.strftime('%A')}{hol_tag}{note}) · {len(sched)} sesi ===")
             for s in sched:
                 print(
-                    f"  {s.scheduled_local.strftime('%H:%M:%S')} | {s.username:10s} | "
-                    f"{s.time_context:22s} | wfs={','.join(s.workflows)} | est={s.target_duration_min}m"
+                    f"  {s.scheduled_local.strftime('%H:%M:%S')} | {s.username:10s} ({s.profile:19s}) | "
+                    f"{s.time_context:22s} | wfs={','.join(s.workflows):11s} | est={s.target_duration_min}m"
                 )
         for s in sched:
             ctx_counts[s.time_context] = ctx_counts.get(s.time_context, 0) + 1
+            per_user_sessions[s.username].append(s)
 
-    print(f"\n=== Ringkasan Distribusi Long-Tail ({days} Hari · Total {total_sessions} Sesi) ===")
+    print(f"\n=== Ringkasan Distribusi Long-Tail Linux ({days} Hari · Total {total_sessions} Sesi) ===")
     for k, cnt in ctx_counts.items():
         pct = (cnt / total_sessions * 100.0) if total_sessions else 0.0
         print(f"  - {k:24s}: {cnt:3d} sesi ({pct:5.1f}%)")
 
+    print("\n=== Ringkasan Proyeksi per Akun (Target MATURE >= 50 jendela bersih) ===")
+    for uname in sorted(per_user_sessions.keys()):
+        ulist = per_user_sessions[uname]
+        est_win = _estimate_hourly_windows(ulist)
+        u_biz = sum(1 for s in ulist if s.time_context == "business_hours")
+        u_ot = sum(1 for s in ulist if s.time_context == "evening_overtime")
+        u_ln = sum(1 for s in ulist if s.time_context == "late_night_maintenance")
+        u_wk = sum(1 for s in ulist if s.time_context == "weekend")
+        mature_tag = "MATURE READY >=50" if est_win >= 50 else f"PROJECTION (<50: {est_win})"
+        print(
+            f"  - {uname:10s} ({USER_PROFILES[uname]:19s}): {len(ulist):2d} sesi "
+            f"[biz={u_biz:2d}, ot={u_ot:2d}, late={u_ln:2d}, wknd={u_wk:2d}] | "
+            f"est_1h_windows={est_win:2d} [{mature_tag}]"
+        )
+
 
 def infer_time_context(dt_local: datetime) -> str:
-    if dt_local.weekday() >= 5:
+    if is_holiday_or_weekend(dt_local.date()):
         return "weekend"
     hr = dt_local.hour + dt_local.minute / 60.0
     if 8.0 <= hr < 17.5:
@@ -544,27 +860,30 @@ def infer_time_context(dt_local: datetime) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="UEBA Linux Normal Activity Daemon (CMU GHOSTS 24/7)")
+    parser = argparse.ArgumentParser(description="UEBA Linux Normal Activity Daemon Opsi 1 (CMU GHOSTS 24/7)")
     parser.add_argument("--dry-run-plan", action="store_true", help="Cetak simulasi jadwal harian tanpa mengeksekusi SSH")
     parser.add_argument("--days", type=int, default=1, help="Jumlah hari untuk simulasi --dry-run-plan (mis. 14)")
     parser.add_argument("--seed", type=int, default=None, help="Random seed opsional untuk reproduktifitas --dry-run-plan")
+    parser.add_argument("--start-time", type=str, default=None, help="Simulasi jam mulai HH:MM untuk menguji Mid-Day Aware planner (mis. 14:00)")
     parser.add_argument("--run-session-now", action="store_true", help="Jalankan 1 sesi instan via SSH loopback")
     parser.add_argument("--user", choices=sorted(USER_PROFILES.keys()), default="lin_user01", help="Akun target --run-session-now")
+    parser.add_argument("--daemon", action="store_true", help="Jalankan mode daemon kontinu 24/7 (perilaku default layanan systemd)")
     parser.add_argument("--fast", action="store_true", help="Mode cepat untuk pengujian sensor (jeda 1-4 detik)")
     args = parser.parse_args()
 
     if args.dry_run_plan:
-        print_dry_run_plan(days=args.days, seed=args.seed)
+        print_dry_run_plan(days=args.days, seed=args.seed, start_time=args.start_time)
         return 0
 
     if args.run_session_now:
         now_local = datetime.now(get_local_tz())
         ctx = infer_time_context(now_local)
-        wfs = _choose_workflows_for_context(ctx, random.Random())
+        prof = USER_PROFILES[args.user]
+        wfs = select_workflows_for_session(args.user, prof, ctx, random.Random())
         sess = PlannedSession(
             session_id=f"sess-manual-{now_local.strftime('%Y%m%d%H%M%S')}-{args.user}",
             username=args.user,
-            profile=USER_PROFILES[args.user],
+            profile=prof,
             scheduled_local=now_local,
             time_context=ctx,
             workflows=wfs,

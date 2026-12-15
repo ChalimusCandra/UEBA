@@ -990,8 +990,9 @@ def is_linux_recon(cmd_base: str, full_cmd: str) -> bool:
     if cmd_base in LINUX_RECON_CMDS:
         return True
     if cmd_base == "id":
-        # Abaikan `id -u`, `id -g`, `id -un` bawaan /etc/profile; deteksi `id` polos atau `id -a`
-        return cmd_lower in {"id", "id -a"} or "-a" in cmd_lower.split()
+        tokens = cmd_lower.split()
+        # Abaikan `id -u`, `id -g`, `id -un` bawaan /etc/profile; deteksi `id` polos atau `id -a` (termasuk path penuh /usr/bin/id)
+        return len(tokens) == 1 or "-a" in tokens
     if cmd_base == "sudo" and "-l" in cmd_lower.split():
         return True
     if "/etc/passwd" in cmd_lower or ("find " in cmd_lower and "-perm" in cmd_lower):
