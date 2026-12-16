@@ -19,6 +19,7 @@ Fitur utama:
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta, timezone
@@ -36,9 +37,19 @@ import threading
 import time
 import urllib.request
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
 import zipfile
+
+try:
+    import msvcrt  # type: ignore
+except ImportError:
+    msvcrt = None  # type: ignore
+
+try:
+    import fcntl  # type: ignore
+except ImportError:
+    fcntl = None  # type: ignore
 
 try:
     from zoneinfo import ZoneInfo
@@ -52,6 +63,7 @@ SIM_DATA_DIR = Path(os.getenv("UEBA_SIM_DATA", r"C:\ProgramData\UEBA-Sim"))
 GROUND_TRUTH_PATH = SIM_DATA_DIR / "normal_sessions.jsonl"
 LOCAL_TZ_NAME = os.getenv("TZ", "Asia/Makassar")
 HEALTH_URL = "http://127.0.0.1:8085/health"
+PORTAL_URL = "http://127.0.0.1:8085/portal"
 
 USER_PROFILES: Dict[str, str] = {
     "user_01": "General_Staff",
@@ -770,12 +782,69 @@ def _build_browser_headless_cmd(browser_exe: str, personal_dir: Path, extra_args
         "--disable-sync",
         "--disable-extensions",
         "--disable-dev-shm-usage",
+        "--disable-crash-reporter",
         "--metrics-recording-only",
         "--no-pings",
         "--no-proxy-server",
         f"--user-data-dir={edge_profile}",
         *extra_args,
     ]
+
+
+@contextmanager
+def _opsi_a_heavy_process_lock(
+    shared_dir: Path,
+    timeout_sec: float = 90.0,
+) -> Generator[bool, None, None]:
+    """
+    Cross-process lock berbasis msvcrt.locking (non-blocking LK_NBLCK + polling) pada
+    Shared\\Staging\\.opsi_a_heavy.lock agar 4 sesi SSH paralel tidak menjalankan soffice/msedge
+    berat secara serentak dan memicu lonjakan RAM di VPS.
+    """
+    lock_dir = shared_dir / "Staging"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / ".opsi_a_heavy.lock"
+
+    fd: Optional[int] = None
+    locked = False
+    try:
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o666)
+        deadline = time.monotonic() + max(5.0, float(timeout_sec))
+        while True:
+            try:
+                if msvcrt is not None:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                elif fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.25)
+
+        if locked and os.fstat(fd).st_size == 0:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, b"0")
+        yield locked
+    except OSError:
+        yield False
+    finally:
+        if fd is not None:
+            if locked:
+                try:
+                    if msvcrt is not None:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    elif fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _append_user_activity_note(personal_dir: Path, note_line: str) -> None:
@@ -958,25 +1027,26 @@ def _run_internal_step(action: str, username: str) -> None:
         lo_profile.mkdir(parents=True, exist_ok=True)
         lo_uri = lo_profile.resolve().as_uri()
         try:
-            proc = subprocess.run(
-                [
-                    soffice_exe,
-                    "--headless",
-                    "--norestore",
-                    "--nologo",
-                    "--nodefault",
-                    "--nolockcheck",
-                    f"-env:UserInstallation={lo_uri}",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                    str(personal_dir),
-                    str(xlsx_in),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            with _opsi_a_heavy_process_lock(shared_dir):
+                proc = subprocess.run(
+                    [
+                        soffice_exe,
+                        "--headless",
+                        "--norestore",
+                        "--nologo",
+                        "--nodefault",
+                        "--nolockcheck",
+                        f"-env:UserInstallation={lo_uri}",
+                        "--convert-to",
+                        "pdf",
+                        "--outdir",
+                        str(personal_dir),
+                        str(xlsx_in),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] soffice_pdf rc={proc.returncode}")
         except Exception as exc:
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] soffice_pdf_err={str(exc)[:100]}")
@@ -1018,7 +1088,8 @@ def _run_internal_step(action: str, username: str) -> None:
             [f"--print-to-pdf={pdf_dst}", html_src.resolve().as_uri()],
         )
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            with _opsi_a_heavy_process_lock(shared_dir):
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_print_pdf rc={proc.returncode}")
         except Exception as exc:
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_print_pdf_err={str(exc)[:100]}")
@@ -1063,9 +1134,10 @@ def _run_internal_step(action: str, username: str) -> None:
         if not _is_port_8085_open():
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] Portal 127.0.0.1:8085 unreachable; skipped edge dump-dom")
             return
-        cmd = _build_browser_headless_cmd(browser_exe, personal_dir, ["--dump-dom", HEALTH_URL])
+        cmd = _build_browser_headless_cmd(browser_exe, personal_dir, ["--dump-dom", PORTAL_URL])
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            with _opsi_a_heavy_process_lock(shared_dir):
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_dump_dom rc={proc.returncode}")
         except Exception as exc:
             _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_dump_dom_err={str(exc)[:100]}")

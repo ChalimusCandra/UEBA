@@ -243,6 +243,7 @@ MonitoringMode=Operational
 "@
 
 Write-SeedFile -Force:$ForceOverwriteFiles -Path (Join-Path $SharedOpsLogs "ops_history.log") -Body "2026-12-06 09:00:00 [OK] Initial operational baseline checklist ready"
+Write-SeedFile -Path (Join-Path $SharedStaging ".opsi_a_heavy.lock") -Body "0"
 
 Write-SeedFile -Force:$ForceOverwriteFiles -Path (Join-Path $RestrictedDir "budget_allocation_2026.txt") -Body "CONFIDENTIAL ALLOCATION 2026`nUnit A: 350M`nUnit B: 250M"
 Write-SeedFile -Force:$ForceOverwriteFiles -Path (Join-Path $RestrictedDir "payroll_records.csv") -Body "emp_id,grade,monthly_base`nE-001,III-A,8500000`nE-002,III-B,9200000"

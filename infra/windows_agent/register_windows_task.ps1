@@ -151,8 +151,25 @@ if ((-not $SkipHealthTask) -and (-not [string]::IsNullOrWhiteSpace($HealthScript
 
 if ($StartNow) {
     if ($healthTaskRegistered) {
+        # Hentikan proses win_health_server.py ad-hoc (mis. dari -StartHealthServerNow) agar port 8085 resmi dipegang task
+        $adHocProcs = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.CommandLine -and ($_.CommandLine -like "*win_health_server.py*")
+        }
+        $stoppedAny = $false
+        foreach ($p in $adHocProcs) {
+            try {
+                Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction Stop
+                $stoppedAny = $true
+                Write-Host "[*] Menghentikan win_health_server.py ad-hoc PID $($p.ProcessId) agar port 8085 diserahkan ke Scheduled Task." -ForegroundColor Gray
+            } catch { }
+        }
+        if ($stoppedAny) {
+            Start-Sleep -Milliseconds 500
+        }
+        Stop-ScheduledTask -TaskName $HealthTaskName -ErrorAction SilentlyContinue
         Start-ScheduledTask -TaskName $HealthTaskName -ErrorAction SilentlyContinue
-        Write-Host "[OK] Scheduled Task '$HealthTaskName' langsung dijalankan." -ForegroundColor Green
+        Write-Host "[OK] Scheduled Task '$HealthTaskName' dijalankan; menunggu inisialisasi port 8085 (2 dtk)..." -ForegroundColor Green
+        Start-Sleep -Seconds 2
     }
     Start-ScheduledTask -TaskName $TaskName
     Write-Host "[OK] Scheduled Task '$TaskName' langsung dijalankan." -ForegroundColor Green
