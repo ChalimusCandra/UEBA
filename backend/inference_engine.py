@@ -369,6 +369,7 @@ class UEBAInferenceEngine:
         is_admin: bool,
         priors: Dict[str, Any],
         signals: Dict[str, str],
+        forensic_evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Mesin Cold-Start Guard & Baseline Profiling bersama untuk skema simetris 18F (Linux & Windows v3.0)."""
         t0 = time.perf_counter()
@@ -394,25 +395,91 @@ class UEBAInferenceEngine:
         persist_val = float(features_dict.get(persist_key, 0))
         evasion_val = float(features_dict.get(evasion_key, 0))
         unseen_val = float(features_dict.get(unseen_key, 0))
+        admin_ratio_val = float(features_dict.get("admin_cmd_ratio", 0) or 0)
+
+        policies = rules_registry.get_policies()
+        bf_threshold = float(policies.get("failed_count_brute_force_threshold", 3))
+        fe = forensic_evidence or {}
+        triggered_rules = [str(r) for r in (fe.get("triggered_wazuh_rules") or [])]
+        has_critical_rule = False
+        if triggered_rules:
+            from backend.baseline_lifecycle import extract_critical_wazuh_rules
+
+            has_critical_rule = bool(
+                extract_critical_wazuh_rules(
+                    triggered_rules,
+                    failed_val=failed_val,
+                    bf_threshold=bf_threshold,
+                    has_failed_context=bool(features_dict),
+                )
+            )
+
+        is_priv_profile = is_admin and profile_baseline in {"Privileged_Staff", "Linux_Sudoer_Admin"}
+        admin_explicit_safe = (
+            is_priv_profile
+            and not mitre_list
+            and not has_critical_rule
+            and failed_val < bf_threshold
+            and sens_val == 0
+            and arch_val == 0
+            and novel_ip_val == 0
+            and persist_val == 0
+            and evasion_val == 0
+        )
 
         risk = 12.0
         triggered_hi: List[str] = []
         if sens_val >= 1:
             risk += 55.0 + min(25.0, (sens_val - 1) * 12.0)
             triggered_hi.append(sens_key)
-        if failed_val >= 3:
-            risk += 45.0 + min(30.0, (failed_val - 3) * 4.0)
+        if failed_val >= bf_threshold:
+            risk += 45.0 + min(30.0, (failed_val - bf_threshold) * 4.0)
             triggered_hi.append(failed_key)
-        if not is_admin and priv_val >= 1:
-            risk += 68.0 + min(20.0, (priv_val - 1) * 10.0)
+
+        if not is_priv_profile:
+            if priv_val >= 1:
+                risk += 68.0 + min(20.0, (priv_val - 1) * 10.0)
+                triggered_hi.append(priv_key)
+        elif priv_key == "privileged_logon_count":
+            # Windows Privileged_Staff: privileged logon rutin (0 sinyal serangan) tidak dianggap anomali High-Impact
+            if not admin_explicit_safe and priv_val >= 12:
+                risk += 25.0
+                triggered_hi.append(priv_key)
+        elif priv_val > 6:
+            # Linux_Sudoer_Admin: toleransi rutin sudo_exec_count <= 6
             triggered_hi.append(priv_key)
-        elif is_admin and priv_val >= 12:
-            risk += 25.0
-            triggered_hi.append(priv_key)
-        if recon_val >= 2:
+            risk += 25.0 if priv_val >= 12 else (14.0 + (priv_val - 7) * 2.0)
+
+        admin_routine_applied = False
+        admin_extreme_recon = is_priv_profile and (
+            recon_val >= 10 or (admin_ratio_val > 0.50 and (recon_val >= 3 or priv_val > 6))
+        )
+        if not is_priv_profile:
+            if recon_val >= 2:
+                risk += 30.0 + min(20.0, (recon_val - 2) * 8.0)
+                triggered_hi.append(recon_key)
+        elif admin_extreme_recon:
+            risk += 68.0 + min(20.0, max(0.0, recon_val - 10.0) * 3.0 + max(0.0, admin_ratio_val - 0.50) * 20.0)
+            triggered_hi.append(recon_key)
+        elif admin_explicit_safe and recon_val <= 8 and admin_ratio_val <= 0.40:
+            admin_routine_applied = True
+            if recon_val > 2:
+                risk += min(14.0, (recon_val - 2) * 2.0)
+            if admin_ratio_val > 0.20:
+                risk += min(8.0, (admin_ratio_val - 0.20) * 30.0)
+        elif admin_explicit_safe:
+            if recon_val >= 9:
+                risk += 38.0
+                triggered_hi.append(recon_key)
+            elif recon_val > 2:
+                risk += min(16.0, (recon_val - 2) * 2.5)
+            if admin_ratio_val > 0.40:
+                risk += min(14.0, 6.0 + (admin_ratio_val - 0.40) * 80.0)
+        elif recon_val >= 2:
             risk += 30.0 + min(20.0, (recon_val - 2) * 8.0)
             triggered_hi.append(recon_key)
-        if not is_admin and arch_val >= 1:
+
+        if arch_val >= 1 and (not is_priv_profile or tier_os == "windows_v3"):
             risk += 35.0
             triggered_hi.append(arch_key)
         if novel_ip_val >= 1:
@@ -432,8 +499,11 @@ class UEBAInferenceEngine:
         elif unseen_val >= 4:
             risk += min(18.0, (unseen_val - 3) * 3.5)
 
-        if off_hrs > 0 and (triggered_hi or mitre_list):
-            risk += 6.0
+        if off_hrs > 0:
+            if triggered_hi or mitre_list:
+                risk += 6.0
+            elif admin_routine_applied and (recon_val >= 1 or priv_val >= 1):
+                risk += 4.0
 
         unique_tactics = sorted({
             str(m.get("tactic") or "").strip()
@@ -526,6 +596,7 @@ class UEBAInferenceEngine:
         features_dict: Dict[str, Any],
         profile_baseline: str,
         mitre_techniques: Optional[List[Dict[str, Any]]] = None,
+        forensic_evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Pipeline Linux 18F (Opsi W-1) — Cold-Start Guard & Baseline Profiling sebelum artefak ML Linux dibekukan."""
         is_admin = profile_baseline == "Linux_Sudoer_Admin"
@@ -569,6 +640,7 @@ class UEBAInferenceEngine:
             is_admin=is_admin,
             priors=priors,
             signals=signals,
+            forensic_evidence=forensic_evidence,
         )
 
     def evaluate_windows_v3_profiling(
@@ -576,6 +648,7 @@ class UEBAInferenceEngine:
         features_dict: Dict[str, Any],
         profile_baseline: str,
         mitre_techniques: Optional[List[Dict[str, Any]]] = None,
+        forensic_evidence: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Pipeline Windows v3.0 18F (Opsi W-1) — Cold-Start Guard & Baseline Profiling sebelum re-train 18F."""
         is_admin = profile_baseline == "Privileged_Staff"
@@ -619,6 +692,7 @@ class UEBAInferenceEngine:
             is_admin=is_admin,
             priors=priors,
             signals=signals,
+            forensic_evidence=forensic_evidence,
         )
 
     def evaluate_batch_dataframe(self, df: pd.DataFrame, os_type: str = "windows") -> List[Dict[str, Any]]:

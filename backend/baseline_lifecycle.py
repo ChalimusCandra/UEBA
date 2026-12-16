@@ -30,6 +30,26 @@ DELTA_P95_EPSILON = 0.05
 TAU_FLOOR = 0.05
 
 
+def extract_critical_wazuh_rules(
+    triggered_rules: List[str],
+    failed_val: float,
+    bf_threshold: float,
+    has_failed_context: bool = True,
+) -> List[str]:
+    """Menyaring rule Wazuh kritikal aktif (mengecualikan rule 60122 bila masih di bawah ambang brute force)."""
+    matched_critical_rules: List[str] = []
+    for r in triggered_rules:
+        r_str = str(r)
+        matched_codes = [code for code in CRITICAL_WAZUH_RULES if code in r_str]
+        if not matched_codes:
+            continue
+        # 1x-2x salah ketik password (rule 60122) di bawah ambang brute force tidak mengkarantina baseline
+        if matched_codes == ["60122"] and has_failed_context and failed_val < bf_threshold:
+            continue
+        matched_critical_rules.append(r_str)
+    return matched_critical_rules
+
+
 def evaluate_sanitization_gate(
     ensemble_score: float,
     xgb_score: float,
@@ -71,15 +91,12 @@ def evaluate_sanitization_gate(
     has_failed_context = bool(feats) or ("failed_logons" in auth_ctx)
 
     triggered_rules = [str(r) for r in (fe.get("triggered_wazuh_rules") or [])]
-    matched_critical_rules: List[str] = []
-    for r in triggered_rules:
-        matched_codes = [code for code in CRITICAL_WAZUH_RULES if code in r]
-        if not matched_codes:
-            continue
-        # 1x-2x salah ketik password (rule 60122) di bawah ambang brute force tidak mengkarantina baseline
-        if matched_codes == ["60122"] and has_failed_context and failed_val < bf_threshold:
-            continue
-        matched_critical_rules.append(r)
+    matched_critical_rules = extract_critical_wazuh_rules(
+        triggered_rules,
+        failed_val=failed_val,
+        bf_threshold=bf_threshold,
+        has_failed_context=has_failed_context,
+    )
 
     if matched_critical_rules:
         reasons.append(f"WAZUH_HIGH_RULE({','.join(matched_critical_rules[:3])})")

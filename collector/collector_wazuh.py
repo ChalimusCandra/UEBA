@@ -789,8 +789,13 @@ def _is_benign_browser_4625_self_probe(ev: Dict[str, Any]) -> bool:
 
 
 def _is_safe_win_session_worker(proc_name: str, cmd_line: str) -> bool:
-    """Mengenali wrapper OpenSSH sah (sshd -> cmd /c python ueba_windows_daemon.py --session-worker)."""
-    if proc_name not in {"cmd.exe", "python.exe", "python3.exe"}:
+    """Mengenali proses session harness OpenSSH sah (`cmd.exe`/`python.exe` menjalankan `ueba_windows_daemon.py --session-worker`)."""
+    is_valid_bin = (
+        not proc_name
+        or proc_name in {"cmd.exe", "python.exe", "python3.exe", "py.exe"}
+        or (proc_name.startswith("python") and proc_name.endswith(".exe"))
+    )
+    if not is_valid_bin:
         return False
     low = str(cmd_line or "").lower()
     if "ueba_windows_daemon.py" not in low or "--session-worker" not in low:
@@ -1658,9 +1663,10 @@ class CrossOSCollector:
             if not target_15_early or target_15_early.lower().endswith((".tmp", ".crdownload", ".part")):
                 return
 
-        is_safe_worker = eid in {"4688", "1"} and _is_safe_win_session_worker(proc_name, cmd_line)
+        if eid in {"4688", "1"} and _is_safe_win_session_worker(proc_name, cmd_line) and not is_temp_win_early:
+            return
         is_safe_priv_audit = eid in {"4688", "1"} and _is_safe_win_priv_audit_script(proc_name, cmd_line)
-        suppress_wrapper_rule = (is_safe_worker or is_safe_priv_audit) and rule_id in {"92032", "92052"}
+        suppress_wrapper_rule = is_safe_priv_audit and rule_id in {"92032", "92052"}
 
         bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
         if eid in {"4688", "1"} and proc_name:
@@ -1764,7 +1770,7 @@ class CrossOSCollector:
                 is_recon_proc = bool(_WIN_CMD_RISKY_ARGS_RE.search(cmd_line))
             elif proc_name in WINDOWS_RECON_ADMIN_PROCS:
                 is_recon_proc = True
-            if is_recon_proc and not is_safe_worker:
+            if is_recon_proc:
                 bucket.recon_or_admin_cmd_count += 1
                 is_priority = True
             is_archive_create = bool(_WIN_ARCHIVE_CREATE_RE.search(cmd_line))

@@ -492,6 +492,381 @@ function escapeHtml(str) {
 }
 
 // ============================================================================
+// PEMFORMAT PERINTAH TERMINAL FORENSIK (RAPI & AMAN UNTUK WINDOWS/LINUX)
+// ============================================================================
+let activeFlyoutCommands = [];
+let flyoutCmdRawMode = false;
+let flyoutCmdExpandAll = false;
+
+function cleanEscapedCliText(rawCmd) {
+  const raw = String(rawCmd ?? "").trim();
+  if (!raw) return "";
+  let out = raw;
+  if (out.includes('\\"') || out.includes("\\\\")) {
+    out = out.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  return out.replace(/\s{2,}/g, " ").trim();
+}
+
+function tokenizeCliLine(cmdText) {
+  const tokens = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < cmdText.length; i++) {
+    const ch = cmdText[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      cur += ch;
+    } else if (/\s/.test(ch) && !inQuotes) {
+      if (cur) {
+        tokens.push(cur);
+        cur = "";
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function extractBinaryAndDir(exeToken) {
+  const unquoted = String(exeToken || "").replace(/^"+|"+$/g, "").trim();
+  if (!unquoted) return { binName: "", dirPath: "" };
+  const slashIdx = Math.max(unquoted.lastIndexOf("\\"), unquoted.lastIndexOf("/"));
+  if (slashIdx === -1) return { binName: unquoted, dirPath: "" };
+  return {
+    binName: unquoted.slice(slashIdx + 1) || unquoted,
+    dirPath: unquoted.slice(0, slashIdx),
+  };
+}
+
+function shortenPathHint(dirPath) {
+  const raw = String(dirPath || "").trim();
+  if (!raw) return "";
+  if (raw.length <= 36) return raw;
+  const sep = raw.includes("\\") ? "\\" : "/";
+  const parts = raw.split(sep).filter(Boolean);
+  if (parts.length <= 3) return raw;
+  const first = raw.startsWith("/") ? `${sep}${parts[0]}` : parts[0];
+  return `${first}${sep}...${sep}${parts[parts.length - 1]}`;
+}
+
+function groupCliArguments(argTokens) {
+  const lines = [];
+  let i = 0;
+  while (i < argTokens.length) {
+    const tok = argTokens[i];
+    const next = i + 1 < argTokens.length ? argTokens[i + 1] : null;
+    const isShortFlagPair =
+      next !== null &&
+      (/^[/-][A-Za-z0-9?]{1,12}$/.test(tok) && !tok.includes("=")) &&
+      !/^(?:-|--|\/[A-Za-z?]+$)/.test(next);
+    if (isShortFlagPair) {
+      lines.push(`${tok} ${next}`);
+      i += 2;
+      continue;
+    }
+    lines.push(tok);
+    i += 1;
+  }
+  return lines;
+}
+
+function formatForensicCommandEntry(rawCmd) {
+  const cleaned = cleanEscapedCliText(rawCmd);
+  if (!cleaned) {
+    return {
+      badge: "CMD",
+      tone: "normal",
+      dirHint: "",
+      fullDir: "",
+      compactText: "-",
+      expandedLines: ["-"],
+      isLong: false,
+      rawText: String(rawCmd ?? ""),
+      cleanText: "",
+    };
+  }
+
+  const lineageMatch = cleaned.match(/^Sysmon EID 1 Suspicious Lineage\s+([^:]+):\s*(.*)$/i);
+  if (lineageMatch) {
+    const pairLabel = lineageMatch[1].trim();
+    const restCmd = lineageMatch[2].trim();
+    const tokens = tokenizeCliLine(restCmd);
+    const lines = tokens.length > 1 ? [`${pairLabel}: ${tokens[0]}`, ...groupCliArguments(tokens.slice(1)).map(a => `  ${a}`)] : [cleaned];
+    return {
+      badge: "LINEAGE",
+      tone: "danger",
+      dirHint: pairLabel,
+      fullDir: pairLabel,
+      compactText: `${pairLabel} — ${restCmd || cleaned}`,
+      expandedLines: lines,
+      isLong: cleaned.length > 110 || tokens.length >= 4,
+      rawText: String(rawCmd),
+      cleanText: cleaned,
+    };
+  }
+
+  const psMatch = cleaned.match(/^(?:PS|PowerShell)\s*EID\s*4104\b[:\s]*(.*)$/i);
+  if (psMatch) {
+    const body = (psMatch[1] || cleaned).trim();
+    const tokens = tokenizeCliLine(body);
+    return {
+      badge: "PS 4104",
+      tone: "warn",
+      dirHint: "ScriptBlock",
+      fullDir: "PowerShell ScriptBlock Logging (EID 4104)",
+      compactText: body,
+      expandedLines: tokens.length >= 6 ? groupCliArguments(tokens) : [body],
+      isLong: body.length > 115,
+      rawText: String(rawCmd),
+      cleanText: cleaned,
+    };
+  }
+
+  const eidMatch = cleaned.match(/^EID\s+(\d+)\b(?:\s*\([^)]*\))?\s*(.*)$/i);
+  if (eidMatch) {
+    const eid = eidMatch[1];
+    const rest = (eidMatch[2] || "").trim() || cleaned;
+    const badgeMap = {
+      "4624": "AUTH · 4624",
+      "4625": "FAIL · 4625",
+      "4648": "EXPLICIT · 4648",
+      "4656": "SACL · 4656",
+      "4663": "SACL · 4663",
+      "4672": "PRIV · 4672",
+      "4698": "TASK · 4698",
+      "4720": "ACCT · 4720",
+      "4732": "GROUP · 4732",
+      "7045": "SVC · 7045",
+      "13": "REG · EID 13",
+      "15": "MOTW · EID 15",
+      "6416": "USB · EID 6416",
+    };
+    const tone = ["4625", "4656", "4663"].includes(eid)
+      ? "danger"
+      : ["4648", "13", "4698", "4720", "4732", "7045"].includes(eid)
+        ? "warn"
+        : "info";
+    return {
+      badge: badgeMap[eid] || `EID ${eid}`,
+      tone,
+      dirHint: "",
+      fullDir: "",
+      compactText: rest,
+      expandedLines: [rest],
+      isLong: rest.length > 115,
+      rawText: String(rawCmd),
+      cleanText: cleaned,
+    };
+  }
+
+  const sshMatch = cleaned.match(/^sshd\s+(.*)$/i);
+  if (sshMatch) {
+    const isFail = /failed|invalid/i.test(cleaned);
+    return {
+      badge: "SSHD",
+      tone: isFail ? "danger" : "info",
+      dirHint: "",
+      fullDir: "",
+      compactText: sshMatch[1] || cleaned,
+      expandedLines: [sshMatch[1] || cleaned],
+      isLong: false,
+      rawText: String(rawCmd),
+      cleanText: cleaned,
+    };
+  }
+
+  const tokens = tokenizeCliLine(cleaned);
+  if (tokens.length === 0) {
+    return {
+      badge: "CMD",
+      tone: "normal",
+      dirHint: "",
+      fullDir: "",
+      compactText: cleaned,
+      expandedLines: [cleaned],
+      isLong: false,
+      rawText: String(rawCmd),
+      cleanText: cleaned,
+    };
+  }
+
+  const { binName, dirPath } = extractBinaryAndDir(tokens[0]);
+  const lowerClean = cleaned.toLowerCase();
+  const hasSuspiciousArg = /(?:\s-(?:e|en|enc|encodedcommand)\b|frombase64string|downloadstring|\\restricted\\|\/etc\/shadow)/i.test(lowerClean);
+  const tone = hasSuspiciousArg ? "warn" : "normal";
+
+  const argTokens = tokens.slice(1);
+  let groupedArgs = groupCliArguments(argTokens);
+
+  // Rapikan pembungkus cmd.exe /c "..." hanya satu lapis terluar agar path ber-spasi di dalam tetap utuh
+  if (binName.toLowerCase() === "cmd.exe" && argTokens.length >= 2 && /^\/[ck]$/i.test(argTokens[0])) {
+    let tailText = argTokens.slice(1).join(" ").trim();
+    if (tailText.startsWith('"') && tailText.endsWith('"') && tailText.length >= 2) {
+      tailText = tailText.slice(1, -1).trim();
+    }
+    const innerTokens = tokenizeCliLine(tailText);
+    if (innerTokens.length > 1) {
+      groupedArgs = [argTokens[0], ...groupCliArguments(innerTokens)];
+    }
+  }
+
+  const conciseBody = argTokens.length > 0 ? `${binName} ${argTokens.join(" ")}` : binName;
+  const isLong = conciseBody.length > 130 || (cleaned.length > 165 && groupedArgs.length >= 5);
+  let compactText = conciseBody;
+  if (conciseBody.length > 130) {
+    const headRaw = conciseBody.slice(0, 74);
+    const headSp = headRaw.lastIndexOf(" ");
+    const headTxt = (headSp > 36 ? headRaw.slice(0, headSp) : headRaw).trim();
+    if (conciseBody.length > 175) {
+      const tailRaw = conciseBody.slice(-56);
+      const tailSp = tailRaw.indexOf(" ");
+      const tailTxt = (tailSp !== -1 && tailSp < 24 ? tailRaw.slice(tailSp + 1) : tailRaw).trim();
+      compactText = tailTxt && headTxt.length + tailTxt.length + 10 < conciseBody.length
+        ? `${headTxt} … ${tailTxt}`
+        : `${headTxt} …`;
+    } else {
+      compactText = `${headTxt} …`;
+    }
+  }
+
+  const expandedLines = groupedArgs.length > 0
+    ? [tokens[0], ...groupedArgs.map(arg => `  ${arg}`)]
+    : [tokens[0]];
+
+  return {
+    badge: binName || "CMD",
+    tone,
+    dirHint: shortenPathHint(dirPath),
+    fullDir: dirPath,
+    compactText,
+    expandedLines,
+    argCount: groupedArgs.length,
+    isLong,
+    rawText: String(rawCmd),
+    cleanText: cleaned,
+  };
+}
+
+function formatCommandOneLinePreview(rawCmd, maxLen = 88) {
+  const cleaned = cleanEscapedCliText(rawCmd);
+  if (!cleaned) return "";
+  const meta = formatForensicCommandEntry(cleaned);
+  const txt = meta.compactText || cleaned;
+  return txt.length > maxLen ? `${txt.slice(0, maxLen - 1).trim()}…` : txt;
+}
+
+function cmdToneBadgeClass(tone) {
+  if (tone === "danger") return "bg-red-50 border-red-200 text-red-700";
+  if (tone === "warn") return "bg-amber-50 border-amber-200 text-amber-800";
+  if (tone === "info") return "bg-emerald-50 border-emerald-200 text-emerald-700";
+  return "bg-blue-50 border-blue-200 text-blue-700";
+}
+
+function renderFlyoutCommands() {
+  const wrap = document.getElementById("insp-cmds");
+  const cntBadge = document.getElementById("insp-cmds-count");
+  const toolbar = document.getElementById("insp-cmds-toolbar");
+  const btnExpand = document.getElementById("btn-cmds-expand-all");
+  const btnMode = document.getElementById("btn-cmds-mode");
+  if (!wrap) return;
+
+  const list = Array.isArray(activeFlyoutCommands) ? activeFlyoutCommands : [];
+  if (cntBadge) cntBadge.textContent = `${list.length} perintah`;
+  if (toolbar) toolbar.classList.toggle("hidden", list.length === 0);
+  if (btnExpand) btnExpand.textContent = flyoutCmdExpandAll ? "Ringkas Semua" : "Perluas Semua";
+  if (btnMode) btnMode.textContent = flyoutCmdRawMode ? "Tampilan Rapi" : "Teks Mentah";
+
+  wrap.innerHTML = "";
+  if (list.length === 0) {
+    wrap.innerHTML = `<div class="mono text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 text-slate-500">(Tidak ada sampel command line pada jendela ini)</div>`;
+    return;
+  }
+
+  if (flyoutCmdRawMode) {
+    const pre = document.createElement("pre");
+    pre.className = "mono text-[11.5px] leading-relaxed bg-slate-50 border border-slate-200 rounded-xl p-4 whitespace-pre-wrap cmd-wrap text-slate-800";
+    pre.textContent = list.join("\n");
+    wrap.appendChild(pre);
+    return;
+  }
+
+  list.forEach((rawCmd, idx) => {
+    const meta = formatForensicCommandEntry(rawCmd);
+    let expanded = flyoutCmdExpandAll;
+
+    const card = document.createElement("div");
+    card.className = "rounded-xl border border-slate-200 bg-white p-3 space-y-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]";
+
+    const hdr = document.createElement("div");
+    hdr.className = "flex flex-wrap items-center justify-between gap-2";
+
+    const left = document.createElement("div");
+    left.className = "flex items-center gap-1.5 min-w-0 flex-1";
+    const dirHtml = meta.dirHint
+      ? `<span class="mono text-[10.5px] text-slate-400 truncate max-w-[230px]" title="${escapeHtml(meta.fullDir)}">${escapeHtml(meta.dirHint)}</span>`
+      : "";
+    const argPill = meta.isLong && meta.argCount
+      ? `<span class="mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200/80 shrink-0">${meta.argCount} arg</span>`
+      : "";
+    left.innerHTML = `
+      <span class="mono text-[10.5px] font-semibold text-slate-400 shrink-0">#${idx + 1}</span>
+      <span class="mono text-[11px] font-semibold px-2 py-0.5 rounded-md border ${cmdToneBadgeClass(meta.tone)} shrink-0">${escapeHtml(meta.badge)}</span>
+      ${argPill}
+      ${dirHtml}
+    `;
+
+    const actions = document.createElement("div");
+    actions.className = "flex items-center gap-1.5 shrink-0";
+
+    const codeBox = document.createElement("div");
+    codeBox.className = "mono text-[11.5px] leading-relaxed text-slate-800 bg-slate-50/90 border border-slate-100 rounded-lg px-2.5 py-2 whitespace-pre-wrap cmd-wrap";
+    const syncBody = () => {
+      codeBox.textContent = expanded ? meta.expandedLines.join("\n") : meta.compactText;
+    };
+    syncBody();
+
+    if (meta.isLong) {
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "text-[11px] font-medium text-blue-600 hover:text-blue-700 px-1.5 py-0.5 rounded hover:bg-blue-50 cursor-pointer";
+      const syncToggleLabel = () => {
+        toggleBtn.textContent = expanded ? "Ringkas ▴" : "Detail ▾";
+      };
+      syncToggleLabel();
+      toggleBtn.addEventListener("click", () => {
+        expanded = !expanded;
+        syncToggleLabel();
+        syncBody();
+      });
+      actions.appendChild(toggleBtn);
+    }
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "text-[11px] font-medium text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-slate-100 cursor-pointer";
+    copyBtn.textContent = "Salin";
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(meta.cleanText || meta.rawText);
+        showToast(`Perintah #${idx + 1} disalin ke clipboard.`, "info");
+      } catch {
+        showToast("Gagal menyalin perintah.", "warn");
+      }
+    });
+    actions.appendChild(copyBtn);
+
+    hdr.appendChild(left);
+    hdr.appendChild(actions);
+    card.appendChild(hdr);
+    card.appendChild(codeBox);
+    wrap.appendChild(card);
+  });
+}
+
+// ============================================================================
 // KAMUS CATATAN INTERAKTIF (SUMBER DETEKSI, ATURAN WAZUH, MITRE, & KONTEKS)
 // ============================================================================
 const DETECTION_SOURCE_GLOSSARY = [
@@ -1006,6 +1381,8 @@ function openFlyout(item) {
   if (!item) return;
   selectedEvalItem = item;
   selectedEvalId = item.evaluation_id;
+  flyoutCmdRawMode = false;
+  flyoutCmdExpandAll = false;
   populateFlyout(item);
   renderForensicsTable();
 
@@ -2012,8 +2389,8 @@ function populateFlyout(item) {
   }
 
   const cmds = fe.sample_command_lines || [];
-  document.getElementById("insp-cmds").textContent =
-    cmds.length > 0 ? cmds.join("\n") : "(Tidak ada sampel command line pada jendela ini)";
+  activeFlyoutCommands = Array.isArray(cmds) ? cmds.map(c => String(c)) : [];
+  renderFlyoutCommands();
 
   const featTbody = document.getElementById("insp-features");
   if (featTbody) {
@@ -2059,7 +2436,8 @@ function renderForensicsTable() {
     }
 
     const fe = it.forensic_evidence || {};
-    const firstCmd = (fe.sample_command_lines || [])[0] || "";
+    const rawFirstCmd = (fe.sample_command_lines || [])[0] || "";
+    const firstCmd = formatCommandOneLinePreview(rawFirstCmd, 88);
     const desc = firstCmd ? `${it.detection_source} — ${firstCmd}` : `${it.detection_source}`;
     const rawRules = fe.triggered_wazuh_rules || [];
     const rulesHtml = rawRules.length > 0
@@ -3458,6 +3836,27 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (selectedFleetAgentId) openDeleteAgentModal(selectedFleetAgentId);
   });
   bindDeleteAgentModalHandlers();
+  document.getElementById("btn-cmds-expand-all")?.addEventListener("click", () => {
+    flyoutCmdRawMode = false;
+    flyoutCmdExpandAll = !flyoutCmdExpandAll;
+    renderFlyoutCommands();
+  });
+  document.getElementById("btn-cmds-mode")?.addEventListener("click", () => {
+    flyoutCmdRawMode = !flyoutCmdRawMode;
+    renderFlyoutCommands();
+  });
+  document.getElementById("btn-cmds-copy-all")?.addEventListener("click", async () => {
+    if (!activeFlyoutCommands || activeFlyoutCommands.length === 0) return;
+    const text = flyoutCmdRawMode
+      ? activeFlyoutCommands.join("\n")
+      : activeFlyoutCommands.map(c => cleanEscapedCliText(c)).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`${activeFlyoutCommands.length} perintah disalin ke clipboard.`, "info");
+    } catch {
+      showToast("Gagal menyalin daftar perintah.", "warn");
+    }
+  });
   document.getElementById("btn-filter-agent-events")?.addEventListener("click", () => {
     if (selectedFleetAgentId) {
       const agSel = document.getElementById("filter-agent");

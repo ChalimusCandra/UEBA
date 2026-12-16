@@ -236,6 +236,8 @@
       border-color: #fca5a5;
     }
     .btn-sm { height: 34px; padding: 0 13px; font-size: 12.5px; border-radius: 8px; }
+    .btn-xs { height: 26px; padding: 0 9px; font-size: 11px; border-radius: 7px; }
+    .cmd-wrap { overflow-wrap: anywhere; word-break: break-word; }
 
     /* Segmented Tabs (Flyout) */
     .tab {
@@ -1879,12 +1881,22 @@ UEBA_HOST_ROLE="wazuh_manager"
         </div>
 
         <div>
-          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">Perintah Terminal (Sysmon EID 1 / Security 4688)</div>
-          <pre id="insp-cmds" class="mono text-xs bg-slate-50 border border-slate-200 rounded-xl p-4 whitespace-pre-wrap text-slate-800 max-h-[200px] overflow-auto">-</pre>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div class="flex items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Perintah Terminal (Sysmon EID 1 / Security 4688)</span>
+              <span id="insp-cmds-count" class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600">0</span>
+            </div>
+            <div id="insp-cmds-toolbar" class="hidden flex items-center gap-1.5">
+              <button id="btn-cmds-expand-all" type="button" class="btn btn-xs">Perluas</button>
+              <button id="btn-cmds-mode" type="button" class="btn btn-xs">Teks Mentah</button>
+              <button id="btn-cmds-copy-all" type="button" class="btn btn-xs">Salin</button>
+            </div>
+          </div>
+          <div id="insp-cmds" class="space-y-2 max-h-[340px] overflow-y-auto overflow-x-hidden pr-0.5">-</div>
         </div>
 
         <div>
-          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">Nilai 16 Fitur Telemetri</div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">Nilai 18 Fitur Telemetri</div>
           <div class="rounded-xl border border-slate-200 overflow-hidden bg-slate-50/70">
             <table class="w-full"><tbody id="insp-features"></tbody></table>
           </div>

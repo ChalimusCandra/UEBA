@@ -919,12 +919,14 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
             features_dict=features_dict,
             profile_baseline=payload.profile_baseline,
             mitre_techniques=prelim_mitre,
+            forensic_evidence=forensic_dict,
         )
     elif feature_schema == "v3.0_18f":
         pred = engine.evaluate_windows_v3_profiling(
             features_dict=features_dict,
             profile_baseline=payload.profile_baseline,
             mitre_techniques=prelim_mitre,
+            forensic_evidence=forensic_dict,
         )
     else:
         pred = engine.evaluate_single(
