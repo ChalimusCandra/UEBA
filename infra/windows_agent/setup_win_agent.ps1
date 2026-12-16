@@ -649,13 +649,15 @@ foreach ($cand in @(
 }
 $OpsiASoffice = ""
 foreach ($cand in @(
+    "C:\Program Files\LibreOffice\program\soffice.com",
+    "C:\Program Files (x86)\LibreOffice\program\soffice.com",
     "C:\Program Files\LibreOffice\program\soffice.exe",
     "C:\Program Files (x86)\LibreOffice\program\soffice.exe"
 )) {
     if (Test-Path $cand) { $OpsiASoffice = $cand; break }
 }
 if (-not $OpsiASoffice) {
-    $cmdSoffice = Get-Command soffice.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    $cmdSoffice = Get-Command soffice.com, soffice.exe -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmdSoffice) { $OpsiASoffice = $cmdSoffice.Source }
 }
 

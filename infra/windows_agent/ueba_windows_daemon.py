@@ -758,9 +758,12 @@ def _resolve_headless_browser() -> Optional[str]:
 
 
 def _resolve_soffice_bin() -> Optional[str]:
+    """Memprioritaskan console wrapper soffice.com agar sinkron di CLI & capture_output sebelum jatuh ke soffice.exe."""
     return _resolve_first_existing(
-        ["soffice", "soffice.exe"],
+        ["soffice.com", "soffice", "soffice.exe"],
         [
+            r"C:\Program Files\LibreOffice\program\soffice.com",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.com",
             r"C:\Program Files\LibreOffice\program\soffice.exe",
             r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
         ],
@@ -1019,7 +1022,7 @@ def _run_internal_step(action: str, username: str) -> None:
         soffice_exe = _resolve_soffice_bin()
         xlsx_in = personal_dir / f"reconciled_{username}.xlsx"
         if not soffice_exe:
-            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] LibreOffice soffice.exe not found; skipped PDF conversion")
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] LibreOffice soffice.com/.exe not found; skipped PDF conversion")
             return
         if not xlsx_in.exists():
             return
