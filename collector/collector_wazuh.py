@@ -763,6 +763,31 @@ def _is_real_win_6416_usb(ev: Dict[str, Any]) -> bool:
     return any(ind in combined_low for ind in WINDOWS_6416_USB_INDICATORS) or dev_class.lower() in {"diskdrive", "wpd"}
 
 
+def _is_benign_browser_4625_self_probe(ev: Dict[str, Any]) -> bool:
+    """
+    Menyaring noise self-logon probe internal browser headless Session 0 (`msedge.exe`/`chrome.exe`)
+    pada `LogonType=2` tanpa IP jaringan dengan `SubjectUserName == TargetUserName`.
+    """
+    proc_path = str(ev.get("processName") or ev.get("ProcessName") or "").strip().lower()
+    if ".." in proc_path or not proc_path.startswith(("c:\\program files\\", "c:\\program files (x86)\\")):
+        return False
+    proc_bin = Path(proc_path.replace("\\", "/")).name.lower()
+    if proc_bin not in {"msedge.exe", "chrome.exe"}:
+        return False
+
+    logon_type = str(ev.get("logonType") or ev.get("LogonType") or "").strip()
+    if logon_type != "2":
+        return False
+
+    ip_addr = str(ev.get("ipAddress") or ev.get("IpAddress") or "").strip()
+    if ip_addr not in {"", "-", "::1", "127.0.0.1"}:
+        return False
+
+    subj_user = normalize_win_user(ev.get("subjectUserName") or ev.get("SubjectUserName"))
+    tgt_user = normalize_win_user(ev.get("targetUserName") or ev.get("TargetUserName"))
+    return bool(subj_user and subj_user == tgt_user)
+
+
 def _is_safe_win_session_worker(proc_name: str, cmd_line: str) -> bool:
     """Mengenali wrapper OpenSSH sah (sshd -> cmd /c python ueba_windows_daemon.py --session-worker)."""
     if proc_name not in {"cmd.exe", "python.exe", "python3.exe"}:
@@ -1570,9 +1595,11 @@ class CrossOSCollector:
         if not eid:
             return
 
-        # Abaikan logon service/system otomatis
-        logon_type = str(ev.get("logonType") or "").strip()
+        # Abaikan logon service/system otomatis & self-logon probe internal browser headless Session 0
+        logon_type = str(ev.get("logonType") or ev.get("LogonType") or "").strip()
         if eid == "4624" and logon_type in {"0", "5"}:
+            return
+        if eid == "4625" and _is_benign_browser_4625_self_probe(ev):
             return
 
         # Saring noise PowerShell EID 4104 & hardware virtual EID 6416 lebih awal sebelum resolusi akun
