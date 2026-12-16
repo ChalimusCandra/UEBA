@@ -356,6 +356,10 @@ function applyRoleBasedUiAccess() {
   if (delBtn && !admin) {
     delBtn.classList.add("hidden");
   }
+  const userActionTh = document.getElementById("th-agent-users-action");
+  if (userActionTh) {
+    userActionTh.classList.toggle("hidden", !admin);
+  }
 }
 
 function hideSocLoginOverlay(userObj) {
@@ -2783,6 +2787,11 @@ async function confirmResetDatabase(evt) {
 // ============================================================================
 // 8. MULTI-AGENT FLEET DRILL-DOWN 3 TINGKAT & DEPLOY NEW AGENT WIZARD (TAHAP 2)
 // ============================================================================
+function isSecurityBucketUser(uOrId) {
+  const uid = String(typeof uOrId === "object" && uOrId !== null ? uOrId.user_id : uOrId || "").trim().toLowerCase();
+  return Boolean(typeof uOrId === "object" && uOrId?.is_security_bucket) || uid === "__unauthenticated_ssh__" || uid === "__unauthenticated_win__";
+}
+
 function baselineBadgeHtml(status) {
   const s = String(status || "NEW").toUpperCase();
   if (s === "MATURE") return `<span class="sev sev-normal">MATURE</span>`;
@@ -3111,10 +3120,17 @@ async function selectFleetAgent(agentId) {
     const users = data.users || [];
 
     const tbody = document.getElementById("tbody-agent-users");
+    const showAction = isSuperAdmin();
+    const actionTh = document.getElementById("th-agent-users-action");
+    if (actionTh) actionTh.classList.toggle("hidden", !showAction);
+    const agObj = currentFleetAgents.find(a => a.agent_id === agentId) || data.agent || {};
+    const isProtectedAgent = String(agentId || "").toUpperCase() === "WIN-SIM-VM01" || agObj.agent_source === "simulator_seed";
+
     if (tbody) {
       tbody.innerHTML = "";
       if (users.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-slate-500 py-8">Belum ada aktivitas akun terekam pada VM ${escapeHtml(agentId)} (status baseline: NEW).</td></tr>`;
+        const spanCols = showAction ? 9 : 8;
+        tbody.innerHTML = `<tr><td colspan="${spanCols}" class="text-center text-slate-500 py-8">Belum ada aktivitas akun terekam pada VM ${escapeHtml(agentId)} (status baseline: NEW).</td></tr>`;
         resetDeepDiveEmptyState(agentId);
         return;
       }
@@ -3125,33 +3141,51 @@ async function selectFleetAgent(agentId) {
         if (selectedDeepDiveUser && selectedDeepDiveUser.agent_id === agentId && selectedDeepDiveUser.user_id === u.user_id) {
           tr.classList.add("active-row");
         }
+        const isBucket = isSecurityBucketUser(u);
         const clean = Number(u.clean_window_count || 0);
         const pct = u.baseline_status === "MATURE" ? 100 : Math.min(100, Math.round((clean / 50) * 100));
-        tr.innerHTML = `
-          <td class="mono font-semibold link">${escapeHtml(u.user_id)}</td>
-          <td class="text-slate-600">${escapeHtml(u.profile_baseline)}</td>
-          <td>${baselineBadgeHtml(u.baseline_status)}</td>
-          <td>
-            <div class="flex items-center gap-2.5 mono text-xs text-slate-700">
+        const userCellHtml = isBucket
+          ? `${escapeHtml(u.user_id)} <span class="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-sans font-medium">Auth Bucket</span>`
+          : escapeHtml(u.user_id);
+        const baselineCellHtml = isBucket
+          ? `<span class="sev border-amber-200 bg-amber-50 text-amber-800">AUTH BUCKET</span>`
+          : baselineBadgeHtml(u.baseline_status);
+        const progressCellHtml = isBucket
+          ? `<span class="text-[11px] text-slate-500">Dikecualikan dari baseline staf</span>`
+          : `<div class="flex items-center gap-2.5 mono text-xs text-slate-700">
               <span>${clean}/50</span>
               <div class="w-24 bg-slate-200 h-2 rounded-full overflow-hidden">
                 <div class="bg-blue-600 h-2 rounded-full" style="width:${pct}%"></div>
               </div>
-            </div>
-          </td>
-          <td class="mono text-right text-slate-500">${Number(u.observation_days || 0)}d</td>
+            </div>`;
+        const actionCellHtml = showAction
+          ? `<td class="text-right whitespace-nowrap">${isProtectedAgent ? '<span class="text-slate-400">-</span>' : `<button type="button" class="btn-del-agent-user text-[11px] font-medium px-2.5 py-1 rounded-lg border border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100 cursor-pointer">Hapus</button>`}</td>`
+          : "";
+
+        tr.innerHTML = `
+          <td class="mono font-semibold link">${userCellHtml}</td>
+          <td class="text-slate-600">${escapeHtml(u.profile_baseline)}</td>
+          <td>${baselineCellHtml}</td>
+          <td>${progressCellHtml}</td>
+          <td class="mono text-right text-slate-500">${isBucket ? "-" : `${Number(u.observation_days || 0)}d`}</td>
           <td class="mono text-right text-red-600 font-medium">${Number(u.quarantined_window_count || 0)}</td>
           <td class="mono text-right font-semibold text-slate-900">${Number(u.latest_risk_score || 0).toFixed(2)}</td>
           <td><span class="${sevBadgeClass(u.account_status)}">${escapeHtml(u.account_status)}</span></td>
+          ${actionCellHtml}
         `;
+        tr.querySelector(".btn-del-agent-user")?.addEventListener("click", ev => {
+          ev.stopPropagation();
+          openDeleteAgentUserModal(agentId, u.user_id);
+        });
         tr.addEventListener("click", () => selectAgentUserDeepDive(agentId, u.user_id));
         tbody.appendChild(tr);
       });
 
+      const preferredFirstUser = users.find(u => !isSecurityBucketUser(u)) || users[0];
       const targetUid =
         (selectedDeepDiveUser && selectedDeepDiveUser.agent_id === agentId && users.some(u => u.user_id === selectedDeepDiveUser.user_id))
           ? selectedDeepDiveUser.user_id
-          : users[0].user_id;
+          : preferredFirstUser.user_id;
       await selectAgentUserDeepDive(agentId, targetUid);
       setTimeout(() => { if (baselineChartInstance) baselineChartInstance.resize(); }, 50);
     }
@@ -3323,17 +3357,23 @@ async function selectAgentUserDeepDive(agentId, userId) {
     const userObj = (bpData.users || []).find(u => u.user_id === userId) || {};
     const snaps = bpData.snapshots || [];
     const lastSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
+    const isBucket = isSecurityBucketUser(userObj) || isSecurityBucketUser(userId);
 
     const statusBadge = document.getElementById("deepdive-status-badge");
     if (statusBadge) {
-      const bst = String(userObj.baseline_status || "NEW").toUpperCase();
-      statusBadge.className = bst === "MATURE" ? "sev sev-normal shrink-0" : bst === "PROFILING" ? "sev sev-notice shrink-0" : "sev border-slate-200 text-slate-600 bg-slate-100 shrink-0";
-      statusBadge.textContent = bst;
+      if (isBucket) {
+        statusBadge.className = "sev border-amber-200 bg-amber-50 text-amber-800 shrink-0";
+        statusBadge.textContent = "AUTH BUCKET";
+      } else {
+        const bst = String(userObj.baseline_status || "NEW").toUpperCase();
+        statusBadge.className = bst === "MATURE" ? "sev sev-normal shrink-0" : bst === "PROFILING" ? "sev sev-notice shrink-0" : "sev border-slate-200 text-slate-600 bg-slate-100 shrink-0";
+        statusBadge.textContent = bst;
+      }
     }
     const cleanEl = document.getElementById("dd-clean-cnt");
     const quarEl = document.getElementById("dd-quar-cnt");
     const dpEl = document.getElementById("dd-delta-p95");
-    if (cleanEl) cleanEl.textContent = `${Number(userObj.clean_window_count || 0)} / 50`;
+    if (cleanEl) cleanEl.textContent = isBucket ? "Bucket Keamanan" : `${Number(userObj.clean_window_count || 0)} / 50`;
     if (quarEl) quarEl.textContent = String(Number(userObj.quarantined_window_count || 0));
     if (dpEl) {
       dpEl.textContent = (lastSnap && lastSnap.delta_p95 !== null && lastSnap.delta_p95 !== undefined)
@@ -4948,6 +4988,141 @@ function bindDeleteAgentModalHandlers() {
       validateDeleteAgentFormState();
     } finally {
       if (btn) btn.textContent = "Hapus Permanen Agent";
+    }
+  });
+
+  bindDeleteAgentUserModalHandlers();
+}
+
+// ============================================================================
+// 12. SAFE ENTITY / USER DELETION MODAL
+// ============================================================================
+let pendingDeleteUserPreview = null;
+
+function validateDeleteAgentUserFormState() {
+  const execBtn = document.getElementById("btn-exec-delete-user");
+  const confirmInp = document.getElementById("del-user-confirm-input");
+  const purgeChk = document.getElementById("del-user-purge-history");
+  if (!execBtn || !pendingDeleteUserPreview) return;
+
+  const matchesName = (confirmInp?.value || "").trim().toLowerCase() === String(pendingDeleteUserPreview.user_id || "").toLowerCase();
+  const purgeOk = !pendingDeleteUserPreview.has_forensic_history || Boolean(purgeChk?.checked);
+  execBtn.disabled = !(matchesName && purgeOk);
+}
+
+function closeDeleteAgentUserModal() {
+  pendingDeleteUserPreview = null;
+  const modal = document.getElementById("modal-delete-agent-user");
+  const confirmInp = document.getElementById("del-user-confirm-input");
+  if (confirmInp) confirmInp.value = "";
+  if (modal) {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+}
+
+async function openDeleteAgentUserModal(agentId, userId) {
+  if (!isSuperAdmin()) {
+    showToast("Penghapusan entitas user hanya diizinkan untuk peran super_admin.", "warn");
+    return;
+  }
+  if (!agentId || !userId) return;
+  try {
+    const res = await apiFetch(`${API_BASE}/agents/${encodeURIComponent(agentId)}/users/${encodeURIComponent(userId)}/delete-preview`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+    if (data.is_protected) {
+      showToast(`Entitas '${userId}' diproteksi sistem dan tidak boleh dihapus.`, "warn");
+      return;
+    }
+    if (data.read_only_locked) {
+      showToast("Terkunci (Read-Only): Penghapusan entitas dinonaktifkan saat APP_ENV=public.", "warn");
+      return;
+    }
+
+    pendingDeleteUserPreview = data;
+    const typeLabel = data.is_security_bucket ? "Auth Security Bucket" : `Akun ${data.profile_baseline || "User"}`;
+    document.getElementById("del-user-subtitle").textContent = `${data.agent_id} / ${data.user_id} · ${typeLabel}`;
+    document.getElementById("del-user-target-label").textContent = data.user_id;
+    document.getElementById("del-user-confirm-input").value = "";
+
+    const metaBox = document.getElementById("del-user-impact-meta");
+    if (metaBox) {
+      metaBox.innerHTML = `
+        <div><strong>Target Entitas:</strong> <span class="mono text-slate-900">${escapeHtml(data.agent_id)} / ${escapeHtml(data.user_id)}</span></div>
+        <div><strong>Tipe &amp; Baseline:</strong> ${escapeHtml(typeLabel)} · ${data.is_security_bucket ? "Tidak dihitung ke MATURE host" : `${Number(data.clean_window_count || 0)}/50 clean windows (${escapeHtml(data.baseline_status)})`}</div>
+        <div><strong>Data Terkait:</strong> ${Number(data.evaluations_count || 0)} evaluasi · ${Number(data.alerts_count || 0)} alert forensik</div>
+      `;
+    }
+
+    const baseWarn = document.getElementById("del-user-baseline-warn");
+    if (baseWarn) baseWarn.classList.toggle("hidden", Boolean(data.is_security_bucket) || Number(data.clean_window_count || 0) === 0);
+
+    const purgeWrap = document.getElementById("del-user-purge-wrap");
+    const purgeChk = document.getElementById("del-user-purge-history");
+    const purgeDesc = document.getElementById("del-user-purge-desc");
+    if (purgeChk) purgeChk.checked = false;
+    if (purgeWrap) purgeWrap.classList.toggle("hidden", !data.has_forensic_history);
+    if (purgeDesc && data.has_forensic_history) {
+      purgeDesc.textContent = `Entitas ini memiliki ${data.evaluations_count} evaluasi perilaku dan ${data.alerts_count} alert forensik di SQLite. Konfirmasi eksplisit diperlukan untuk membersihkan riwayatnya.`;
+    }
+
+    validateDeleteAgentUserFormState();
+    const modal = document.getElementById("modal-delete-agent-user");
+    if (modal) {
+      modal.classList.remove("hidden");
+      modal.classList.add("flex");
+    }
+  } catch (err) {
+    showToast(`Gagal memeriksa data entitas user: ${err.message}`, "error");
+  }
+}
+
+function bindDeleteAgentUserModalHandlers() {
+  document.getElementById("btn-cancel-del-user")?.addEventListener("click", closeDeleteAgentUserModal);
+  document.getElementById("btn-cancel-del-user-x")?.addEventListener("click", closeDeleteAgentUserModal);
+  document.getElementById("del-user-confirm-input")?.addEventListener("input", validateDeleteAgentUserFormState);
+  document.getElementById("del-user-purge-history")?.addEventListener("change", validateDeleteAgentUserFormState);
+
+  document.getElementById("form-delete-agent-user")?.addEventListener("submit", async e => {
+    e.preventDefault();
+    if (!pendingDeleteUserPreview) return;
+    const aid = pendingDeleteUserPreview.agent_id;
+    const uid = pendingDeleteUserPreview.user_id;
+    const btn = document.getElementById("btn-exec-delete-user");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Menghapus...";
+    }
+    try {
+      const payload = {
+        confirm_user_id: (document.getElementById("del-user-confirm-input")?.value || "").trim(),
+        purge_history: Boolean(document.getElementById("del-user-purge-history")?.checked)
+      };
+      const res = await apiFetch(`${API_BASE}/agents/${encodeURIComponent(aid)}/users/${encodeURIComponent(uid)}/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+
+      if (selectedDeepDiveUser && selectedDeepDiveUser.agent_id === aid && selectedDeepDiveUser.user_id === uid) {
+        selectedDeepDiveUser = null;
+      }
+      closeDeleteAgentUserModal();
+      showToast(data.message || `Entitas '${uid}' dihapus dari '${aid}'.`, "success");
+      await Promise.all([
+        fetchAgentFleet(false, { silent: true }),
+        selectFleetAgent(aid),
+        refreshAll(),
+      ]);
+    } catch (err) {
+      showToast(`Penghapusan entitas user dibatalkan: ${err.message}`, "error");
+      validateDeleteAgentUserFormState();
+    } finally {
+      if (btn) btn.textContent = "Hapus Entitas";
     }
   });
 }

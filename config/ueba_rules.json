@@ -561,10 +561,10 @@
         "technique_id": "T1110",
         "name": "SSH Brute Force",
         "tactic": "Credential Access",
-        "keywords": ["failed password", "invalid user", "authentication failure", "hydra", "5710", "5712", "5763", "5551"],
-        "data_sources": ["Authentication Logs: sshd auth.log", "Wazuh Rules 5710/5712/5763"],
-        "falsepositives": ["1x salah ketik password SSH tanpa ambang tinggi bila rule 5710 muncul terisolasi"],
-        "blind_spots": ["Password spraying sangat pelan dengan jeda jam antar percobaan"]
+        "keywords": ["hydra", "password spray", "brute force", "5712", "5763", "5551"],
+        "data_sources": ["Authentication Logs: sshd auth.log", "Wazuh Rules 5712/5763/5551", "Feature failed_auth_count >= 3"],
+        "falsepositives": ["1x-2x salah username atau password SSH (rule 5710 / auth_fail < 3) sengaja dikecualikan; T1110 baru aktif saat failed_auth_count >= 3 atau rule multi-failure 5712/5763"],
+        "blind_spots": ["Password spraying sangat pelan dengan jeda > 1 jam antar percobaan"]
       },
       {
         "technique_id": "T1087.001",

@@ -52,6 +52,7 @@ from backend.database import (
     DB_PATH,
     create_service_api_key,
     delete_agent_safely,
+    delete_agent_user_safely,
     ensure_seeded,
     fetch_agent_baseline_progress,
     fetch_agents,
@@ -65,6 +66,7 @@ from backend.database import (
     fetch_user_history,
     fetch_users_profiles,
     get_agent_deletion_preview,
+    get_agent_user_deletion_preview,
     get_latest_alert_for_evaluation,
     insert_alert_record,
     insert_audit_log,
@@ -99,6 +101,7 @@ from backend.rules_registry import rules_registry
 from backend.schemas import (
     AgentDeleteRequest,
     AgentRegisterRequest,
+    AgentUserDeleteRequest,
     ConnectivitySettingsUpdateRequest,
     DeployTokenRequest,
     EvaluateRequest,
@@ -658,6 +661,96 @@ def remove_agent_safely(
         "message": f"Agent '{clean_id}' berhasil dihapus. {wazuh_res.get('detail', '')}".strip(),
         "deleted": deleted,
         "wazuh_sync": wazuh_res,
+    }
+
+
+@app.get("/api/v1/agents/{agent_id}/users/{user_id}/delete-preview", dependencies=[Depends(verify_super_admin)])
+def preview_agent_user_deletion(agent_id: str, user_id: str):
+    """Pratinjau dampak penghapusan 1 entitas pengguna (termasuk bucket __unauthenticated_*__) sebelum konfirmasi aman."""
+    preview = get_agent_user_deletion_preview(agent_id, user_id, db_path=DB_PATH)
+    if preview is None:
+        raise HTTPException(status_code=404, detail=f"Entitas '{user_id}' pada agent '{agent_id}' tidak ditemukan.")
+    return {
+        "status": "ok",
+        "read_only_locked": is_public_read_only_locked(),
+        **preview,
+    }
+
+
+@app.post("/api/v1/agents/{agent_id}/users/{user_id}/delete")
+def remove_agent_user_safely(
+    agent_id: str,
+    user_id: str,
+    payload: AgentUserDeleteRequest,
+    raw_actor: str = Depends(verify_super_admin),
+):
+    """
+    Hapus 1 entitas user (mis. artefak __unauthenticated_ssh__) secara aman dengan RBAC super_admin,
+    proteksi read-only lock, verifikasi ketik ulang user_id, konfirmasi purge riwayat, & Audit Log.
+    """
+    if is_public_read_only_locked():
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden (Read-Only Locked): Penghapusan entitas pengguna dinonaktifkan saat APP_ENV=public.",
+        )
+    clean_aid = str(agent_id or "").strip()
+    clean_uid = str(user_id or "").strip().lower()
+    if payload.confirm_user_id.strip().lower() != clean_uid:
+        raise HTTPException(
+            status_code=422,
+            detail="Verifikasi nama pengguna tidak cocok. Ketik ulang User ID secara persis untuk melanjutkan.",
+        )
+
+    preview = get_agent_user_deletion_preview(clean_aid, clean_uid, db_path=DB_PATH)
+    if preview is None:
+        raise HTTPException(status_code=404, detail=f"Entitas '{clean_uid}' pada agent '{clean_aid}' tidak ditemukan.")
+    if preview["is_protected"]:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Entitas '{clean_uid}' pada '{clean_aid}' terproteksi sistem dan tidak boleh dihapus.",
+        )
+    if preview["has_forensic_history"] and not payload.purge_history:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Entitas '{clean_uid}' memiliki {preview['evaluations_count']} evaluasi dan "
+                f"{preview['alerts_count']} alert forensik. Centang konfirmasi penghapusan riwayat permanen."
+            ),
+        )
+
+    try:
+        deleted = delete_agent_user_safely(
+            clean_aid,
+            clean_uid,
+            purge_history=payload.purge_history,
+            db_path=DB_PATH,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="DELETE_AGENT_USER",
+        target=f"{clean_aid}/{clean_uid}",
+        summary=(
+            f"Menghapus entitas user '{clean_uid}' dari '{clean_aid}' "
+            f"(evals={deleted['deleted_evaluations']}, alerts={deleted['deleted_alerts']}, "
+            f"agent_baseline={deleted['agent_baseline_status']})."
+        ),
+        details={
+            "deleted": deleted,
+            "is_security_bucket": preview["is_security_bucket"],
+            "purge_history": payload.purge_history,
+        },
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "message": f"Entitas '{clean_uid}' berhasil dihapus dari '{clean_aid}'.",
+        "deleted": deleted,
     }
 
 

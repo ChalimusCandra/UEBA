@@ -424,3 +424,8 @@ class AgentDeleteRequest(BaseModel):
     force_active: bool = Field(default=False)
     purge_history: bool = Field(default=False)
     remove_from_wazuh: bool = Field(default=True)
+
+
+class AgentUserDeleteRequest(BaseModel):
+    confirm_user_id: str = Field(..., min_length=1, max_length=64)
+    purge_history: bool = Field(default=False)

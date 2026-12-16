@@ -22,6 +22,7 @@ import argparse
 import csv
 from dataclasses import dataclass
 from datetime import date, datetime, time as dtime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,8 @@ import time
 import urllib.request
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
+from xml.sax.saxutils import escape as xml_escape
+import zipfile
 
 try:
     from zoneinfo import ZoneInfo
@@ -234,10 +237,17 @@ def _resolve_ssh_python_cmd() -> str:
     return "python"
 
 
-def _build_workflow_steps(username: str, profile: str, wf_name: str) -> List[Dict[str, Any]]:
+def _build_workflow_steps(
+    username: str,
+    profile: str,
+    wf_name: str,
+    enable_opsi_a: bool = True,
+) -> List[Dict[str, Any]]:
     """
     Menyusun langkah kausal steril untuk dieksekusi di dalam 1 sesi SSH loopback.
-    General_Staff : file .txt/.csv/.log di Personal\\<user> & Shared\\, fc, sort, find, robocopy, health loopback.
+    General_Staff : file .txt/.csv/.log/.xlsx/.docx/.pdf di Personal\\<user> & Shared\\,
+                    fc, sort, find, robocopy, health loopback, serta opsional Opsi A
+                    (soffice.exe --headless & msedge.exe --headless jika tersedia).
     Privileged_Staff (user_03): audit layanan Get-Service (priv_ops_audit.ps1), sc query, staging OpsLogs.
     """
     personal_dir = LAB_BASE_DIR / "Personal" / username
@@ -295,7 +305,7 @@ def _build_workflow_steps(username: str, profile: str, wf_name: str) -> List[Dic
 
     # General_Staff (user_01, user_02, user_04, user_05)
     if wf_name == "WF-1":
-        return [
+        steps: List[Dict[str, Any]] = [
             {"label": "csv_reconcile", "internal": "csv_summary"},
             {
                 "label": "sort_metrics",
@@ -326,9 +336,12 @@ def _build_workflow_steps(username: str, profile: str, wf_name: str) -> List[Dic
                 "ok_codes": [0, 1],
             },
         ]
+        if enable_opsi_a:
+            steps.insert(1, {"label": "opsi_a_xlsx_to_pdf", "internal": "opsi_a_soffice_pdf"})
+        return steps
     if wf_name == "WF-2":
         draft_name = f"draft_{username}.txt"
-        return [
+        steps = [
             {"label": "append_revision", "internal": "append_revision"},
             {
                 "label": "robocopy_report",
@@ -348,7 +361,11 @@ def _build_workflow_steps(username: str, profile: str, wf_name: str) -> List[Dic
                 "ok_codes": [0, 1],
             },
         ]
-    return [
+        if enable_opsi_a:
+            steps.insert(1, {"label": "opsi_a_edge_pdf", "internal": "opsi_a_edge_print_pdf"})
+            steps.insert(3, {"label": "opsi_a_copy_pdf", "internal": "opsi_a_copy_pdf_report"})
+        return steps
+    steps = [
         {"label": "health_ping", "internal": "health_ping"},
         {
             "label": "ping_loopback",
@@ -357,6 +374,9 @@ def _build_workflow_steps(username: str, profile: str, wf_name: str) -> List[Dic
         },
         {"label": "rotate_user_log", "internal": "rotate_user_log"},
     ]
+    if enable_opsi_a:
+        steps.insert(1, {"label": "opsi_a_edge_portal", "internal": "opsi_a_edge_dump_dom"})
+    return steps
 
 
 # ==============================================================================
@@ -635,8 +655,270 @@ def generate_daily_schedule(
 
 
 # ==============================================================================
-# 3. INTERNAL WORKER STEPS & SESSION-BASED OPENSSH LOOPBACK EXECUTOR
+# 3. INTERNAL WORKER STEPS, OPSI A HEADLESS & SESSION-BASED SSH EXECUTOR
 # ==============================================================================
+
+_HEALTH_SERVER_STARTED = False
+_HEALTH_SERVER_LOCK = threading.Lock()
+
+
+class _EmbeddedHealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path in ("/health", "/"):
+            body = json.dumps({"status": "ok", "service": "win-ops-endpoint", "host": socket.gethostname()}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/portal":
+            html_body = (
+                "<!doctype html><html><head><meta charset='utf-8'><title>WIN-Ops Portal</title></head>"
+                "<body><h1>WIN-VPS-01 Local Operations Portal</h1>"
+                "<p>Status: <strong>OK</strong> | Service: win-ops-endpoint (127.0.0.1:8085)</p></body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_body)))
+            self.end_headers()
+            self.wfile.write(html_body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        return
+
+
+def _is_port_8085_open() -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", 8085), timeout=0.35):
+            return True
+    except OSError:
+        return False
+
+
+def _ensure_local_health_server() -> bool:
+    """Memastikan listener lokal 127.0.0.1:8085 aktif tanpa bentrok jika win_health_server.py sudah berjalan."""
+    global _HEALTH_SERVER_STARTED
+    if os.getenv("UEBA_DISABLE_EMBEDDED_HEALTH", "").strip() == "1":
+        return False
+    if _is_port_8085_open():
+        return True
+    with _HEALTH_SERVER_LOCK:
+        if _HEALTH_SERVER_STARTED or _is_port_8085_open():
+            return True
+        try:
+            class _ReusableHTTPServer(HTTPServer):
+                allow_reuse_address = True
+
+            srv = _ReusableHTTPServer(("127.0.0.1", 8085), _EmbeddedHealthHandler)
+            th = threading.Thread(target=srv.serve_forever, name="ueba-win-health", daemon=True)
+            th.start()
+            _HEALTH_SERVER_STARTED = True
+            return True
+        except OSError:
+            return _is_port_8085_open()
+
+
+def _resolve_first_existing(bin_names: List[str], candidate_paths: List[str]) -> Optional[str]:
+    for name in bin_names:
+        found = shutil.which(name)
+        if found and Path(found).exists():
+            return str(Path(found))
+    for cand in candidate_paths:
+        if Path(cand).exists():
+            return str(Path(cand))
+    return None
+
+
+def _resolve_headless_browser() -> Optional[str]:
+    return _resolve_first_existing(
+        ["msedge", "msedge.exe", "chrome", "chrome.exe"],
+        [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ],
+    )
+
+
+def _resolve_soffice_bin() -> Optional[str]:
+    return _resolve_first_existing(
+        ["soffice", "soffice.exe"],
+        [
+            r"C:\Program Files\LibreOffice\program\soffice.exe",
+            r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        ],
+    )
+
+
+def _build_browser_headless_cmd(browser_exe: str, personal_dir: Path, extra_args: List[str]) -> List[str]:
+    """Menyusun argumen headless browser terisolasi per akun agar aman bagi Session 0 & multi-user paralel."""
+    edge_profile = personal_dir / ".edge_profile"
+    edge_profile.mkdir(parents=True, exist_ok=True)
+    return [
+        browser_exe,
+        "--headless",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-extensions",
+        "--disable-dev-shm-usage",
+        "--metrics-recording-only",
+        "--no-pings",
+        "--no-proxy-server",
+        f"--user-data-dir={edge_profile}",
+        *extra_args,
+    ]
+
+
+def _append_user_activity_note(personal_dir: Path, note_line: str) -> None:
+    log_f = personal_dir / "activity_notes.log"
+    lines = log_f.read_text(encoding="utf-8", errors="replace").splitlines() if log_f.exists() else []
+    lines.append(note_line)
+    log_f.write_text("\n".join(lines[-200:]) + "\n", encoding="utf-8")
+
+
+def _col_letter(idx_zero: int) -> str:
+    res = ""
+    n = idx_zero + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(65 + rem) + res
+    return res
+
+
+def _write_reconciled_xlsx(xlsx_path: Path, username: str, now_str: str, csv_rows: List[Dict[str, str]]) -> str:
+    """Membuat berkas .xlsx nyata memakai openpyxl bila tersedia, atau OOXML zipfile standar yang valid."""
+    rows_matrix: List[List[Any]] = [
+        ["UEBA Operations Reconciliation", username, now_str],
+        ["date", "department", "processed_items", "latency_ms", "status"],
+    ]
+    for r in csv_rows:
+        rows_matrix.append([
+            str(r.get("date") or ""),
+            str(r.get("department") or ""),
+            int(float(r.get("processed_items") or 0)),
+            int(float(r.get("latency_ms") or 0)),
+            str(r.get("status") or "OK"),
+        ])
+
+    try:
+        import openpyxl  # type: ignore
+
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Reconciliation"
+        for row_vals in rows_matrix:
+            ws.append(row_vals)
+        wb.save(str(xlsx_path))
+        return "openpyxl"
+    except Exception:
+        pass
+
+    sheet_rows_xml: List[str] = []
+    for r_idx, row_vals in enumerate(rows_matrix, start=1):
+        cells_xml: List[str] = []
+        for c_idx, val in enumerate(row_vals):
+            ref = f"{_col_letter(c_idx)}{r_idx}"
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                cells_xml.append(f'<c r="{ref}"><v>{val}</v></c>')
+            else:
+                cells_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(str(val))}</t></is></c>')
+        sheet_rows_xml.append(f'<row r="{r_idx}">{"".join(cells_xml)}</row>')
+
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Reconciliation" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>'
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '</Relationships>'
+    )
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(sheet_rows_xml)}</sheetData>'
+        '</worksheet>'
+    )
+    with zipfile.ZipFile(xlsx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", root_rels)
+        zf.writestr("xl/workbook.xml", workbook_xml)
+        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return "stdlib-ooxml"
+
+
+def _write_summary_docx(docx_path: Path, username: str, now_str: str, body_lines: List[str]) -> str:
+    """Membuat berkas .docx nyata memakai python-docx bila tersedia, atau OOXML zipfile standar yang valid."""
+    try:
+        from docx import Document  # type: ignore
+
+        doc = Document()
+        doc.add_heading(f"Laporan Operasional Staf ({username})", level=1)
+        doc.add_paragraph(f"Waktu pembaruan: {now_str}")
+        for line in body_lines[-10:]:
+            doc.add_paragraph(line)
+        doc.save(str(docx_path))
+        return "python-docx"
+    except Exception:
+        pass
+
+    paragraphs = [f"Laporan Operasional Staf ({username})", f"Waktu pembaruan: {now_str}", *body_lines[-10:]]
+    p_xml = "".join(f"<w:p><w:r><w:t>{xml_escape(p)}</w:t></w:r></w:p>" for p in paragraphs)
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '</Relationships>'
+    )
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f'<w:body>{p_xml}</w:body>'
+        '</w:document>'
+    )
+    with zipfile.ZipFile(docx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types)
+        zf.writestr("_rels/.rels", root_rels)
+        zf.writestr("word/document.xml", doc_xml)
+    return "stdlib-ooxml"
+
 
 def _run_internal_step(action: str, username: str) -> None:
     personal_dir = LAB_BASE_DIR / "Personal" / username
@@ -648,16 +930,56 @@ def _run_internal_step(action: str, username: str) -> None:
         metrics_csv = shared_dir / "Datasets" / "daily_metrics.csv"
         rows = 0
         total_items = 0
+        csv_rows: List[Dict[str, str]] = []
         if metrics_csv.exists():
             with metrics_csv.open("r", encoding="utf-8", errors="replace", newline="") as f:
                 for row in csv.DictReader(f):
                     rows += 1
                     total_items += int(float(row.get("processed_items") or 0))
+                    csv_rows.append(dict(row))
         draft = personal_dir / f"draft_{username}.txt"
         draft.write_text(
             f"Reconciliation Summary ({username})\nTimestamp: {now_str}\nRows: {rows}\nProcessedTotal: {total_items}\nStatus: VERIFIED\n",
             encoding="utf-8",
         )
+        xlsx_out = personal_dir / f"reconciled_{username}.xlsx"
+        _write_reconciled_xlsx(xlsx_out, username, now_str, csv_rows)
+        return
+
+    if action == "opsi_a_soffice_pdf":
+        soffice_exe = _resolve_soffice_bin()
+        xlsx_in = personal_dir / f"reconciled_{username}.xlsx"
+        if not soffice_exe:
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] LibreOffice soffice.exe not found; skipped PDF conversion")
+            return
+        if not xlsx_in.exists():
+            return
+        lo_profile = personal_dir / ".lo_profile"
+        lo_profile.mkdir(parents=True, exist_ok=True)
+        lo_uri = lo_profile.resolve().as_uri()
+        try:
+            proc = subprocess.run(
+                [
+                    soffice_exe,
+                    "--headless",
+                    "--norestore",
+                    "--nologo",
+                    "--nodefault",
+                    "--nolockcheck",
+                    f"-env:UserInstallation={lo_uri}",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(personal_dir),
+                    str(xlsx_in),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] soffice_pdf rc={proc.returncode}")
+        except Exception as exc:
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] soffice_pdf_err={str(exc)[:100]}")
         return
 
     if action == "append_revision":
@@ -666,25 +988,91 @@ def _run_internal_step(action: str, username: str) -> None:
         lines = existing.splitlines()[-15:]
         lines.append(f"{now_str} [REVIEWED] Validated metrics consistency by {username}")
         draft.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        docx_out = personal_dir / f"report_{username}.docx"
+        _write_summary_docx(docx_out, username, now_str, lines)
+
+        html_rows = "".join(f"<li>{xml_escape(ln)}</li>" for ln in lines[-8:])
+        html_out = personal_dir / f"report_{username}.html"
+        html_out.write_text(
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            f"<title>Laporan {xml_escape(username)}</title></head>"
+            f"<body><h2>Laporan Operasional {xml_escape(username)}</h2>"
+            f"<p>Pembaruan: {xml_escape(now_str)}</p><ul>{html_rows}</ul></body></html>",
+            encoding="utf-8",
+        )
+        return
+
+    if action == "opsi_a_edge_print_pdf":
+        browser_exe = _resolve_headless_browser()
+        html_src = personal_dir / f"report_{username}.html"
+        pdf_dst = personal_dir / f"report_{username}.pdf"
+        if not browser_exe:
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] Headless browser not found; skipped print-to-pdf")
+            return
+        if not html_src.exists():
+            return
+        cmd = _build_browser_headless_cmd(
+            browser_exe,
+            personal_dir,
+            [f"--print-to-pdf={pdf_dst}", html_src.resolve().as_uri()],
+        )
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_print_pdf rc={proc.returncode}")
+        except Exception as exc:
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_print_pdf_err={str(exc)[:100]}")
+        return
+
+    if action == "opsi_a_copy_pdf_report":
+        pdf_name = f"report_{username}.pdf"
+        pdf_src = personal_dir / pdf_name
+        if not pdf_src.exists():
+            return
+        reports_dir = shared_dir / "Reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            proc = subprocess.run(
+                ["robocopy.exe", str(personal_dir), str(reports_dir), pdf_name, "/R:1", "/W:1"],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if proc.returncode > 7:
+                print(f"[STEP WARN] robocopy_pdf rc={proc.returncode}", file=sys.stderr)
+        except Exception as exc:
+            print(f"[STEP WARN] robocopy_pdf: {exc}", file=sys.stderr)
         return
 
     if action == "health_ping":
         status_note = "unreachable_local_health_skipped"
         try:
-            with urllib.request.urlopen(HEALTH_URL, timeout=2) as resp:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(HEALTH_URL, timeout=2) as resp:
                 status_note = f"http_{resp.status}"
         except Exception:
             status_note = "health_listener_idle"
-        (personal_dir / "activity_notes.log").open("a", encoding="utf-8").write(
-            f"{now_str} [HEALTH] endpoint_check={status_note}\n"
-        )
+        _append_user_activity_note(personal_dir, f"{now_str} [HEALTH] endpoint_check={status_note}")
+        return
+
+    if action == "opsi_a_edge_dump_dom":
+        browser_exe = _resolve_headless_browser()
+        if not browser_exe:
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] Headless browser not found; skipped portal dump-dom")
+            return
+        if not _is_port_8085_open():
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] Portal 127.0.0.1:8085 unreachable; skipped edge dump-dom")
+            return
+        cmd = _build_browser_headless_cmd(browser_exe, personal_dir, ["--dump-dom", HEALTH_URL])
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_dump_dom rc={proc.returncode}")
+        except Exception as exc:
+            _append_user_activity_note(personal_dir, f"{now_str} [OPSI-A] edge_dump_dom_err={str(exc)[:100]}")
         return
 
     if action == "rotate_user_log":
-        log_f = personal_dir / "activity_notes.log"
-        lines = log_f.read_text(encoding="utf-8", errors="replace").splitlines() if log_f.exists() else []
-        lines.append(f"{now_str} [OK] Routine workflow completed for {username}")
-        log_f.write_text("\n".join(lines[-200:]) + "\n", encoding="utf-8")
+        _append_user_activity_note(personal_dir, f"{now_str} [OK] Routine workflow completed for {username}")
         return
 
     if action == "ops_summary":
@@ -707,10 +1095,7 @@ def _run_internal_step(action: str, username: str) -> None:
         if ops_log.exists():
             lines = ops_log.read_text(encoding="utf-8", errors="replace").splitlines()
             ops_log.write_text("\n".join(lines[-300:]) + "\n", encoding="utf-8")
-        user_log = personal_dir / "activity_notes.log"
-        ulines = user_log.read_text(encoding="utf-8", errors="replace").splitlines() if user_log.exists() else []
-        ulines.append(f"{now_str} [OPS] Service & log retention verified by {username}")
-        user_log.write_text("\n".join(ulines[-200:]) + "\n", encoding="utf-8")
+        _append_user_activity_note(personal_dir, f"{now_str} [OPS] Service & log retention verified by {username}")
 
 
 def run_session_worker_from_stdin() -> int:
@@ -753,6 +1138,7 @@ def build_session_plan_payload(
     session: PlannedSession,
     fast_mode: bool = False,
     rng: Optional[random.Random] = None,
+    enable_opsi_a: bool = True,
 ) -> Tuple[Dict[str, Any], int]:
     """Merangkai urutan langkah + Two-Scale Human Think-Time yang sesuai target durasi sesi."""
     r = rng or random.Random()
@@ -764,7 +1150,7 @@ def build_session_plan_payload(
     total_sleep_sec = 0
 
     for wf_idx, wf_name in enumerate(session.workflows):
-        steps = _build_workflow_steps(session.username, session.profile, wf_name)
+        steps = _build_workflow_steps(session.username, session.profile, wf_name, enable_opsi_a=enable_opsi_a)
         for st_idx, st in enumerate(steps):
             worker_steps.append(st)
             cmd_count += 1
@@ -808,10 +1194,19 @@ def _append_ground_truth(record: Dict[str, Any]) -> None:
             print(f"[WARN] Gagal mencatat ground truth: {exc}", file=sys.stderr, flush=True)
 
 
-def execute_ssh_session(session: PlannedSession, fast_mode: bool = False) -> Dict[str, Any]:
+def execute_ssh_session(
+    session: PlannedSession,
+    fast_mode: bool = False,
+    enable_opsi_a: bool = True,
+) -> Dict[str, Any]:
     """Membuka tepat 1 koneksi OpenSSH loopback (<user>@127.0.0.1) untuk keseluruhan sesi."""
+    _ensure_local_health_server()
     key_path = SIM_DATA_DIR / "keys" / session.username / "sim_key"
-    plan_payload, cmd_count = build_session_plan_payload(session, fast_mode=fast_mode)
+    plan_payload, cmd_count = build_session_plan_payload(
+        session,
+        fast_mode=fast_mode,
+        enable_opsi_a=enable_opsi_a,
+    )
     plan_json = json.dumps(plan_payload, ensure_ascii=False)
     start_utc = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -882,7 +1277,7 @@ def execute_ssh_session(session: PlannedSession, fast_mode: bool = False) -> Dic
 # ==============================================================================
 
 def infer_time_context(dt_local: datetime) -> str:
-    if dt_local.weekday() >= 5:
+    if is_holiday_or_weekend(dt_local.date()):
         return "weekend"
     hr = dt_local.hour + dt_local.minute / 60.0
     if 8.0 <= hr < 17.5:
@@ -907,8 +1302,14 @@ def _make_immediate_session(username: str, now_local: datetime, fast_mode: bool)
     )
 
 
-def run_batch_sessions(users_arg: str, parallel: bool, fast_mode: bool) -> int:
+def run_batch_sessions(
+    users_arg: str,
+    parallel: bool,
+    fast_mode: bool,
+    enable_opsi_a: bool = True,
+) -> int:
     """Mode On-Demand VirtualBox: jalankan 1 blok sesi realistis lalu berhenti agar VM bisa dimatikan."""
+    _ensure_local_health_server()
     if users_arg.strip().lower() == "all":
         target_users = sorted(USER_PROFILES.keys())
     else:
@@ -928,7 +1329,7 @@ def run_batch_sessions(users_arg: str, parallel: bool, fast_mode: bool) -> int:
                 time.sleep(gap)
             sess = _make_immediate_session(u, datetime.now(get_local_tz()), fast_mode)
             print(f"[BATCH-SEQ] Menjalankan {u} ({sess.profile}, wfs={sess.workflows}, fast={fast_mode})...", flush=True)
-            res = execute_ssh_session(sess, fast_mode=fast_mode)
+            res = execute_ssh_session(sess, fast_mode=fast_mode, enable_opsi_a=enable_opsi_a)
             results.append(res)
     else:
         threads: List[threading.Thread] = []
@@ -941,7 +1342,7 @@ def run_batch_sessions(users_arg: str, parallel: bool, fast_mode: bool) -> int:
                 f"[BATCH-PAR] Mulai {uname} setelah jitter {jitter:.1f}s (wfs={sess.workflows}, fast={fast_mode})...",
                 flush=True,
             )
-            res = execute_ssh_session(sess, fast_mode=fast_mode)
+            res = execute_ssh_session(sess, fast_mode=fast_mode, enable_opsi_a=enable_opsi_a)
             with res_lock:
                 results.append(res)
 
@@ -957,8 +1358,9 @@ def run_batch_sessions(users_arg: str, parallel: bool, fast_mode: bool) -> int:
     return 0 if all(r.get("return_code", 1) == 0 for r in results) else 1
 
 
-def _run_daemon_loop() -> None:
+def _run_daemon_loop(enable_opsi_a: bool = True) -> None:
     tz = get_local_tz()
+    _ensure_local_health_server()
     planned_date: Optional[date] = None
     day_queue: List[PlannedSession] = []
     active_threads: List[threading.Thread] = []
@@ -1004,7 +1406,7 @@ def _run_daemon_loop() -> None:
             )
             th = threading.Thread(
                 target=execute_ssh_session,
-                args=(due, False),
+                args=(due, False, enable_opsi_a),
                 name=f"win-sim-{due.username}",
                 daemon=True,
             )
@@ -1104,12 +1506,42 @@ def print_dry_run_plan(days: int = 1, seed: Optional[int] = None, start_time: Op
         )
 
 
+def print_preflight_status() -> None:
+    """Menampilkan kesiapan komponen runtime & pengayaan Opsi A pada endpoint Windows."""
+    try:
+        import openpyxl  # type: ignore  # noqa: F401
+        has_openpyxl = True
+    except Exception:
+        has_openpyxl = False
+    try:
+        import docx  # type: ignore  # noqa: F401
+        has_docx = True
+    except Exception:
+        has_docx = False
+
+    status = {
+        "agent_id": get_agent_id(),
+        "python_executable": sys.executable,
+        "ssh_executable": shutil.which("ssh") or r"C:\Windows\System32\OpenSSH\ssh.exe",
+        "health_endpoint_127_0_0_1_8085": _is_port_8085_open(),
+        "opsi_a": {
+            "browser_headless": _resolve_headless_browser(),
+            "libreoffice_soffice": _resolve_soffice_bin(),
+            "openpyxl_installed": has_openpyxl,
+            "python_docx_installed": has_docx,
+            "ooxml_fallback_ready": True,
+        },
+    }
+    print(json.dumps(status, indent=2, ensure_ascii=False))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="UEBA Windows v3.0 Normal Activity Daemon (VirtualBox On-Demand & VPS 24/7)")
     parser.add_argument("--dry-run-plan", action="store_true", help="Pratinjau jadwal stokastik tanpa eksekusi SSH")
     parser.add_argument("--days", type=int, default=1, help="Jumlah hari simulasi --dry-run-plan (mis. 14)")
     parser.add_argument("--seed", type=int, default=None, help="Seed acak opsional untuk reproduktifitas")
     parser.add_argument("--start-time", type=str, default=None, help="Simulasi jam mulai HH:MM untuk menguji Mid-Day Aware planner (mis. 14:00)")
+    parser.add_argument("--preflight", action="store_true", help="Periksa kesiapan binary & pustaka Opsi A serta listener 127.0.0.1:8085")
     parser.add_argument("--run-session-now", action="store_true", help="Jalankan 1 sesi instan via OpenSSH loopback lalu keluar")
     parser.add_argument("--user", choices=sorted(USER_PROFILES.keys()), default="user_01", help="Target user untuk --run-session-now")
     parser.add_argument("--run-batch", action="store_true", help="Jalankan 1 blok sesi untuk semua/sebagian user (ideal untuk VirtualBox) lalu berhenti")
@@ -1119,30 +1551,37 @@ def main() -> int:
     mode_grp.add_argument("--sequential", action="store_true", help="Eksekusi --run-batch berurutan satu per satu")
     parser.add_argument("--daemon", action="store_true", help="Mode kontinu Mid-Day Aware 24/7")
     parser.add_argument("--fast", action="store_true", help="Percepat jeda think-time (1-4 dtk) untuk verifikasi/demo")
+    parser.add_argument("--skip-opsi-a", action="store_true", help="Nonaktifkan pengayaan Opsi A (msedge/soffice headless) dan gunakan mode CLI ringan")
     parser.add_argument("--session-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.session_worker:
         return run_session_worker_from_stdin()
 
+    if args.preflight:
+        print_preflight_status()
+        return 0
+
     if args.dry_run_plan:
         print_dry_run_plan(days=args.days, seed=args.seed, start_time=args.start_time)
         return 0
 
+    enable_opsi_a = not bool(args.skip_opsi_a)
+
     if args.run_session_now:
         now_local = datetime.now(get_local_tz())
         sess = _make_immediate_session(args.user, now_local, fast_mode=args.fast)
-        print(f"[RUN-NOW] Menjalankan {sess.session_id} ({sess.username}/{sess.profile}, wfs={sess.workflows}, fast={args.fast})...", flush=True)
-        res = execute_ssh_session(sess, fast_mode=args.fast)
+        print(f"[RUN-NOW] Menjalankan {sess.session_id} ({sess.username}/{sess.profile}, wfs={sess.workflows}, fast={args.fast}, opsi_a={enable_opsi_a})...", flush=True)
+        res = execute_ssh_session(sess, fast_mode=args.fast, enable_opsi_a=enable_opsi_a)
         print(json.dumps(res, indent=2, ensure_ascii=False), flush=True)
         return 0 if res.get("return_code", 1) == 0 else 1
 
     if args.run_batch:
         parallel = True if args.parallel or not args.sequential else False
-        return run_batch_sessions(users_arg=args.users, parallel=parallel, fast_mode=args.fast)
+        return run_batch_sessions(users_arg=args.users, parallel=parallel, fast_mode=args.fast, enable_opsi_a=enable_opsi_a)
 
     if args.daemon:
-        _run_daemon_loop()
+        _run_daemon_loop(enable_opsi_a=enable_opsi_a)
         return 0
 
     parser.print_help()

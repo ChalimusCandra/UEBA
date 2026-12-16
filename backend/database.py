@@ -44,6 +44,50 @@ DEFAULT_USERS = [
     ("WIN-SIM-VM01", "user_05", "General_Staff", "WIN-SIM-VM01", "windows", "MATURE"),
 ]
 
+# Bucket agregasi kegagalan autentikasi tanpa user valid (bukan akun staf baseline)
+SYSTEM_SECURITY_BUCKET_USERS = ("__unauthenticated_ssh__", "__unauthenticated_win__")
+_BUCKET_SQL_PLACEHOLDERS = ",".join("?" for _ in SYSTEM_SECURITY_BUCKET_USERS)
+
+
+def is_system_security_bucket(user_id: Optional[str]) -> bool:
+    return str(user_id or "").strip().lower() in SYSTEM_SECURITY_BUCKET_USERS
+
+
+def recompute_agent_baseline_status(
+    conn: sqlite3.Connection,
+    agent_id: str,
+    now_iso: Optional[str] = None,
+) -> str:
+    """Menghitung kematangan baseline tingkat host tanpa membiarkan bucket gagal login mengunci MATURE."""
+    aid = str(agent_id or "").strip()
+    if not aid:
+        return "NEW"
+    rows = conn.execute(
+        f"""
+        SELECT baseline_status
+        FROM users_profile
+        WHERE agent_id = ?
+          AND LOWER(user_id) NOT IN ({_BUCKET_SQL_PLACEHOLDERS});
+        """,
+        (aid, *SYSTEM_SECURITY_BUCKET_USERS),
+    ).fetchall()
+    all_user_states = [str(r["baseline_status"]).upper() for r in rows]
+    if all_user_states and all(s == "MATURE" for s in all_user_states):
+        agent_bstatus = "MATURE"
+    elif any(s in {"PROFILING", "MATURE"} for s in all_user_states):
+        agent_bstatus = "PROFILING"
+    else:
+        agent_bstatus = "NEW"
+
+    cur_row = conn.execute("SELECT baseline_status FROM agents WHERE agent_id = ?;", (aid,)).fetchone()
+    if cur_row is not None and str(cur_row["baseline_status"] or "").upper() != agent_bstatus:
+        stamp = now_iso or datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE agents SET baseline_status = ?, updated_at = ? WHERE agent_id = ?;",
+            (agent_bstatus, stamp, aid),
+        )
+    return agent_bstatus
+
 _db_lock = threading.RLock()
 
 
@@ -636,6 +680,22 @@ def init_db(db_path: Path = DB_PATH) -> None:
             END;
             """
         )
+
+        # Jaga agar bucket keamanan tidak tercatat sebagai user baseline staf & perbarui agregasi host live
+        conn.execute(
+            f"""
+            UPDATE users_profile
+            SET baseline_status = 'NEW', clean_window_count = 0, observation_days = 0
+            WHERE LOWER(user_id) IN ({_BUCKET_SQL_PLACEHOLDERS})
+              AND (baseline_status != 'NEW' OR clean_window_count != 0 OR observation_days != 0);
+            """,
+            SYSTEM_SECURITY_BUCKET_USERS,
+        )
+        live_agents = conn.execute(
+            "SELECT agent_id FROM agents WHERE agent_source != 'simulator_seed';"
+        ).fetchall()
+        for ag_r in live_agents:
+            recompute_agent_baseline_status(conn, ag_r["agent_id"], now_iso)
         conn.commit()
 
 
@@ -1439,15 +1499,16 @@ def fetch_agents(include_simulated: bool = False, db_path: Path = DB_PATH) -> Li
         rows = conn.execute(
             f"""
             SELECT ag.*,
-                   (SELECT COUNT(*) FROM users_profile u WHERE u.agent_id = ag.agent_id) AS monitored_users,
+                   (SELECT COUNT(*) FROM users_profile u WHERE u.agent_id = ag.agent_id AND LOWER(u.user_id) NOT IN ({_BUCKET_SQL_PLACEHOLDERS})) AS monitored_users,
                    (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = ag.agent_id) AS total_evaluations,
                    (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = ag.agent_id AND e.is_quarantined = 1) AS quarantined_windows,
                    (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = ag.agent_id AND e.severity_level IN ('WARNING', 'CRITICAL')) AS active_alerts,
-                   (SELECT COALESCE(SUM(u.clean_window_count), 0) FROM users_profile u WHERE u.agent_id = ag.agent_id) AS total_clean_windows
+                   (SELECT COALESCE(SUM(u.clean_window_count), 0) FROM users_profile u WHERE u.agent_id = ag.agent_id AND LOWER(u.user_id) NOT IN ({_BUCKET_SQL_PLACEHOLDERS})) AS total_clean_windows
             FROM agents ag
             {where_sql}
             ORDER BY CASE WHEN LOWER(ag.wazuh_status) = 'active' THEN 0 ELSE 1 END, ag.agent_id ASC
-            """
+            """,
+            (*SYSTEM_SECURITY_BUCKET_USERS, *SYSTEM_SECURITY_BUCKET_USERS),
         ).fetchall()
     out: List[Dict[str, Any]] = []
     for r in rows:
@@ -1468,27 +1529,33 @@ def fetch_users_profiles(agent_id: Optional[str] = None, db_path: Path = DB_PATH
     with _db_lock, get_connection(db_path) as conn:
         if agent_id and agent_id.strip():
             rows = conn.execute(
-                """
+                f"""
                 SELECT u.*,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id) AS total_evaluations,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id AND e.severity_level IN ('WARNING', 'CRITICAL')) AS escalated_count
                 FROM users_profile u
                 WHERE u.agent_id = ?
-                ORDER BY u.user_id ASC
+                ORDER BY CASE WHEN LOWER(u.user_id) IN ({_BUCKET_SQL_PLACEHOLDERS}) THEN 1 ELSE 0 END ASC, u.user_id ASC
                 """,
-                (agent_id.strip(),),
+                (agent_id.strip(), *SYSTEM_SECURITY_BUCKET_USERS),
             ).fetchall()
         else:
             rows = conn.execute(
-                """
+                f"""
                 SELECT u.*,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id) AS total_evaluations,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id AND e.severity_level IN ('WARNING', 'CRITICAL')) AS escalated_count
                 FROM users_profile u
-                ORDER BY u.agent_id ASC, u.user_id ASC
-                """
+                ORDER BY u.agent_id ASC, CASE WHEN LOWER(u.user_id) IN ({_BUCKET_SQL_PLACEHOLDERS}) THEN 1 ELSE 0 END ASC, u.user_id ASC
+                """,
+                SYSTEM_SECURITY_BUCKET_USERS,
             ).fetchall()
-    return [dict(r) for r in rows]
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["is_security_bucket"] = is_system_security_bucket(d.get("user_id"))
+        out.append(d)
+    return out
 
 
 def fetch_user_history(
@@ -2286,6 +2353,132 @@ def delete_agent_safely(
         "deleted_alerts": int(del_alerts),
         "deleted_snapshots": int(del_snaps),
         "deleted_host_metrics": int(del_metrics),
+    }
+
+
+def get_agent_user_deletion_preview(
+    agent_id: str,
+    user_id: str,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Menghitung pratinjau dampak penghapusan entitas user tunggal dalam suatu agent."""
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_aid = str(agent_id or "").strip()
+    clean_uid = str(user_id or "").strip().lower()
+    if not clean_aid or not clean_uid:
+        return None
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute(
+            "SELECT * FROM users_profile WHERE agent_id = ? AND LOWER(user_id) = ? LIMIT 1",
+            (clean_aid, clean_uid),
+        ).fetchone()
+        if row is None:
+            return None
+        d = dict(row)
+        ag_row = conn.execute("SELECT agent_source FROM agents WHERE agent_id = ? LIMIT 1", (clean_aid,)).fetchone()
+        ag_source = str(ag_row["agent_source"] or "wazuh_live") if ag_row else "wazuh_live"
+        exact_uid = str(d["user_id"])
+        evals_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM telemetry_evaluations WHERE agent_id = ? AND user_id = ?",
+                (clean_aid, exact_uid),
+            ).fetchone()[0]
+        )
+        alerts_cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM incident_alerts
+                WHERE (agent_id = ? AND user_id = ?)
+                   OR evaluation_id IN (
+                       SELECT evaluation_id FROM telemetry_evaluations WHERE agent_id = ? AND user_id = ?
+                   )
+                """,
+                (clean_aid, exact_uid, clean_aid, exact_uid),
+            ).fetchone()[0]
+        )
+        snaps_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM agent_baseline_snapshots WHERE agent_id = ? AND user_id = ?",
+                (clean_aid, exact_uid),
+            ).fetchone()[0]
+        )
+
+    is_protected = ag_source == "simulator_seed" or clean_aid.upper() in {p.upper() for p in PROTECTED_AGENT_IDS}
+    return {
+        "agent_id": clean_aid,
+        "user_id": exact_uid,
+        "profile_baseline": str(d.get("profile_baseline") or ""),
+        "baseline_status": str(d.get("baseline_status") or "NEW"),
+        "clean_window_count": int(d.get("clean_window_count") or 0),
+        "quarantined_window_count": int(d.get("quarantined_window_count") or 0),
+        "observation_days": int(d.get("observation_days") or 0),
+        "is_security_bucket": is_system_security_bucket(exact_uid),
+        "is_protected": is_protected,
+        "evaluations_count": evals_cnt,
+        "alerts_count": alerts_cnt,
+        "snapshots_count": snaps_cnt,
+        "has_forensic_history": (evals_cnt > 0 or alerts_cnt > 0),
+    }
+
+
+def delete_agent_user_safely(
+    agent_id: str,
+    user_id: str,
+    purge_history: bool = False,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Menghapus 1 entitas user dari agent secara atomik (patuh FK & audit trail) lalu merekomputasi status agent."""
+    target_db = db_path or DB_PATH
+    preview = get_agent_user_deletion_preview(agent_id, user_id, db_path=target_db)
+    if preview is None:
+        return None
+
+    clean_aid = preview["agent_id"]
+    exact_uid = preview["user_id"]
+    if preview["is_protected"]:
+        raise PermissionError(f"Pengguna '{exact_uid}' pada '{clean_aid}' adalah entitas sistem/seed terproteksi.")
+    if preview["has_forensic_history"] and not purge_history:
+        raise RuntimeError(
+            f"Entitas '{exact_uid}' memiliki {preview['evaluations_count']} evaluasi dan "
+            f"{preview['alerts_count']} alert forensik. Konfirmasi penghapusan riwayat diperlukan."
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _db_lock, get_connection(target_db) as conn:
+        del_alerts = conn.execute(
+            """
+            DELETE FROM incident_alerts
+            WHERE (agent_id = ? AND user_id = ?)
+               OR evaluation_id IN (
+                   SELECT evaluation_id FROM telemetry_evaluations WHERE agent_id = ? AND user_id = ?
+               )
+            """,
+            (clean_aid, exact_uid, clean_aid, exact_uid),
+        ).rowcount
+        del_evals = conn.execute(
+            "DELETE FROM telemetry_evaluations WHERE agent_id = ? AND user_id = ?",
+            (clean_aid, exact_uid),
+        ).rowcount
+        del_snaps = conn.execute(
+            "DELETE FROM agent_baseline_snapshots WHERE agent_id = ? AND user_id = ?",
+            (clean_aid, exact_uid),
+        ).rowcount
+        del_user = conn.execute(
+            "DELETE FROM users_profile WHERE agent_id = ? AND user_id = ?",
+            (clean_aid, exact_uid),
+        ).rowcount
+        new_agent_bstatus = recompute_agent_baseline_status(conn, clean_aid, now_iso)
+        conn.commit()
+
+    return {
+        "agent_id": clean_aid,
+        "user_id": exact_uid,
+        "deleted_users": int(del_user),
+        "deleted_evaluations": int(del_evals),
+        "deleted_alerts": int(del_alerts),
+        "deleted_snapshots": int(del_snaps),
+        "agent_baseline_status": new_agent_bstatus,
     }
 
 

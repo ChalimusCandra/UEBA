@@ -10,7 +10,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
-from backend.database import DB_PATH, _db_lock, get_connection
+from backend.database import (
+    DB_PATH,
+    _db_lock,
+    get_connection,
+    is_system_security_bucket,
+    recompute_agent_baseline_status,
+)
 from backend.rules_registry import rules_registry
 
 CRITICAL_WAZUH_RULES = {
@@ -135,6 +141,37 @@ def update_baseline_lifecycle(
 
         clean_rows = [r for r in eval_rows if int(r["is_quarantined"]) == 0]
         quarantined_cnt = sum(1 for r in eval_rows if int(r["is_quarantined"]) == 1)
+
+        if is_system_security_bucket(uid):
+            # Bucket kegagalan auth (__unauthenticated_ssh__ / __unauthenticated_win__) tidak pernah membangun
+            # baseline staf normal maupun menghalangi transisi MATURE pada level host.
+            conn.execute(
+                """
+                UPDATE users_profile
+                SET baseline_status = 'NEW', clean_window_count = 0, quarantined_window_count = ?,
+                    observation_days = 0, updated_at = ?
+                WHERE agent_id = ? AND user_id = ?;
+                """,
+                (quarantined_cnt, now_iso, aid, uid),
+            )
+            agent_bstatus = recompute_agent_baseline_status(conn, aid, now_iso)
+            conn.commit()
+            return {
+                "agent_id": aid,
+                "user_id": uid,
+                "entity_baseline_status": "NEW",
+                "agent_baseline_status": agent_bstatus,
+                "clean_window_count": 0,
+                "quarantined_window_count": quarantined_cnt,
+                "observation_days": 0,
+                "target_clean_windows": MIN_CLEAN_WINDOWS_FOR_MATURE,
+                "progress_pct": 0.0,
+                "delta_p95": None,
+                "quarantined_this_window": is_quarantined,
+                "quarantine_reasons": quarantine_reasons,
+                "is_security_bucket": True,
+            }
+
         clean_cnt = len(clean_rows)
         obs_dates = sorted({str(r["window_start"])[:10] for r in clean_rows})
         obs_days = len(obs_dates)
@@ -239,22 +276,8 @@ def update_baseline_lifecycle(
             ),
         )
 
-        # Agregasi status baseline pada level agent (minimum maturity dari user aktif di VM tersebut)
-        all_user_states = [
-            str(r["baseline_status"]).upper()
-            for r in conn.execute("SELECT baseline_status FROM users_profile WHERE agent_id = ?;", (aid,)).fetchall()
-        ]
-        if all_user_states and all(s == "MATURE" for s in all_user_states):
-            agent_bstatus = "MATURE"
-        elif any(s in {"PROFILING", "MATURE"} for s in all_user_states):
-            agent_bstatus = "PROFILING"
-        else:
-            agent_bstatus = "NEW"
-
-        conn.execute(
-            "UPDATE agents SET baseline_status = ?, updated_at = ? WHERE agent_id = ?;",
-            (agent_bstatus, now_iso, aid),
-        )
+        # Agregasi status baseline pada level agent (mengecualikan bucket gagal autentikasi sistem)
+        agent_bstatus = recompute_agent_baseline_status(conn, aid, now_iso)
         conn.commit()
 
     return {

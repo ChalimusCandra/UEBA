@@ -13,9 +13,12 @@ param(
     [Parameter(Mandatory = $false)][switch]$Uninstall,
     [Parameter(Mandatory = $false)][switch]$Status,
     [Parameter(Mandatory = $false)][switch]$StartNow,
+    [Parameter(Mandatory = $false)][switch]$SkipHealthTask,
     [Parameter(Mandatory = $false)][string]$TaskName = "UEBAWindowsActivityDaemon",
+    [Parameter(Mandatory = $false)][string]$HealthTaskName = "UEBAWinLocalHealthServer",
     [Parameter(Mandatory = $false)][string]$PythonExe = "",
-    [Parameter(Mandatory = $false)][string]$DaemonScriptPath = ""
+    [Parameter(Mandatory = $false)][string]$DaemonScriptPath = "",
+    [Parameter(Mandatory = $false)][string]$HealthScriptPath = ""
 )
 
 Set-StrictMode -Version Latest
@@ -33,30 +36,34 @@ if (-not ($Install -or $Uninstall -or $Status)) {
 }
 
 if ($Status) {
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($null -eq $task) {
-        Write-Host "[STATUS] Scheduled Task '$TaskName' belum terdaftar." -ForegroundColor Yellow
-        exit 0
+    foreach ($tn in @($HealthTaskName, $TaskName)) {
+        $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        if ($null -eq $task) {
+            Write-Host "[STATUS] Scheduled Task '$tn' belum terdaftar." -ForegroundColor Yellow
+            continue
+        }
+        $info = Get-ScheduledTaskInfo -TaskName $tn
+        [PSCustomObject]@{
+            TaskName       = $task.TaskName
+            State          = $task.State
+            LastRunTime    = $info.LastRunTime
+            LastTaskResult = $info.LastTaskResult
+        } | Format-List
     }
-    $info = Get-ScheduledTaskInfo -TaskName $TaskName
-    [PSCustomObject]@{
-        TaskName       = $task.TaskName
-        State          = $task.State
-        LastRunTime    = $info.LastRunTime
-        LastTaskResult = $info.LastTaskResult
-    } | Format-List
     exit 0
 }
 
 if ($Uninstall) {
-    $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($null -eq $existing) {
-        Write-Host "[INFO] Scheduled Task '$TaskName' tidak ditemukan (sudah bersih)." -ForegroundColor Gray
-        exit 0
+    foreach ($tn in @($TaskName, $HealthTaskName)) {
+        $existing = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        if ($null -eq $existing) {
+            Write-Host "[INFO] Scheduled Task '$tn' tidak ditemukan (sudah bersih)." -ForegroundColor Gray
+            continue
+        }
+        Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $tn -Confirm:$false
+        Write-Host "[OK] Scheduled Task '$tn' berhasil dihentikan dan dihapus." -ForegroundColor Green
     }
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-    Write-Host "[OK] Scheduled Task '$TaskName' berhasil dihentikan dan dihapus." -ForegroundColor Green
     exit 0
 }
 
@@ -84,6 +91,13 @@ if ([string]::IsNullOrWhiteSpace($DaemonScriptPath)) {
     } else {
         Write-Host "[ERROR] ueba_windows_daemon.py tidak ditemukan. Jalankan setup_win_agent.ps1 atau beri -DaemonScriptPath." -ForegroundColor Red
         exit 1
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($HealthScriptPath)) {
+    $deployedHealth = "C:\UEBA-Lab\Scripts\win_health_server.py"
+    if (Test-Path $deployedHealth) {
+        $HealthScriptPath = $deployedHealth
     }
 }
 
@@ -118,7 +132,28 @@ Register-ScheduledTask `
 Write-Host "[OK] Scheduled Task '$TaskName' terdaftar (AtStartup as SYSTEM)." -ForegroundColor Green
 Write-Host "     Command: $PythonExe $argLine" -ForegroundColor Gray
 
+$healthTaskRegistered = $false
+if ((-not $SkipHealthTask) -and (-not [string]::IsNullOrWhiteSpace($HealthScriptPath)) -and (Test-Path $HealthScriptPath)) {
+    $hWorkDir = Split-Path -Parent $HealthScriptPath
+    $hArgLine = "`"$HealthScriptPath`""
+    $hAction  = New-ScheduledTaskAction -Execute $PythonExe -Argument $hArgLine -WorkingDirectory $hWorkDir
+    Register-ScheduledTask `
+        -TaskName $HealthTaskName `
+        -Action $hAction `
+        -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+        -Principal $principalObj `
+        -Settings $settings `
+        -Description "UEBA Windows v3.0 Local Health Endpoint 127.0.0.1:8085" `
+        -Force | Out-Null
+    $healthTaskRegistered = $true
+    Write-Host "[OK] Scheduled Task '$HealthTaskName' terdaftar (AtStartup 127.0.0.1:8085)." -ForegroundColor Green
+}
+
 if ($StartNow) {
+    if ($healthTaskRegistered) {
+        Start-ScheduledTask -TaskName $HealthTaskName -ErrorAction SilentlyContinue
+        Write-Host "[OK] Scheduled Task '$HealthTaskName' langsung dijalankan." -ForegroundColor Green
+    }
     Start-ScheduledTask -TaskName $TaskName
     Write-Host "[OK] Scheduled Task '$TaskName' langsung dijalankan." -ForegroundColor Green
 }

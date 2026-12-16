@@ -30,6 +30,7 @@ param(
     [Parameter(Mandatory = $false)][switch]$SkipOpenSSH,
     [Parameter(Mandatory = $false)][switch]$SkipFirewall,
     [Parameter(Mandatory = $false)][switch]$StartHealthServerNow,
+    [Parameter(Mandatory = $false)][switch]$InstallOpsiADeps,
     [Parameter(Mandatory = $false)][string]$LabBasePath = "C:\UEBA-Lab",
     [Parameter(Mandatory = $false)][string]$SimDataPath = "C:\ProgramData\UEBA-Sim"
 )
@@ -259,17 +260,34 @@ foreach ($u in $LabUserNames) {
 Write-SeedFile -Force -Path (Join-Path $ScriptsDir "win_health_server.py") -Body @"
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import socket
+
+
+class ReusableHTTPServer(HTTPServer):
+    allow_reuse_address = True
 
 
 class LocalHealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/health", "/"):
-            body = json.dumps({"status": "ok", "service": "win-ops-endpoint"}).encode("utf-8")
+            body = json.dumps({"status": "ok", "service": "win-ops-endpoint", "host": socket.gethostname()}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path == "/portal":
+            html = (
+                "<!doctype html><html><head><meta charset='utf-8'><title>WIN-Ops Portal</title></head>"
+                "<body><h1>WIN-VPS-01 Local Operations Portal</h1>"
+                "<p>Status: <strong>OK</strong> | Service: win-ops-endpoint (127.0.0.1:8085)</p></body></html>"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            self.wfile.write(html)
             return
         self.send_response(404)
         self.end_headers()
@@ -279,7 +297,7 @@ class LocalHealthHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    HTTPServer(("127.0.0.1", 8085), LocalHealthHandler).serve_forever()
+    ReusableHTTPServer(("127.0.0.1", 8085), LocalHealthHandler).serve_forever()
 "@
 
 Write-SeedFile -Force -Path (Join-Path $ScriptsDir "priv_ops_audit.ps1") -Body @'
@@ -586,7 +604,18 @@ if (-not $SkipOpenSSH) {
 if ($StartHealthServerNow) {
     $pyCmd = (Get-Command python.exe, py.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     $hsPath = Join-Path $ScriptsDir "win_health_server.py"
-    if ($pyCmd -and (Test-Path $hsPath)) {
+    $port8085Ready = $false
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $iar = $tcp.BeginConnect("127.0.0.1", 8085, $null, $null)
+        if ($iar.AsyncWaitHandle.WaitOne(300, $false) -and $tcp.Connected) {
+            $port8085Ready = $true
+        }
+        $tcp.Close()
+    } catch { }
+    if ($port8085Ready) {
+        Write-Host "  [=] Health server lokal 127.0.0.1:8085 sudah aktif." -ForegroundColor Gray
+    } elseif ($pyCmd -and (Test-Path $hsPath)) {
         Start-Process -FilePath $pyCmd -ArgumentList "`"$hsPath`"" -WindowStyle Hidden
         Write-Host "  [OK] Health server lokal dijalankan di http://127.0.0.1:8085/health" -ForegroundColor Green
     }
@@ -598,19 +627,63 @@ if ($null -eq $pyCheck) {
 } elseif ($pyCheck.Source -match '\\Users\\.*\\AppData\\') {
     Write-Host "  [WARN] Python terpasang di AppData user ($($pyCheck.Source))." -ForegroundColor Yellow
     Write-Host "         Untuk eksekusi OpenSSH loopback user_01..user_05, disarankan instal Python 'for all users' ke C:\Program Files\Python3xx\." -ForegroundColor Yellow
+} elseif ($InstallOpsiADeps) {
+    Write-Host "`n[*] Memasang pustaka Python Opsi A opsional (openpyxl, python-docx)..." -ForegroundColor Cyan
+    & $pyCheck.Source -m pip install --quiet --disable-pip-version-check openpyxl python-docx
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  [OK] openpyxl & python-docx berhasil dipasang." -ForegroundColor Green
+    } else {
+        Write-Host "  [WARN] pip install openpyxl python-docx gagal (fallback OOXML bawaan Python tetap aktif)." -ForegroundColor Yellow
+    }
+}
+
+$OpsiABrowser = ""
+foreach ($cand in @(
+    "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    "C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    "C:\Program Files\Google\Chrome\Application\chrome.exe",
+    "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"
+)) {
+    if (Test-Path $cand) { $OpsiABrowser = $cand; break }
+}
+$OpsiASoffice = ""
+foreach ($cand in @(
+    "C:\Program Files\LibreOffice\program\soffice.exe",
+    "C:\Program Files (x86)\LibreOffice\program\soffice.exe"
+)) {
+    if (Test-Path $cand) { $OpsiASoffice = $cand; break }
+}
+if (-not $OpsiASoffice) {
+    $cmdSoffice = Get-Command soffice.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmdSoffice) { $OpsiASoffice = $cmdSoffice.Source }
+}
+
+$OpsiAOpenpyxl = $false
+$OpsiADocx = $false
+if ($pyCheck) {
+    & $pyCheck.Source -c "import openpyxl" 2>$null
+    if ($LASTEXITCODE -eq 0) { $OpsiAOpenpyxl = $true }
+    & $pyCheck.Source -c "import docx" 2>$null
+    if ($LASTEXITCODE -eq 0) { $OpsiADocx = $true }
 }
 
 $manifest = [ordered]@{
-    setup_version                    = $ScriptVersion
-    timestamp_utc                    = (Get-Date).ToUniversalTime().ToString("o")
-    timezone                         = (Get-TimeZone).Id
-    lab_base_path                    = $LabBasePath
-    sim_data_path                    = $SimDataPath
-    accounts                         = $LabUserNames
+    setup_version                     = $ScriptVersion
+    timestamp_utc                     = (Get-Date).ToUniversalTime().ToString("o")
+    timezone                          = (Get-TimeZone).Id
+    lab_base_path                     = $LabBasePath
+    sim_data_path                     = $SimDataPath
+    accounts                          = $LabUserNames
     sacl_file_system_audit_configured = $SaclVerified
-    auditpol_configured              = $AuditPolOk
-    sysmon_configured                = $SysmonConfigured
-    ssh_loopback_configured          = $SshConfigured
+    auditpol_configured               = $AuditPolOk
+    sysmon_configured                 = $SysmonConfigured
+    ssh_loopback_configured           = $SshConfigured
+    opsi_a                            = [ordered]@{
+        browser_headless    = $OpsiABrowser
+        libreoffice_soffice = $OpsiASoffice
+        openpyxl_installed  = $OpsiAOpenpyxl
+        python_docx_installed = $OpsiADocx
+    }
 }
 $manifestPath = Join-Path $SimDataPath "setup_manifest.json"
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding UTF8
@@ -618,7 +691,10 @@ $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path $manifestPath -Encoding 
 Write-Host "`n=========================================================================" -ForegroundColor Cyan
 Write-Host "  PROVISIONING SELESAI — Manifest: $manifestPath" -ForegroundColor Green
 Write-Host "  - SACL (4656/4663 Failure) : $SaclVerified" -ForegroundColor Gray
-Write-Host "  - AuditPol + CmdLine       : $AuditPolOk" -ForegroundColor Gray
-Write-Host "  - Sysmon v3.0 (1,3,11,13,22): $SysmonConfigured" -ForegroundColor Gray
+Write-Host "  - AuditPol + CmdLine + 4104: $AuditPolOk" -ForegroundColor Gray
+Write-Host "  - Sysmon v3.0 (1,3,11,13,15,22): $SysmonConfigured" -ForegroundColor Gray
 Write-Host "  - SSH Loopback 127.0.0.1   : $SshConfigured" -ForegroundColor Gray
+Write-Host "  - Opsi A Browser Headless  : $(if ($OpsiABrowser) { $OpsiABrowser } else { 'Belum ditemukan (skip aman)' })" -ForegroundColor Gray
+Write-Host "  - Opsi A LibreOffice (PDF) : $(if ($OpsiASoffice) { $OpsiASoffice } else { 'Belum ditemukan (opsional: pasang LibreOffice)' })" -ForegroundColor Gray
+Write-Host "  - Opsi A openpyxl / docx   : $OpsiAOpenpyxl / $OpsiADocx (fallback OOXML siap)" -ForegroundColor Gray
 Write-Host "=========================================================================" -ForegroundColor Cyan

@@ -968,10 +968,11 @@
                       <th class="text-right">Karantina</th>
                       <th class="text-right">Skor Terkini</th>
                       <th>Status Akun</th>
+                      <th id="th-agent-users-action" class="text-right hidden">Aksi</th>
                     </tr>
                   </thead>
                   <tbody id="tbody-agent-users">
-                    <tr><td colspan="8" class="text-center text-slate-500 py-8">Memuat daftar pengguna VM...</td></tr>
+                    <tr><td colspan="9" class="text-center text-slate-500 py-8">Memuat daftar pengguna VM...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -2102,6 +2103,47 @@ UEBA_HOST_ROLE="wazuh_manager"
         <div class="pt-3 border-t border-slate-200 flex justify-end gap-2.5">
           <button id="btn-cancel-del-agent" type="button" class="btn">Batal</button>
           <button id="btn-exec-delete-agent" type="submit" disabled class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold">Hapus Permanen Agent</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL KONFIRMASI HAPUS ENTITAS USER AMAN -->
+  <div id="modal-delete-agent-user" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-lg shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Hapus Entitas Aktivitas Pengguna</div>
+          <div id="del-user-subtitle" class="panel-sub mono mt-0.5">--</div>
+        </div>
+        <button id="btn-cancel-del-user-x" type="button" class="text-slate-400 hover:text-slate-800 cursor-pointer">✕</button>
+      </div>
+      <form id="form-delete-agent-user" class="p-6 space-y-4 text-xs text-slate-700">
+        <div id="del-user-impact-meta" class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-slate-700 leading-relaxed">
+          Memeriksa data entitas...
+        </div>
+
+        <div id="del-user-baseline-warn" class="hidden p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 leading-relaxed">
+          <strong>Peringatan Progres Baseline:</strong> Entitas ini merupakan akun staf aktif yang sudah memiliki jendela bersih baseline. Disarankan hanya menghapus entri artefak uji coba atau bucket gagal autentikasi (mis. <span class="mono">__unauthenticated_ssh__</span>).
+        </div>
+
+        <div id="del-user-purge-wrap" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-900 space-y-2">
+          <div class="font-semibold">Peringatan Audit Trail &amp; Forensik</div>
+          <p id="del-user-purge-desc" class="leading-relaxed">Entitas ini menyimpan riwayat evaluasi dan alert insiden di SQLite.</p>
+          <label class="flex items-start gap-2.5 cursor-pointer select-none font-medium">
+            <input id="del-user-purge-history" type="checkbox" class="accent-red-600 rounded mt-0.5" />
+            <span>Hapus permanen seluruh riwayat evaluasi &amp; alert forensik milik entitas ini.</span>
+          </label>
+        </div>
+
+        <label class="block pt-1">
+          <span class="font-semibold text-slate-800">Ketik ulang User ID <span id="del-user-target-label" class="mono text-red-600">--</span> untuk konfirmasi:</span>
+          <input id="del-user-confirm-input" type="text" autocomplete="off" required class="field w-full mt-1.5 mono" placeholder="Ketik User ID persis..." />
+        </label>
+
+        <div class="pt-3 border-t border-slate-200 flex justify-end gap-2.5">
+          <button id="btn-cancel-del-user" type="button" class="btn">Batal</button>
+          <button id="btn-exec-delete-user" type="submit" disabled class="btn bg-red-600 border-red-600 text-white hover:bg-red-700 font-semibold">Hapus Entitas</button>
         </div>
       </form>
     </div>

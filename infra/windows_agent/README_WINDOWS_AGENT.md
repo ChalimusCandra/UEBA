@@ -10,8 +10,8 @@ Direktori `infra/windows_agent/` menyediakan paket pembangkit telemetri Windows 
 | :--- | :--- |
 | `sysmon_ueba_v3.xml` | Konfigurasi Sysmon (EID `1, 3, 11, 13, 15, 22`) dengan filter *noise* `\Temp\` `.tmp/.log`, folder update Windows, Defender/Wazuh/OpenSSH loopback, serta MOTW `Zone.Identifier`. |
 | `setup_win_agent.ps1` | Provisioning idempoten: timezone UTC+08, 5 akun (`user_01`–`user_05`), workspace `C:\UEBA-Lab`, **NTFS Deny + SACL (`4656`/`4663`)**, `auditpol` (termasuk Plug and Play `6416`), `ProcessCreationIncludeCmdLine`, **PowerShell Script Block Logging (`4104`)**, Sysmon, OpenSSH loopback (`127.0.0.1`), dan blokir Firewall TCP 22 eksternal. |
-| `ueba_windows_daemon.py` | Simulator aktivitas normal berbasis **CMU GHOSTS** + *Mid-Day Aware Stochastic Planner* (4 mode CLI: `--dry-run-plan`, `--run-session-now`, `--run-batch`, `--daemon`). |
-| `register_windows_task.ps1` | Helper Scheduled Task opsional (`-Install` / `-Uninstall` / `-Status`) khusus saat nanti berjalan **24/7 di Windows VPS**. |
+| `ueba_windows_daemon.py` | Simulator aktivitas normal berbasis **CMU GHOSTS** + *Block-Based Mid-Day Aware Planner*, pengayaan **Opsi A** (*headless* `msedge.exe`/`soffice.exe`, berkas `.xlsx`/`.docx`/`.pdf` berprofil terisolasi Session 0 + fallback OOXML), serta listener lokal fallback `127.0.0.1:8085` (mode CLI: `--preflight`, `--dry-run-plan`, `--run-session-now`, `--run-batch`, `--daemon`, opsional `--skip-opsi-a`). |
+| `register_windows_task.ps1` | Helper Scheduled Task opsional (`-Install` / `-Uninstall` / `-Status`) untuk mendaftarkan **`UEBAWindowsActivityDaemon`** & **`UEBAWinLocalHealthServer`** (`127.0.0.1:8085`) saat berjalan **24/7 di Windows VPS**. |
 
 ---
 
@@ -19,13 +19,23 @@ Direktori `infra/windows_agent/` menyediakan paket pembangkit telemetri Windows 
 
 1. **Python 3.10+ (Install for all users + Add to PATH)** agar dapat dipanggil di dalam sesi OpenSSH oleh `user_01`–`user_05`.
 2. **Sysmon64.exe** (Sysinternals) ditempatkan di `C:\Tools\Sysmon\Sysmon64.exe` (atau bersama skrip ini) sebelum menjalankan `setup_win_agent.ps1`.
-3. **Wazuh Agent (`WazuhSvc`)** sudah terdaftar ke grup **`windows-group`** sehingga menerima kebijakan [`../wazuh_manager/windows_agent.conf`](../wazuh_manager/windows_agent.conf) (`Security` EID `4624/4625/4634/4648/4656/4663/4672/4688/4698/4720/4732/4798/6416`, `System` EID `7045`, `Sysmon` EID `1/3/11/13/15/22`, serta `Microsoft-Windows-PowerShell/Operational` EID `4104`).
+3. **(Opsional untuk Pengayaan Opsi A penuh pada `General_Staff`):**
+   - `msedge.exe` (Microsoft Edge bawaan Windows, otomatis dideteksi; fallback ke `chrome.exe` jika ada).
+   - **LibreOffice (`soffice.exe`)** di `C:\Program Files\LibreOffice\program\soffice.exe` untuk konversi `.xlsx -> .pdf` *headless* (bila tidak terpasang, langkah dilewati aman tanpa error).
+   - `openpyxl` & `python-docx` (dapat dipasang otomatis via parameter `-InstallOpsiADeps`; bila tidak terpasang, daemon otomatis memakai generator OOXML bawaan Python).
+4. **Wazuh Agent (`WazuhSvc`)** sudah terdaftar ke grup **`windows-group`** sehingga menerima kebijakan [`../wazuh_manager/windows_agent.conf`](../wazuh_manager/windows_agent.conf) (`Security` EID `4624/4625/4634/4648/4656/4663/4672/4688/4698/4720/4732/4798/6416`, `System` EID `7045`, `Sysmon` EID `1/3/11/13/15/22`, serta `Microsoft-Windows-PowerShell/Operational` EID `4104`).
    Di sisi collector (`collector_wazuh.py`), seluruh sensor ini terintegrasi dengan pelacakan ***Parent–Child Lineage*** (`explorer.exe -> excel.exe` aman, sedangkan `excel.exe -> powershell.exe` ditandai sebagai *suspicious lineage* tanpa mengubah kontrak **18 fitur `WindowsV3FeaturesInput`**).
-4. **Provisioning Awal (Jalankan 1x di PowerShell Administrator sebagai akun operator, bukan `user_01..05`):**
+5. **Provisioning Awal (Jalankan 1x di PowerShell Administrator sebagai akun operator, bukan `user_01..05`):**
    ```powershell
    Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
    cd C:\path\ke\ueba-wazuh-system\infra\windows_agent
    .\setup_win_agent.ps1 -UseLabDefaultPasswords -StartHealthServerNow
+   # Opsional bila ingin sekaligus memasang openpyxl & python-docx untuk Opsi A:
+   .\setup_win_agent.ps1 -UseLabDefaultPasswords -StartHealthServerNow -InstallOpsiADeps
+   ```
+6. **Cek kesiapan runtime & Opsi A sebelum menyalakan daemon:**
+   ```powershell
+   python C:\UEBA-Lab\Scripts\ueba_windows_daemon.py --preflight
    ```
 
 ---
@@ -62,13 +72,13 @@ Dirancang agar Anda tidak perlu menyalakan VM Windows 24/7 di laptop:
 
 ## 4. Skenario B — Windows VPS 24/7
 
-Saat nanti ditempatkan pada VPS Windows 24/7, daftarkan `--daemon` sebagai Windows Scheduled Task:
+Saat nanti ditempatkan pada VPS Windows 24/7, daftarkan `--daemon` beserta listener lokal `127.0.0.1:8085` sebagai Windows Scheduled Task:
 
 ```powershell
-# Pasang & langsung aktifkan Scheduled Task (AtStartup as SYSTEM)
+# Pasang & langsung aktifkan Scheduled Task (AtStartup as SYSTEM: UEBAWindowsActivityDaemon & UEBAWinLocalHealthServer)
 .\register_windows_task.ps1 -Install -StartNow
 
-# Cek status task
+# Cek status kedua task
 .\register_windows_task.ps1 -Status
 
 # Cabut task bila tidak diperlukan
