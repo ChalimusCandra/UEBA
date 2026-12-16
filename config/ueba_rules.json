@@ -884,5 +884,15 @@
         ]
       }
     ]
+  },
+  "entity_roles": {
+    "description": "Metadata pemetaan peran profil dinamis & fallback lab berlingkup host (bebas hardcode global di logika mesin deteksi).",
+    "privileged_profiles": {
+      "linux": ["root", "sysadmin", "ubuntu", "lin_user02"],
+      "windows": ["administrator", "admin", "user_03"]
+    },
+    "user_profile_overrides": {},
+    "lab_uid_fallback_hosts": ["LIN-AZURE-01"],
+    "lab_win_user_fallback_hosts": ["WIN-VPS-01", "WIN-NEW-02", "WIN-NEW-03"]
   }
 }

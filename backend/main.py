@@ -68,6 +68,7 @@ from backend.database import (
     get_agent_deletion_preview,
     get_agent_user_deletion_preview,
     get_latest_alert_for_evaluation,
+    get_user_profile_baseline,
     insert_alert_record,
     insert_audit_log,
     list_service_api_keys,
@@ -909,6 +910,18 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         "v3.0_18f" if os_type == "linux" or isinstance(payload.features, WindowsV3FeaturesInput) else "v2.5_16f"
     )
     agent_id = payload.agent_id or payload.host
+    is_auto_default_profile = payload.profile_source == "auto_default"
+    valid_os_profiles = (
+        {"Linux_Standard_User", "Linux_Sudoer_Admin"}
+        if os_type == "linux"
+        else {"General_Staff", "Privileged_Staff"}
+    )
+    effective_profile = payload.profile_baseline
+    if is_auto_default_profile:
+        existing_db_profile = get_user_profile_baseline(agent_id, payload.user_id, db_path=DB_PATH)
+        if existing_db_profile in valid_os_profiles:
+            effective_profile = existing_db_profile
+
     features_dict = payload.features.model_dump()
     forensic = payload.forensic_evidence or ForensicEvidence()
     forensic_dict, _ = rules_registry.scrub_forensic_evidence(forensic.model_dump())
@@ -917,21 +930,21 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     if os_type == "linux":
         pred = engine.evaluate_linux_profiling(
             features_dict=features_dict,
-            profile_baseline=payload.profile_baseline,
+            profile_baseline=effective_profile,
             mitre_techniques=prelim_mitre,
             forensic_evidence=forensic_dict,
         )
     elif feature_schema == "v3.0_18f":
         pred = engine.evaluate_windows_v3_profiling(
             features_dict=features_dict,
-            profile_baseline=payload.profile_baseline,
+            profile_baseline=effective_profile,
             mitre_techniques=prelim_mitre,
             forensic_evidence=forensic_dict,
         )
     else:
         pred = engine.evaluate_single(
             features_dict,
-            payload.profile_baseline,
+            effective_profile,
             has_mitre_threat=len(prelim_mitre) > 0,
             os_type="windows",
         )
@@ -969,7 +982,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         evaluation_id=eval_id,
         agent_id=agent_id,
         user_id=payload.user_id,
-        profile_baseline=payload.profile_baseline,
+        profile_baseline=effective_profile,
         host=payload.host,
         os_type=os_type,
         window_start=payload.window_start,
@@ -979,13 +992,14 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         forensic_dict=forensic_dict,
         baseline_state_at_eval=pre_baseline_state,
         is_quarantined=is_quarantined,
+        preserve_existing_profile=is_auto_default_profile,
         db_path=DB_PATH,
     )
 
     lifecycle_info = update_baseline_lifecycle(
         agent_id=agent_id,
         user_id=payload.user_id,
-        profile_baseline=payload.profile_baseline,
+        profile_baseline=effective_profile,
         window_start=payload.window_start,
         is_quarantined=is_quarantined,
         quarantine_reasons=quarantine_reasons,
@@ -1004,7 +1018,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         if already_same_or_higher:
             msg_text = format_critical_alert_message(
                 user_id=payload.user_id,
-                profile_baseline=payload.profile_baseline,
+                profile_baseline=effective_profile,
                 host=agent_id,
                 pred=pred,
                 forensic=forensic_dict,
@@ -1077,7 +1091,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 _investigate_and_dispatch_task,
                 target_alert_id=alert_id,
                 target_user=payload.user_id,
-                target_profile=payload.profile_baseline,
+                target_profile=effective_profile,
                 target_host=agent_id,
                 target_win_start=payload.window_start,
                 target_pred=pred,
@@ -1100,7 +1114,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
             "os_type": os_type,
             "feature_schema": feature_schema,
             "user_id": payload.user_id,
-            "profile_baseline": payload.profile_baseline,
+            "profile_baseline": effective_profile,
             "host": payload.host,
         },
         "validated_features": features_dict,

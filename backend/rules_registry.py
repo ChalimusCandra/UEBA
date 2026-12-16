@@ -140,6 +140,61 @@ class UEBARulesRegistry:
         with self._lock:
             return json.loads(json.dumps(self._data.get("response_playbooks", {}).get(os_key, [])))
 
+    def get_entity_roles(self) -> Dict[str, Any]:
+        """Mengembalikan metadata pemetaan peran entitas dan daftar host fallback lab."""
+        self.ensure_loaded()
+        with self._lock:
+            raw = self._data.get("entity_roles", {})
+            priv = raw.get("privileged_profiles", {})
+            return {
+                "privileged_profiles": {
+                    "linux": {str(u).strip().lower() for u in priv.get("linux", ["root", "sysadmin", "ubuntu", "lin_user02"])},
+                    "windows": {str(u).strip().lower() for u in priv.get("windows", ["administrator", "admin", "user_03"])},
+                },
+                "user_profile_overrides": {
+                    str(k).strip().lower(): str(v).strip()
+                    for k, v in (raw.get("user_profile_overrides") or {}).items()
+                    if str(k).strip() and str(v).strip()
+                },
+                "lab_uid_fallback_hosts": {
+                    str(h).strip() for h in raw.get("lab_uid_fallback_hosts", ["LIN-AZURE-01"]) if str(h).strip()
+                },
+                "lab_win_user_fallback_hosts": {
+                    str(h).strip() for h in raw.get("lab_win_user_fallback_hosts", ["WIN-VPS-01", "WIN-NEW-02", "WIN-NEW-03"]) if str(h).strip()
+                },
+            }
+
+    def resolve_default_profile(
+        self,
+        os_type: str,
+        user_id: str,
+        agent_id: Optional[str] = None,
+    ) -> Tuple[str, str]:
+        """
+        Menyelesaikan profil baseline dari metadata `entity_roles` di config/ueba_rules.json.
+        Mengembalikan `(profile_baseline, source)` di mana `source` bernilai `'config_rule'` atau `'auto_default'`.
+        """
+        roles = self.get_entity_roles()
+        os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
+        uid = str(user_id or "").strip().lower()
+        aid = str(agent_id or "").strip().lower()
+        overrides = roles["user_profile_overrides"]
+        valid_profiles = (
+            {"Linux_Standard_User", "Linux_Sudoer_Admin"}
+            if os_key == "linux"
+            else {"General_Staff", "Privileged_Staff"}
+        )
+
+        for key in (f"{aid}::{uid}" if aid else "", uid):
+            if key and key in overrides and overrides[key] in valid_profiles:
+                return overrides[key], "config_rule"
+
+        priv_users = roles["privileged_profiles"].get(os_key, set())
+        if uid in priv_users:
+            return ("Linux_Sudoer_Admin" if os_key == "linux" else "Privileged_Staff"), "config_rule"
+
+        return ("Linux_Standard_User" if os_key == "linux" else "General_Staff"), "auto_default"
+
     def scrub_command_line(self, command_line: str) -> Tuple[str, bool]:
         """Menyensor token/password/API key dan memotong panjang maksimum baris perintah."""
         self.ensure_loaded()

@@ -2577,7 +2577,55 @@ async function fetchTimeline() {
   }
 }
 
+function syncUserFilterOptions() {
+  const sel = document.getElementById("filter-user");
+  if (!sel) return;
+  const agentFilter = document.getElementById("filter-agent")?.value || "ALL";
+  const hideSeed = !runtimeUiPrefs.show_seed_events && agentFilter === "ALL";
+  const prev = sel.value || "ALL";
+
+  const userProfilesMap = new Map();
+  (currentUsersProfiles || []).forEach(u => {
+    const aid = u.agent_id || u.host_assigned || "";
+    if (hideSeed && aid === "WIN-SIM-VM01") return;
+    if (agentFilter !== "ALL" && aid && aid !== agentFilter) return;
+    const uid = String(u.user_id || "").trim();
+    if (!uid) return;
+    if (!userProfilesMap.has(uid)) userProfilesMap.set(uid, new Set());
+    if (u.profile_baseline) userProfilesMap.get(uid).add(String(u.profile_baseline));
+  });
+  (currentTimelineItems || []).forEach(it => {
+    const aid = it.agent_id || it.host_assigned || "";
+    const isSeed = Number(it.is_baseline_seed || 0) === 1 || aid === "WIN-SIM-VM01" || String(it.evaluation_id || "").startsWith("SEED-");
+    if (hideSeed && isSeed) return;
+    if (agentFilter !== "ALL" && aid && aid !== agentFilter) return;
+    const uid = String(it.user_id || "").trim();
+    if (!uid) return;
+    if (!userProfilesMap.has(uid)) userProfilesMap.set(uid, new Set());
+    if (it.profile_baseline) userProfilesMap.get(uid).add(String(it.profile_baseline));
+  });
+
+  const sortedUsers = [...userProfilesMap.keys()].sort((a, b) => {
+    const aBucket = a.startsWith("__") ? 1 : 0;
+    const bBucket = b.startsWith("__") ? 1 : 0;
+    if (aBucket !== bBucket) return aBucket - bBucket;
+    return a.localeCompare(b);
+  });
+
+  sel.innerHTML = `<option value="ALL">Semua Pengguna (${sortedUsers.length})</option>`;
+  sortedUsers.forEach(uid => {
+    const opt = document.createElement("option");
+    opt.value = uid;
+    const profs = [...(userProfilesMap.get(uid) || [])].filter(Boolean);
+    opt.textContent = profs.length ? `${uid} · ${profs.join("/")}` : uid;
+    sel.appendChild(opt);
+  });
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  else sel.value = "ALL";
+}
+
 function renderUsersAndAlerts() {
+  syncUserFilterOptions();
   const agentFilter = document.getElementById("filter-agent")?.value || "ALL";
   const userFilter = document.getElementById("filter-user")?.value || "ALL";
   const hideSeed = !runtimeUiPrefs.show_seed_events && agentFilter === "ALL";
@@ -3798,6 +3846,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   document.getElementById("filter-agent")?.addEventListener("change", () => {
+    syncUserFilterOptions();
     lastTimelineSig = "";
     lastSeveritySig = "";
     applyAllFiltersAndRedraw(true);
@@ -3815,6 +3864,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const prefSeedChk = document.getElementById("set-pref-seed");
     if (prefSeedChk) prefSeedChk.checked = enabled;
     if (currentFleetAgents.length > 0) syncAgentFilterOptions(currentFleetAgents);
+    syncUserFilterOptions();
     lastTimelineSig = "";
     lastSeveritySig = "";
     applyAllFiltersAndRedraw(true);

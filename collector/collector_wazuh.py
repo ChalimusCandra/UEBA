@@ -501,6 +501,7 @@ WINDOWS_4104_BUILTIN_MODULE_PREFIXES = (
 )
 
 _WIN_SSHD_VIRTUAL_USER_RE = re.compile(r"^sshd(?:_\d+)?$")
+_WIN_SYSTEM_DYN_USER_RE = re.compile(r"^(?:dwm|umfd)-\d+$")
 _WIN_EID15_HOST_RE = re.compile(r"^\s*(HostUrl|ReferrerUrl)\s*=\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _WIN_PATH_USER_RE = re.compile(r"(?i)^[A-Z]:\\Users\\([^\\]+)\\")
 _WIN_CMD_RISKY_ARGS_RE = re.compile(
@@ -601,6 +602,49 @@ def load_rules_config(rules_path: Path = DEFAULT_RULES_PATH) -> Tuple[Tuple[floa
     return biz_range, scrubbers
 
 
+def load_entity_roles_config(rules_path: Path = DEFAULT_RULES_PATH) -> Dict[str, Any]:
+    """Memuat metadata peran entitas dan host fallback lab dari `config/ueba_rules.json`."""
+    defaults: Dict[str, Any] = {
+        "privileged_profiles": {
+            "linux": {"root", "sysadmin", "ubuntu", "lin_user02"},
+            "windows": {"administrator", "admin", "user_03"},
+        },
+        "user_profile_overrides": {},
+        "lab_uid_fallback_hosts": {"LIN-AZURE-01"},
+        "lab_win_user_fallback_hosts": {"WIN-VPS-01", "WIN-NEW-02", "WIN-NEW-03"},
+    }
+    if not rules_path.exists():
+        return defaults
+    try:
+        data = json.loads(rules_path.read_text(encoding="utf-8"))
+        raw = data.get("entity_roles", {})
+        if not isinstance(raw, dict):
+            return defaults
+        priv = raw.get("privileged_profiles", {})
+        if isinstance(priv, dict):
+            if isinstance(priv.get("linux"), list):
+                defaults["privileged_profiles"]["linux"] = {str(u).strip().lower() for u in priv["linux"] if str(u).strip()}
+            if isinstance(priv.get("windows"), list):
+                defaults["privileged_profiles"]["windows"] = {str(u).strip().lower() for u in priv["windows"] if str(u).strip()}
+        if isinstance(raw.get("user_profile_overrides"), dict):
+            defaults["user_profile_overrides"] = {
+                str(k).strip().lower(): str(v).strip()
+                for k, v in raw["user_profile_overrides"].items()
+                if str(k).strip() and str(v).strip()
+            }
+        if isinstance(raw.get("lab_uid_fallback_hosts"), list):
+            defaults["lab_uid_fallback_hosts"] = {
+                str(h).strip() for h in raw["lab_uid_fallback_hosts"] if str(h).strip()
+            }
+        if isinstance(raw.get("lab_win_user_fallback_hosts"), list):
+            defaults["lab_win_user_fallback_hosts"] = {
+                str(h).strip() for h in raw["lab_win_user_fallback_hosts"] if str(h).strip()
+            }
+    except Exception:
+        pass
+    return defaults
+
+
 def scrub_text(text: str, scrubbers: List[Tuple[re.Pattern, str]]) -> Tuple[str, bool]:
     """Menyensor token/kata sandi pada baris perintah dengan pola terkonfigurasi."""
     if not text:
@@ -683,15 +727,21 @@ def normalize_win_user(raw_user: Any) -> str:
         or lowered in WINDOWS_SYSTEM_NOISE_USERS
         or lowered.endswith("$")
         or _WIN_SSHD_VIRTUAL_USER_RE.match(lowered)
+        or _WIN_SYSTEM_DYN_USER_RE.match(lowered)
     ):
         return ""
     return lowered
 
 
 def normalize_linux_user(raw_user: Any) -> str:
-    """Menormalkan username Linux; mengabaikan akun daemon OS."""
+    """Menormalkan username Linux; mengabaikan akun daemon OS dan penanda unset."""
     val = str(raw_user or "").strip().lower()
-    if not val or val in LINUX_SYSTEM_NOISE_USERS or val.startswith("systemd-"):
+    if (
+        not val
+        or val in LINUX_SYSTEM_NOISE_USERS
+        or val in {"-1", "(unset)", "(unknown)", "unknown", "(null)", "none", "4294967295"}
+        or val.startswith("systemd-")
+    ):
         return ""
     return val
 
@@ -839,6 +889,7 @@ class WindowBucket:
     window_start: str
     window_end: str
     profile_baseline: str
+    profile_source: str = "auto_default"
     total_events: int = 0
     off_hours_events: int = 0
     is_weekend: int = 0
@@ -910,6 +961,7 @@ class WindowBucket:
             "window_start": self.window_start,
             "window_end": self.window_end,
             "profile_baseline": self.profile_baseline,
+            "profile_source": self.profile_source,
             "total_events": self.total_events,
             "off_hours_events": self.off_hours_events,
             "is_weekend": self.is_weekend,
@@ -960,12 +1012,44 @@ class WindowBucket:
         return obj
 
 
-def default_profile_baseline(os_type: str, user_id: str) -> str:
-    """Menentukan profil baseline bawaan sesuai peran akun."""
+def resolve_entity_profile(
+    os_type: str,
+    user_id: str,
+    agent_id: Optional[str] = None,
+    entity_roles: Optional[Dict[str, Any]] = None,
+) -> Tuple[str, str]:
+    """Menentukan `(profile_baseline, source)` dari metadata terkonfigurasi dengan fallback aman standar."""
+    roles = entity_roles or load_entity_roles_config()
+    os_key = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
     uid = user_id.strip().lower()
-    if os_type == "linux":
-        return "Linux_Sudoer_Admin" if uid in {"lin_user02", "root", "sysadmin", "ubuntu"} else "Linux_Standard_User"
-    return "Privileged_Staff" if uid in {"user_03", "administrator", "admin"} else "General_Staff"
+    aid = str(agent_id or "").strip().lower()
+    valid_profiles = (
+        {"Linux_Standard_User", "Linux_Sudoer_Admin"}
+        if os_key == "linux"
+        else {"General_Staff", "Privileged_Staff"}
+    )
+    overrides = roles.get("user_profile_overrides") or {}
+    for key in (f"{aid}::{uid}" if aid else "", uid):
+        if key and key in overrides and overrides[key] in valid_profiles:
+            return overrides[key], "config_rule"
+
+    priv_map = roles.get("privileged_profiles") or {}
+    priv_users = set(priv_map.get(os_key) or ())
+    if uid in priv_users:
+        return ("Linux_Sudoer_Admin" if os_key == "linux" else "Privileged_Staff"), "config_rule"
+
+    return ("Linux_Standard_User" if os_key == "linux" else "General_Staff"), "auto_default"
+
+
+def default_profile_baseline(
+    os_type: str,
+    user_id: str,
+    agent_id: Optional[str] = None,
+    entity_roles: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Menentukan profil baseline bawaan sesuai peran akun."""
+    prof, _ = resolve_entity_profile(os_type, user_id, agent_id=agent_id, entity_roles=entity_roles)
+    return prof
 
 
 def is_routine_linux_target(path_val: str, user_id: str) -> bool:
@@ -1044,6 +1128,7 @@ class CrossOSCollector:
         remote_path: str = DEFAULT_REMOTE_ARCHIVE,
         include_manager: bool = False,
         exclude_users: Optional[Set[str]] = None,
+        rules_path: Path = DEFAULT_RULES_PATH,
     ) -> None:
         self.state_path = Path(state_path)
         self.api_url = api_url.rstrip("/")
@@ -1055,7 +1140,14 @@ class CrossOSCollector:
         self.include_manager = include_manager
         self.exclude_users = {u.lower() for u in (exclude_users or set())}
 
-        self.biz_range, self.scrubbers = load_rules_config()
+        self.biz_range, self.scrubbers = load_rules_config(rules_path=rules_path)
+        self.entity_roles = load_entity_roles_config(rules_path=rules_path)
+        self.lab_uid_fallback_hosts: Set[str] = set(
+            self.entity_roles.get("lab_uid_fallback_hosts") or {"LIN-AZURE-01"}
+        )
+        self.lab_win_user_fallback_hosts: Set[str] = set(
+            self.entity_roles.get("lab_win_user_fallback_hosts") or {"WIN-VPS-01", "WIN-NEW-02", "WIN-NEW-03"}
+        )
         self.state = self._load_state()
         self.open_buckets: Dict[str, WindowBucket] = {
             k: WindowBucket.from_dict(v)
@@ -1094,6 +1186,7 @@ class CrossOSCollector:
         return {
             "cursor": {"source": "", "inode": None, "byte_offset": 0},
             "uid_maps": {},
+            "known_linux_users": {},
             "win_sid_maps": {},
             "known_win_users": {},
             "entity_profiles": {},
@@ -1151,19 +1244,34 @@ class CrossOSCollector:
             meta_store[mkey] = {"parent_child_pairs": [], "usb_devices": [], "usb_device_connected": False}
         return meta_store[mkey]
 
+    def _track_known_linux_user(self, agent_id: str, username: str) -> None:
+        clean_user = normalize_linux_user(username)
+        if not clean_user or clean_user == UNAUTHENTICATED_USER or re.match(r"^uid_\d+$", clean_user):
+            return
+        known = self.state.setdefault("known_linux_users", {}).setdefault(agent_id, [])
+        if clean_user not in known and len(known) < 500:
+            known.append(clean_user)
+
     def _resolve_linux_auid(self, agent_id: str, raw_auid: str) -> str:
         val = str(raw_auid or "").strip()
         if not val:
             return ""
+        if val.lower() in {"-1", "(unset)", "unset", "(unknown)", "unknown", "(null)", "none", "4294967295"}:
+            return ""
         if not val.isdigit():
-            return normalize_linux_user(val)
+            clean_named = normalize_linux_user(val)
+            if clean_named:
+                self._track_known_linux_user(agent_id, clean_named)
+            return clean_named
         uid_num = int(val)
         if uid_num == 4294967295 or uid_num < 1000:
             return ""
-        uid_map = self.state.setdefault("uid_maps", {}).setdefault(agent_id, dict(DEFAULT_LINUX_UID_MAP))
+        is_lab_host = agent_id in self.lab_uid_fallback_hosts
+        default_map = dict(DEFAULT_LINUX_UID_MAP) if is_lab_host else {}
+        uid_map = self.state.setdefault("uid_maps", {}).setdefault(agent_id, default_map)
         if val in uid_map:
             return normalize_linux_user(uid_map[val])
-        if val in DEFAULT_LINUX_UID_MAP:
+        if is_lab_host and val in DEFAULT_LINUX_UID_MAP:
             uid_map[val] = DEFAULT_LINUX_UID_MAP[val]
             return DEFAULT_LINUX_UID_MAP[val]
         return f"uid_{val}"
@@ -1171,8 +1279,10 @@ class CrossOSCollector:
     def _record_linux_uid_mapping(self, agent_id: str, uid_str: str, username: str) -> None:
         clean_user = normalize_linux_user(username)
         if clean_user and uid_str.isdigit() and int(uid_str) >= 1000:
-            uid_map = self.state.setdefault("uid_maps", {}).setdefault(agent_id, dict(DEFAULT_LINUX_UID_MAP))
+            default_map = dict(DEFAULT_LINUX_UID_MAP) if agent_id in self.lab_uid_fallback_hosts else {}
+            uid_map = self.state.setdefault("uid_maps", {}).setdefault(agent_id, default_map)
             uid_map[uid_str] = clean_user
+            self._track_known_linux_user(agent_id, clean_user)
 
     def _get_bucket(self, agent_id: str, os_type: str, user_id: str, dt_local: datetime) -> WindowBucket:
         hour_start = dt_local.replace(minute=0, second=0, microsecond=0)
@@ -1181,13 +1291,17 @@ class CrossOSCollector:
         win_end = hour_end.isoformat()
         bkey = f"{agent_id}::{os_type}::{user_id}::{win_start}"
         if bkey not in self.open_buckets:
+            prof_name, prof_src = resolve_entity_profile(
+                os_type, user_id, agent_id=agent_id, entity_roles=self.entity_roles
+            )
             self.open_buckets[bkey] = WindowBucket(
                 agent_id=agent_id,
                 os_type=os_type,
                 user_id=user_id,
                 window_start=win_start,
                 window_end=win_end,
-                profile_baseline=default_profile_baseline(os_type, user_id),
+                profile_baseline=prof_name,
+                profile_source=prof_src,
             )
         return self.open_buckets[bkey]
 
@@ -1406,6 +1520,7 @@ class CrossOSCollector:
             user_id = normalize_linux_user(acc_m.group("user"))
             if not user_id or user_id in self.exclude_users:
                 return
+            self._track_known_linux_user(agent_id, user_id)
             src_ip = str(data.get("srcip") or acc_m.group("ip") or "").strip()
             method = acc_m.group("method").lower()
             bucket = self._get_bucket(agent_id, "linux", user_id, dt_local)
@@ -1424,7 +1539,9 @@ class CrossOSCollector:
             raw_user = str(fail_m.group("user") or "").strip().lower()
             src_ip = str(data.get("srcip") or fail_m.group("ip") or "").strip()
             uid_map = self.state.get("uid_maps", {}).get(agent_id, {})
-            known_accounts = set(DEFAULT_LINUX_UID_MAP.values()) | set(uid_map.values())
+            known_accounts = set(uid_map.values()) | set(self.state.get("known_linux_users", {}).get(agent_id, []))
+            if agent_id in self.lab_uid_fallback_hosts:
+                known_accounts |= set(DEFAULT_LINUX_UID_MAP.values())
             if is_invalid_prefix or raw_user not in known_accounts:
                 user_id = UNAUTHENTICATED_USER
             else:
@@ -1459,6 +1576,7 @@ class CrossOSCollector:
                 actor = normalize_linux_user(ok_sudo_m.group("actor"))
                 if not actor or actor in self.exclude_users:
                     return
+                self._track_known_linux_user(agent_id, actor)
                 cmd_part = ok_sudo_m.group("cmd").strip()
                 bucket = self._get_bucket(agent_id, "linux", actor, dt_local)
                 if rule_id:
@@ -1533,7 +1651,8 @@ class CrossOSCollector:
                 normalize_win_user(u)
                 for u in self.state.get("known_win_users", {}).get(agent_id, [])
             }
-            known_win_accounts = (DEFAULT_WINDOWS_LAB_USERS | sid_users | known_from_state) - {""}
+            lab_win_set = DEFAULT_WINDOWS_LAB_USERS if agent_id in self.lab_win_user_fallback_hosts else set()
+            known_win_accounts = (lab_win_set | sid_users | known_from_state) - {""}
             if sub_status == "0xc0000064" or user_id not in known_win_accounts:
                 if UNAUTHENTICATED_WIN_USER in self.exclude_users:
                     return ""
@@ -2141,6 +2260,7 @@ class CrossOSCollector:
             "feature_schema": "v3.0_18f",
             "user_id": bucket.user_id,
             "profile_baseline": bucket.profile_baseline,
+            "profile_source": getattr(bucket, "profile_source", "auto_default"),
             "host": bucket.agent_id,
             "features": features,
             "forensic_evidence": {

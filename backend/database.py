@@ -1042,6 +1042,26 @@ def ensure_seeded(engine, db_path: Path = DB_PATH) -> None:
         reset_to_baseline(engine, scope="full_seed", db_path=db_path)
 
 
+def get_user_profile_baseline(
+    agent_id: str,
+    user_id: str,
+    db_path: Path = DB_PATH,
+) -> Optional[str]:
+    """Mengambil `profile_baseline` tersimpan di DB agar konfigurasi peran admin nyata tidak tertimpa default collector."""
+    aid = str(agent_id or "").strip()
+    uid = str(user_id or "").strip().lower()
+    if not aid or not uid:
+        return None
+    with _db_lock, get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT profile_baseline FROM users_profile WHERE agent_id = ? AND user_id = ?;",
+            (aid, uid),
+        ).fetchone()
+    if row and row["profile_baseline"]:
+        return str(row["profile_baseline"]).strip()
+    return None
+
+
 def save_evaluation_record(
     evaluation_id: str,
     user_id: str,
@@ -1056,6 +1076,7 @@ def save_evaluation_record(
     os_type: str = "windows",
     baseline_state_at_eval: str = "MATURE",
     is_quarantined: bool = False,
+    preserve_existing_profile: bool = False,
     db_path: Path = DB_PATH,
 ) -> str:
     """Menyimpan hasil evaluasi secara idempoten terhadap UNIQUE(agent_id, user_id, window_start)."""
@@ -1089,14 +1110,17 @@ def save_evaluation_record(
                 latest_risk_score, account_status, baseline_status, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(agent_id, user_id) DO UPDATE SET
-                profile_baseline = excluded.profile_baseline,
+                profile_baseline = CASE WHEN ? THEN users_profile.profile_baseline ELSE excluded.profile_baseline END,
                 host_assigned = excluded.host_assigned,
                 os_type = excluded.os_type,
                 latest_risk_score = excluded.latest_risk_score,
                 account_status = excluded.account_status,
                 updated_at = excluded.updated_at
             """,
-            (aid, uid, profile_baseline, aid, os_clean, ens_score, acct_status, baseline_state_at_eval, now_iso),
+            (
+                aid, uid, profile_baseline, aid, os_clean, ens_score, acct_status, baseline_state_at_eval, now_iso,
+                1 if preserve_existing_profile else 0,
+            ),
         )
 
         # Upsert idempoten berbasis UNIQUE(agent_id, user_id, window_start)

@@ -159,6 +159,7 @@ class EvaluateRequest(BaseModel):
     feature_schema: Optional[Literal["v2.5_16f", "v3.0_18f"]] = None
     user_id: str = Field(..., min_length=2, max_length=64)
     profile_baseline: Optional[ProfileBaselineType] = None
+    profile_source: Optional[Literal["explicit", "auto_default", "config_rule"]] = None
     host: str = Field(default="WIN-SIM-VM01", min_length=1, max_length=64)
     features: Union[WindowsFeaturesInput, WindowsV3FeaturesInput, LinuxFeaturesInput]
     forensic_evidence: Optional[ForensicEvidence] = None
@@ -233,6 +234,8 @@ class EvaluateRequest(BaseModel):
             out["agent_id"] = out.get("host") or ("LIN-AZURE-01" if explicit_os == "linux" else "WIN-SIM-VM01")
         if not out.get("host"):
             out["host"] = out["agent_id"]
+        if out.get("profile_baseline") is not None and not out.get("profile_source"):
+            out["profile_source"] = "explicit"
         return out
 
     @model_validator(mode="after")
@@ -246,10 +249,18 @@ class EvaluateRequest(BaseModel):
             else:
                 self.feature_schema = "v2.5_16f"
         if self.profile_baseline is None:
-            if self.os_type == "linux":
-                self.profile_baseline = "Linux_Sudoer_Admin" if self.user_id in {"lin_user02", "root", "sysadmin"} else "Linux_Standard_User"
-            else:
-                self.profile_baseline = "Privileged_Staff" if self.user_id in {"user_03", "administrator"} else "General_Staff"
+            from backend.rules_registry import rules_registry
+
+            resolved_prof, resolved_src = rules_registry.resolve_default_profile(
+                self.os_type,
+                self.user_id,
+                agent_id=self.agent_id,
+            )
+            self.profile_baseline = resolved_prof  # type: ignore[assignment]
+            if self.profile_source is None:
+                self.profile_source = resolved_src  # type: ignore[assignment]
+        elif self.profile_source is None:
+            self.profile_source = "explicit"
         return self
 
 
