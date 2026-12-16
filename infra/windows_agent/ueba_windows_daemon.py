@@ -97,7 +97,7 @@ USER_SCHEDULING_PROFILES: Dict[str, Dict[str, Any]] = {
         "morning_wave_prob": 0.90,
         "early_bird_window": (5, 70),  # 08:05–09:10
         "block_weights": {"morning_early": 1.05, "morning_late": 1.15, "afternoon": 1.25, "evening_close": 1.30},
-        "evening_overtime_prob": 0.92,  # ~18–22% dari total sesi
+        "evening_overtime_prob": 0.70,  # ~12–16% dari total sesi (moderat, ~6–7 dari 9–10 hari kerja)
         "late_night_prob": 0.16,        # ~2–3% (kontrol uji benign late overtime)
         "late_night_max_14d": 2,
         "weekend_prob": 0.22,           # ~3–5%
@@ -258,7 +258,7 @@ def _build_workflow_steps(
     """
     Menyusun langkah kausal steril untuk dieksekusi di dalam 1 sesi SSH loopback.
     General_Staff : file .txt/.csv/.log/.xlsx/.docx/.pdf di Personal\\<user> & Shared\\,
-                    fc, sort, find, robocopy, health loopback, serta opsional Opsi A
+                    fc, sort, findstr, robocopy, health loopback, serta opsional Opsi A
                     (soffice.exe --headless & msedge.exe --headless jika tersedia).
     Privileged_Staff (user_03): audit layanan Get-Service (priv_ops_audit.ps1), sc query, staging OpsLogs.
     """
@@ -341,7 +341,7 @@ def _build_workflow_steps(
             {
                 "label": "find_verified",
                 "argv": [
-                    "find.exe",
+                    "findstr.exe",
                     "VERIFIED",
                     str(personal_dir / "work_notes.txt"),
                 ],
