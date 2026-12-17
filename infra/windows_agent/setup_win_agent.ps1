@@ -519,22 +519,68 @@ if (-not $SkipOpenSSH) {
         $sshKeygen = "C:\Windows\System32\OpenSSH\ssh-keygen.exe"
     }
 
+    function Set-StrictSshAcl {
+        param(
+            [string]$TargetPath,
+            [switch]$IsDirectory,
+            [string]$ReadUser = ""
+        )
+        if (-not (Test-Path -LiteralPath $TargetPath)) { return }
+        $item = Get-Item -LiteralPath $TargetPath -Force
+        $acl = $item.GetAccessControl('Access')
+        $acl.SetAccessRuleProtection($true, $false)
+        foreach ($rule in @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))) {
+            $acl.PurgeAccessRules($rule.IdentityReference)
+        }
+        $sidSystem = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-18")
+        $sidAdmins = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+        $full = [System.Security.AccessControl.FileSystemRights]::FullControl
+        $allow = [System.Security.AccessControl.AccessControlType]::Allow
+        if ($IsDirectory) {
+            $inherit = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit,ObjectInherit"
+            $prop = [System.Security.AccessControl.PropagationFlags]::None
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSystem, $full, $inherit, $prop, $allow)))
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdmins, $full, $inherit, $prop, $allow)))
+        } else {
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidSystem, $full, $allow)))
+            $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sidAdmins, $full, $allow)))
+            if ($ReadUser) {
+                try {
+                    $read = [System.Security.AccessControl.FileSystemRights]::Read
+                    $userAcct = New-Object System.Security.Principal.NTAccount($ReadUser)
+                    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($userAcct, $read, $allow)))
+                } catch {
+                    Write-Host "  [WARN] Akun '$ReadUser' tidak ditemukan saat menyetel ACL ${TargetPath}: $_" -ForegroundColor Yellow
+                }
+            }
+        }
+        $item.SetAccessControl($acl)
+        $pOwner = Start-Process -FilePath "icacls.exe" -ArgumentList "`"$TargetPath`" /setowner `"*S-1-5-18`"" -NoNewWindow -Wait -PassThru
+        if ($pOwner.ExitCode -ne 0) {
+            Write-Host "  [WARN] Gagal setowner SYSTEM pada $TargetPath (icacls exit=$($pOwner.ExitCode))." -ForegroundColor Yellow
+        }
+    }
+
     if ($sshKeygen) {
-        # Kunci privat daemon dilindungi penuh di C:\ProgramData\UEBA-Sim\keys
-        $pIcaclsKeys = Start-Process -FilePath "icacls.exe" -ArgumentList "`"$SimKeysDir`" /inheritance:r /grant:r `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`"" -NoNewWindow -Wait -PassThru
-        $pIcaclsAuth = Start-Process -FilePath "icacls.exe" -ArgumentList "`"$SimAuthKeysDir`" /inheritance:r /grant:r `"*S-1-5-18:(OI)(CI)F`" `"*S-1-5-32-544:(OI)(CI)F`"" -NoNewWindow -Wait -PassThru
+        # Bersihkan seluruh ACE warisan/eksplisit (termasuk CREATOR OWNER dari C:\ProgramData) agar hanya SYSTEM & Administrators yang memiliki akses ke keys
+        Set-StrictSshAcl -TargetPath $SimKeysDir -IsDirectory
+        Set-StrictSshAcl -TargetPath $SimAuthKeysDir -IsDirectory
 
         foreach ($u in $LabUserNames) {
-            $privKey = Join-Path (Join-Path $SimKeysDir $u) "sim_key"
+            $userKeyDir = Join-Path $SimKeysDir $u
+            Set-StrictSshAcl -TargetPath $userKeyDir -IsDirectory
+            $privKey = Join-Path $userKeyDir "sim_key"
             $pubKey  = "$privKey.pub"
             if (-not (Test-Path $privKey)) {
                 cmd.exe /c "`"$sshKeygen`" -q -t ed25519 -N `"`" -C `"workstation-loopback-$u`" -f `"$privKey`"" | Out-Null
             }
+            Set-StrictSshAcl -TargetPath $privKey
+            Set-StrictSshAcl -TargetPath $pubKey
             if (Test-Path $pubKey) {
                 $authFile = Join-Path $SimAuthKeysDir $u
                 $pubText = (Get-Content -Path $pubKey -Raw).Trim()
                 Set-Content -Path $authFile -Value $pubText -Encoding ASCII
-                Start-Process -FilePath "icacls.exe" -ArgumentList "`"$authFile`" /inheritance:r /grant:r `"*S-1-5-18:(F)`" `"*S-1-5-32-544:(F)`" `"${u}:(R)`"" -NoNewWindow -Wait | Out-Null
+                Set-StrictSshAcl -TargetPath $authFile -ReadUser $u
             }
         }
     } else {
