@@ -1169,6 +1169,9 @@ class CrossOSCollector:
             k: WindowBucket.from_dict(v)
             for k, v in self.state.get("open_buckets", {}).items()
         }
+        self._last_policy_sync_ts: float = 0.0
+        self._policy_sync_interval_sec: float = 600.0
+        self._policy_etag: str = str(self.state.get("policy_etag") or "")
         # Melacak PID sementara (TTL 120s) untuk proses induk paket/MOTD internal agar cucu helpernya tidak membanjiri telemetri
         self._noise_parent_pids: Dict[Tuple[str, str], float] = {}
         # Melacak PID proses Windows & akun aktif terakhir untuk atribusi EID 4104 / 6416
@@ -1209,6 +1212,7 @@ class CrossOSCollector:
             "open_buckets": {},
             "open_bucket_meta": {},
             "closed_windows": [],
+            "policy_etag": "",
             "last_run_utc": None,
         }
 
@@ -1240,14 +1244,112 @@ class CrossOSCollector:
                 "known_commands": [],
                 "known_processes": [],
                 "known_source_ips": ["127.0.0.1", "::1"],
+                "observed_known_commands": [],
+                "observed_known_processes": [],
+                "observed_known_source_ips": ["127.0.0.1", "::1"],
+                "observed_known_parent_child_pairs": [],
+                "server_learned_commands": [],
+                "server_learned_processes": [],
+                "server_learned_source_ips": [],
+                "server_learned_parent_child_pairs": [],
                 "windows_processed": 0,
             }
             if os_type == "windows":
                 prof_entry["known_parent_child_pairs"] = []
             profiles[entity_key] = prof_entry
-        elif os_type == "windows":
-            profiles[entity_key].setdefault("known_parent_child_pairs", [])
+        else:
+            p = profiles[entity_key]
+            # Auto-migrasi state lama -> pemisahan tegas observed_known_* vs server_learned_*
+            if "observed_known_commands" not in p:
+                p["observed_known_commands"] = list(p.get("known_commands", []))
+            if "observed_known_processes" not in p:
+                p["observed_known_processes"] = list(p.get("known_processes", []))
+            if "observed_known_source_ips" not in p:
+                p["observed_known_source_ips"] = list(p.get("known_source_ips", ["127.0.0.1", "::1"]))
+            if "observed_known_parent_child_pairs" not in p:
+                p["observed_known_parent_child_pairs"] = list(p.get("known_parent_child_pairs", []))
+            p.setdefault("server_learned_commands", [])
+            p.setdefault("server_learned_processes", [])
+            p.setdefault("server_learned_source_ips", [])
+            p.setdefault("server_learned_parent_child_pairs", [])
+            if os_type == "windows":
+                p.setdefault("known_parent_child_pairs", list(p["observed_known_parent_child_pairs"]))
         return profiles[entity_key]
+
+    @staticmethod
+    def _effective_known_set(prof: Dict[str, Any], kind: str) -> Set[str]:
+        """Menggabungkan kamus lokal (observed_known_*) dan kamus server (server_learned_*) di memori saja."""
+        obs_key = f"observed_known_{kind}"
+        leg_key = f"known_{kind}"
+        srv_key = f"server_learned_{kind}"
+        return set(prof.get(obs_key, [])) | set(prof.get(leg_key, [])) | set(prof.get(srv_key, []))
+
+    def sync_learned_profiles(self, force: bool = False) -> Dict[str, Any]:
+        """
+        Sinkronisasi berkala 1x panggilan bulk /api/v1/policies/entity-profiles/bulk (ETag/304).
+        Mengganti utuh (replace) server_learned_* agar 1-Click Rollback langsung bersih tanpa sisa.
+        """
+        now_ts = time.time()
+        if not force and self._last_policy_sync_ts > 0 and (now_ts - self._last_policy_sync_ts) < self._policy_sync_interval_sec:
+            return {"status": "cached_interval", "etag": self._policy_etag}
+
+        headers: Dict[str, str] = {}
+        if self.api_key:
+            headers["X-API-Key"] = self.api_key
+        if self._policy_etag and not force:
+            headers["If-None-Match"] = f'"{self._policy_etag}"'
+        elif self._policy_etag and force:
+            headers["If-None-Match"] = f'"{self._policy_etag}"'
+
+        req = urllib.request.Request(
+            f"{self.api_url}/api/v1/policies/entity-profiles/bulk",
+            headers=headers,
+            method="GET",
+        )
+        self._last_policy_sync_ts = now_ts
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw_body = resp.read().decode("utf-8")
+                data = json.loads(raw_body)
+                new_etag = str(resp.headers.get("ETag") or data.get("etag") or "").strip().strip('"')
+        except urllib.error.HTTPError as e:
+            if e.code == 304:
+                return {"status": "not_modified", "etag": self._policy_etag}
+            return {"status": "error", "code": e.code}
+        except Exception as exc:
+            return {"status": "error", "error": str(exc)}
+
+        server_map = data.get("profiles") or {}
+        by_entity_key: Dict[str, Dict[str, Any]] = {}
+        for item in server_map.values():
+            if not isinstance(item, dict):
+                continue
+            aid = str(item.get("agent_id") or "").strip()
+            uid = str(item.get("user_id") or "").strip().lower()
+            os_t = "linux" if str(item.get("os_type") or "windows").strip().lower() == "linux" else "windows"
+            if aid and uid:
+                ekey = f"{aid}::{os_t}::{uid}"
+                by_entity_key[ekey] = item
+                self._get_entity_profile(ekey, os_t)
+
+        for ekey, prof in self.state.setdefault("entity_profiles", {}).items():
+            srv = by_entity_key.get(ekey)
+            if srv:
+                prof["server_learned_processes"] = [str(x).lower() for x in srv.get("learned_processes", []) if str(x).strip()]
+                prof["server_learned_commands"] = [str(x) for x in srv.get("learned_commands", []) if str(x).strip()]
+                prof["server_learned_source_ips"] = [str(x).lower() for x in srv.get("learned_source_ips", []) if str(x).strip()]
+                prof["server_learned_parent_child_pairs"] = [str(x).lower() for x in srv.get("learned_parent_child_pairs", []) if str(x).strip()]
+            else:
+                # Replace utuh ke list kosong bila aturan di-rollback / kedaluwarsa / tidak ada lagi di bulk
+                prof["server_learned_processes"] = []
+                prof["server_learned_commands"] = []
+                prof["server_learned_source_ips"] = []
+                prof["server_learned_parent_child_pairs"] = []
+
+        if new_etag:
+            self._policy_etag = new_etag
+            self.state["policy_etag"] = new_etag
+        return {"status": "synced", "etag": new_etag, "profiles_synced": len(by_entity_key)}
 
     @staticmethod
     def _bucket_meta_key(bucket: WindowBucket) -> str:
@@ -1618,7 +1720,7 @@ class CrossOSCollector:
         bucket.add_unique(bucket.source_ips, src_ip)
         bucket.add_unique(bucket.targets, src_ip)
         prof = self._get_entity_profile(f"{agent_id}::linux::{user_id}", "linux")
-        known_ips = set(prof.get("known_source_ips", []))
+        known_ips = self._effective_known_set(prof, "source_ips")
         if src_ip not in known_ips:
             bucket.unseen_source_ip_count += 1
 
@@ -1829,7 +1931,7 @@ class CrossOSCollector:
             bucket.logon_count += 1
             src_ip = str(ev.get("ipAddress") or "").strip()
             prof = self._get_entity_profile(f"{agent_id}::windows::{user_id}", "windows")
-            known_ips = set(prof.get("known_source_ips", []))
+            known_ips = self._effective_known_set(prof, "source_ips")
             if logon_type in {"10", "3"} and src_ip not in _LOOPBACK_IPS:
                 bucket.remote_or_explicit_logon_count += 1
                 bucket.add_unique(bucket.targets, src_ip)
@@ -2207,7 +2309,7 @@ class CrossOSCollector:
         has_prior_history = int(prof.get("windows_processed", 0)) > 0
 
         if bucket.os_type == "linux":
-            known_cmds = set(prof.get("known_commands", []))
+            known_cmds = self._effective_known_set(prof, "commands")
             novel_cmds = (
                 [c for c in bucket.commands_or_procs if c not in known_cmds]
                 if has_prior_history
@@ -2240,7 +2342,7 @@ class CrossOSCollector:
             }
             new_vocab = [c for c in bucket.commands_or_procs if c not in known_cmds]
         else:
-            known_procs = set(prof.get("known_processes", []))
+            known_procs = self._effective_known_set(prof, "processes")
             novel_procs = [p for p in bucket.commands_or_procs if p not in known_procs]
             unseen_proc_count = len(novel_procs) if has_prior_history else 0
             u_procs = len(bucket.commands_or_procs)
@@ -2269,6 +2371,24 @@ class CrossOSCollector:
             }
             new_vocab = novel_procs
 
+        obs_procs = list(
+            dict.fromkeys(
+                str(p).strip().replace("\\", "/").split("/")[-1].lower()
+                for p in bucket.commands_or_procs
+                if str(p).strip()
+            )
+        )[:50]
+        obs_targets = [
+            scrub_text(str(t), self.scrubbers)[0]
+            for t in bucket.targets[:20]
+            if str(t).strip()
+        ]
+        obs_pairs = [
+            str(pair).strip().lower()
+            for pair in (bucket_meta.get("parent_child_pairs") or [])[:15]
+            if str(pair).strip()
+        ]
+
         payload = {
             "window_start": bucket.window_start,
             "window_end": bucket.window_end,
@@ -2285,6 +2405,9 @@ class CrossOSCollector:
                 "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
                 "credentials_redacted": bucket.credentials_redacted,
                 "auth_context": auth_ctx,
+                "observed_processes": obs_procs,
+                "observed_targets": obs_targets,
+                "parent_child_pairs": obs_pairs,
             },
             "trigger_alert": True,
         }
@@ -2296,25 +2419,47 @@ class CrossOSCollector:
         new_vocab: List[str],
         is_clean: bool,
     ) -> None:
-        """Memperbarui kamus baseline historis entitas hanya untuk window yang bersih (anti-poisoning)."""
+        """Memperbarui kamus baseline historis lokal (observed_known_*) HANYA untuk window yang bersih."""
         if not is_clean:
             return
         entity_key = f"{bucket.agent_id}::{bucket.os_type}::{bucket.user_id}"
         prof = self._get_entity_profile(entity_key, bucket.os_type)
-        vocab_field = "known_commands" if bucket.os_type == "linux" else "known_processes"
-        existing = prof.setdefault(vocab_field, [])
+        suffix = "commands" if bucket.os_type == "linux" else "processes"
+        vocab_field = f"known_{suffix}"
+        obs_field = f"observed_known_{suffix}"
+        srv_set = set(prof.get(f"server_learned_{suffix}", []))
+        existing_obs = prof.setdefault(obs_field, [])
+        existing_legacy = prof.setdefault(vocab_field, [])
         for tok in new_vocab:
-            if tok and tok not in existing:
-                existing.append(tok)
-        ips = prof.setdefault("known_source_ips", ["127.0.0.1", "::1"])
+            if not tok or tok in srv_set:
+                continue
+            if tok not in existing_obs:
+                existing_obs.append(tok)
+            if tok not in existing_legacy:
+                existing_legacy.append(tok)
+
+        srv_ips = set(prof.get("server_learned_source_ips", []))
+        ips_obs = prof.setdefault("observed_known_source_ips", ["127.0.0.1", "::1"])
+        ips_leg = prof.setdefault("known_source_ips", ["127.0.0.1", "::1"])
         for ip in bucket.source_ips:
-            if ip and ip not in ips:
-                ips.append(ip)
+            if not ip or ip in srv_ips:
+                continue
+            if ip not in ips_obs:
+                ips_obs.append(ip)
+            if ip not in ips_leg:
+                ips_leg.append(ip)
+
         if bucket.os_type == "windows":
+            srv_pairs = set(prof.get("server_learned_parent_child_pairs", []))
+            obs_pairs = prof.setdefault("observed_known_parent_child_pairs", [])
             known_pairs = prof.setdefault("known_parent_child_pairs", [])
             meta = self.state.get("open_bucket_meta", {}).get(self._bucket_meta_key(bucket), {})
             for pair in meta.get("parent_child_pairs", []):
-                if pair and pair not in known_pairs:
+                if not pair or pair in srv_pairs:
+                    continue
+                if pair not in obs_pairs:
+                    obs_pairs.append(pair)
+                if pair not in known_pairs:
                     known_pairs.append(pair)
         prof["windows_processed"] = int(prof.get("windows_processed", 0)) + 1
 
@@ -2409,6 +2554,8 @@ class CrossOSCollector:
     ) -> Dict[str, Any]:
         """Menjalankan 1 siklus pembacaan incremental, agregasi 1h, & evaluasi backend."""
         self._apply_reset_signal_if_needed(local_file=local_file, dry_run=dry_run)
+        if not dry_run:
+            self.sync_learned_profiles(force=False)
         if local_file is not None:
             lines, _ = self._read_local_incremental(local_file, from_beginning=from_beginning)
         else:
@@ -2461,7 +2608,7 @@ class CrossOSCollector:
                 life = resp.get("baseline_lifecycle") or {}
                 sev = str(ens.get("severity") or "NORMAL")
                 score = float(ens.get("combined_risk_score") or 0.0)
-                is_clean = (not bool(life.get("last_window_quarantined", False))) and sev in {"NORMAL", "NOTICE"}
+                is_clean = (not bool(life.get("quarantined_this_window", life.get("last_window_quarantined", False)))) and sev in {"NORMAL", "NOTICE"}
 
                 print(
                     f"[POST OK] {bucket.agent_id}/{bucket.user_id} ({bucket.os_type}) | "

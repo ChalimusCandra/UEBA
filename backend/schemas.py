@@ -141,6 +141,9 @@ class ForensicEvidence(BaseModel):
     triggered_wazuh_rules: List[str] = Field(default_factory=list)
     credentials_redacted: Optional[bool] = None
     auth_context: Dict[str, Any] = Field(default_factory=dict)
+    observed_processes: List[str] = Field(default_factory=list)
+    observed_targets: List[str] = Field(default_factory=list)
+    parent_child_pairs: List[str] = Field(default_factory=list)
 
 
 ProfileBaselineType = Literal[
@@ -458,3 +461,109 @@ class ColabPullTokenRequest(BaseModel):
     end_date: Optional[str] = Field(default=None, max_length=64)
     format: Literal["csv", "zip"] = Field(default="zip")
     ttl_minutes: int = Field(default=10, ge=1, le=30)
+
+
+# ==============================================================================
+# TAHAP 4A: Skema Approve & Learn (Scoped Allowlist + Entity Profile Learning)
+# ==============================================================================
+
+_OVERLY_BROAD_PATHS = frozenset({"c:\\", "c:/", "c:", "/", "\\", "."})
+_BARE_GENERIC_SHELLS = frozenset({
+    "cmd.exe", "cmd", "powershell.exe", "powershell", "pwsh.exe", "pwsh",
+    "bash", "sh", "zsh", "/bin/sh", "/bin/bash",
+})
+
+
+def _contains_forbidden_wildcard(value: str) -> bool:
+    txt = str(value or "").strip().lower()
+    return ("*" in txt) or ("?" in txt) or (".+" in txt)
+
+
+class MatchCriteriaInput(BaseModel):
+    agent_id: str = Field(..., min_length=2, max_length=64)
+    user_id: Optional[str] = Field(default=None, max_length=64)
+    profile_baseline: Optional[ProfileBaselineType] = None
+    process_name: Optional[str] = Field(default=None, max_length=128)
+    command_pattern: Optional[str] = Field(default=None, max_length=256)
+    parent_process: Optional[str] = Field(default=None, max_length=128)
+    target_path_prefix: Optional[str] = Field(default=None, max_length=256)
+    time_context: Optional[Literal["business_hours", "evening_overtime", "late_night", "weekend_or_holiday"]] = None
+    source_ip: Optional[str] = Field(default=None, max_length=64)
+    detection_source: Optional[str] = Field(default=None, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_anti_wildcard_and_min_attributes(self) -> "MatchCriteriaInput":
+        self.agent_id = self.agent_id.strip()
+        if _contains_forbidden_wildcard(self.agent_id):
+            raise ValueError("Wildcard tidak diizinkan pada agent_id.")
+
+        if self.user_id is not None:
+            self.user_id = self.user_id.strip().lower() or None
+        if self.user_id and _contains_forbidden_wildcard(self.user_id):
+            raise ValueError("Wildcard tidak diizinkan pada user_id.")
+
+        for attr_name in ("process_name", "command_pattern", "parent_process", "target_path_prefix", "source_ip", "detection_source"):
+            val = getattr(self, attr_name)
+            if val is not None:
+                cleaned = str(val).strip()
+                setattr(self, attr_name, cleaned or None)
+                if cleaned and _contains_forbidden_wildcard(cleaned):
+                    raise ValueError(f"Wildcard tidak diizinkan pada '{attr_name}'.")
+
+        if self.process_name:
+            self.process_name = self.process_name.lower()
+        if self.parent_process:
+            self.parent_process = self.parent_process.lower()
+
+        if self.target_path_prefix and self.target_path_prefix.lower() in _OVERLY_BROAD_PATHS:
+            raise ValueError("target_path_prefix terlalu luas (tidak boleh root drive '/' atau 'C:\\').")
+
+        if not self.user_id and not self.profile_baseline:
+            raise ValueError("Wajib menyertakan user_id atau profile_baseline pada match_criteria.")
+
+        if (
+            self.process_name in _BARE_GENERIC_SHELLS
+            and not self.command_pattern
+            and not self.target_path_prefix
+            and not self.parent_process
+        ):
+            raise ValueError("Shell generik polos (cmd.exe/bash/powershell) ditolak tanpa penguat command_pattern/target_path_prefix/parent_process.")
+
+        attr_count = 1  # agent_id
+        if self.user_id or self.profile_baseline:
+            attr_count += 1
+        for opt_val in (
+            self.process_name,
+            self.command_pattern,
+            self.parent_process,
+            self.target_path_prefix,
+            self.time_context,
+            self.source_ip,
+            self.detection_source,
+        ):
+            if opt_val:
+                attr_count += 1
+
+        if attr_count < 3:
+            raise ValueError("Scoped Allowlist wajib mengikat minimal 3 atribut spesifik (anti-wildcard).")
+        return self
+
+
+class LearnToEntityProfileInput(BaseModel):
+    processes: List[str] = Field(default_factory=list)
+    commands: List[str] = Field(default_factory=list)
+    source_ips: List[str] = Field(default_factory=list)
+    parent_child_pairs: List[str] = Field(default_factory=list)
+
+
+class ApproveAndLearnRequest(BaseModel):
+    triage_status: Literal["FALSE_POSITIVE", "BENIGN_ANOMALY"]
+    analyst_notes: str = Field(..., min_length=10, max_length=500)
+    rule_scope: Literal["entity_only", "profile_policy"] = Field(default="entity_only")
+    action_mode: Literal["suppress_novelty_and_dampen", "entity_profile_only"] = Field(default="suppress_novelty_and_dampen")
+    ttl_days: int = Field(default=30, ge=1, le=90)
+    release_quarantine: bool = Field(default=False)
+    bind_time_context: bool = Field(default=False)
+    match_criteria: MatchCriteriaInput
+    learn_to_entity_profile: Optional[LearnToEntityProfileInput] = None
+    reviewed_by: Optional[str] = Field(default=None, max_length=64)

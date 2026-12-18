@@ -72,7 +72,9 @@ def recompute_agent_baseline_status(
         (aid, *SYSTEM_SECURITY_BUCKET_USERS),
     ).fetchall()
     all_user_states = [str(r["baseline_status"]).upper() for r in rows]
-    if all_user_states and all(s == "MATURE" for s in all_user_states):
+    if any(s == "DRIFT_DETECTED" for s in all_user_states):
+        agent_bstatus = "DRIFT_DETECTED"
+    elif all_user_states and all(s == "MATURE" for s in all_user_states):
         agent_bstatus = "MATURE"
     elif any(s in {"PROFILING", "MATURE"} for s in all_user_states):
         agent_bstatus = "PROFILING"
@@ -117,6 +119,7 @@ def _ensure_default_preferences(conn: sqlite3.Connection, now_iso: str) -> None:
         ("auto_refresh_ms", "15000"),
         ("live_sync_interval_ms", "30000"),
         ("show_seed_events", "false"),
+        ("learned_policies_etag", "v0"),
     )
     for p_key, p_val in default_prefs:
         conn.execute(
@@ -477,6 +480,9 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 reviewed_by TEXT DEFAULT NULL,
                 reviewed_at TEXT DEFAULT NULL,
                 is_baseline_seed INTEGER NOT NULL DEFAULT 0,
+                quarantine_overridden INTEGER NOT NULL DEFAULT 0,
+                matched_allowlist_rule_id TEXT DEFAULT NULL,
+                pre_allowlist_score REAL DEFAULT NULL,
                 created_at TEXT NOT NULL,
                 UNIQUE (agent_id, user_id, window_start),
                 FOREIGN KEY (agent_id, user_id) REFERENCES users_profile(agent_id, user_id)
@@ -592,6 +598,47 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 ON host_metrics_snapshots (host_name, snapshot_id DESC);
             CREATE INDEX IF NOT EXISTS idx_system_audit_created
                 ON system_audit_logs (audit_id DESC);
+
+            CREATE TABLE IF NOT EXISTS scoped_allowlist_rules (
+                rule_id TEXT PRIMARY KEY,
+                source_evaluation_id TEXT NOT NULL,
+                os_type TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                user_id TEXT DEFAULT NULL,
+                profile_baseline TEXT DEFAULT NULL,
+                rule_scope TEXT NOT NULL,
+                match_criteria_json TEXT NOT NULL,
+                action_mode TEXT NOT NULL,
+                reason_notes TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                created_role TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                rolled_back_at TEXT DEFAULT NULL,
+                rolled_back_by TEXT DEFAULT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                last_hit_at TEXT DEFAULT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_scoped_allowlist_source_eval
+                ON scoped_allowlist_rules (source_evaluation_id);
+            CREATE INDEX IF NOT EXISTS idx_scoped_allowlist_scope_lookup
+                ON scoped_allowlist_rules (agent_id, user_id, profile_baseline, is_active);
+
+            CREATE TABLE IF NOT EXISTS entity_learned_profiles (
+                agent_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                os_type TEXT NOT NULL,
+                learned_processes_json TEXT NOT NULL DEFAULT '[]',
+                learned_commands_json TEXT NOT NULL DEFAULT '[]',
+                learned_source_ips_json TEXT NOT NULL DEFAULT '[]',
+                learned_parent_child_json TEXT NOT NULL DEFAULT '[]',
+                learned_from_rule_ids_json TEXT NOT NULL DEFAULT '{}',
+                fp_count_rolling_30d INTEGER NOT NULL DEFAULT 0,
+                drift_recommended INTEGER NOT NULL DEFAULT 0,
+                last_learned_at TEXT DEFAULT NULL,
+                PRIMARY KEY (agent_id, user_id)
+            );
             """
         )
 
@@ -599,6 +646,13 @@ def init_db(db_path: Path = DB_PATH) -> None:
         agent_cols = _table_columns(conn, "agents")
         if "agent_source" not in agent_cols:
             conn.execute("ALTER TABLE agents ADD COLUMN agent_source TEXT NOT NULL DEFAULT 'wazuh_live';")
+        eval_cols_now = _table_columns(conn, "telemetry_evaluations")
+        if "quarantine_overridden" not in eval_cols_now:
+            conn.execute("ALTER TABLE telemetry_evaluations ADD COLUMN quarantine_overridden INTEGER NOT NULL DEFAULT 0;")
+        if "matched_allowlist_rule_id" not in eval_cols_now:
+            conn.execute("ALTER TABLE telemetry_evaluations ADD COLUMN matched_allowlist_rule_id TEXT DEFAULT NULL;")
+        if "pre_allowlist_score" not in eval_cols_now:
+            conn.execute("ALTER TABLE telemetry_evaluations ADD COLUMN pre_allowlist_score REAL DEFAULT NULL;")
 
         # Bersihkan entri agent dummy lama yang tidak pernah terhubung ke Wazuh Manager
         conn.execute(
@@ -891,6 +945,9 @@ def reset_to_baseline(
             del_snaps = conn.execute("DELETE FROM agent_baseline_snapshots WHERE agent_id = ?;", (target_agent,)).rowcount
             del_evals = conn.execute("DELETE FROM telemetry_evaluations WHERE agent_id = ?;", (target_agent,)).rowcount
             del_users = conn.execute("DELETE FROM users_profile WHERE agent_id = ?;", (target_agent,)).rowcount
+            del_allow = conn.execute("DELETE FROM scoped_allowlist_rules WHERE agent_id = ?;", (target_agent,)).rowcount
+            del_learned = conn.execute("DELETE FROM entity_learned_profiles WHERE agent_id = ?;", (target_agent,)).rowcount
+            bump_learned_policy_etag(conn, "system_reset", now_iso)
             conn.execute("UPDATE agents SET baseline_status = 'NEW', updated_at = ? WHERE agent_id = ?;", (now_iso, target_agent))
             conn.commit()
             return {
@@ -900,6 +957,8 @@ def reset_to_baseline(
                 "deleted_alerts": int(del_alerts),
                 "deleted_snapshots": int(del_snaps),
                 "deleted_users": int(del_users),
+                "deleted_allowlist_rules": int(del_allow),
+                "deleted_learned_profiles": int(del_learned),
             }
 
         # Default: full_seed (pertahankan inventaris agent nyata 'wazuh_live' dengan status NEW bersih)
@@ -907,6 +966,9 @@ def reset_to_baseline(
         conn.execute("DELETE FROM agent_baseline_snapshots;")
         conn.execute("DELETE FROM telemetry_evaluations;")
         conn.execute("DELETE FROM users_profile;")
+        conn.execute("DELETE FROM scoped_allowlist_rules;")
+        conn.execute("DELETE FROM entity_learned_profiles;")
+        bump_learned_policy_etag(conn, "system_reset", now_iso)
         conn.execute("DELETE FROM agents WHERE agent_source != 'wazuh_live';")
         conn.execute("UPDATE agents SET baseline_status = 'NEW', updated_at = ? WHERE agent_source = 'wazuh_live';", (now_iso,))
 
@@ -1077,6 +1139,9 @@ def save_evaluation_record(
     baseline_state_at_eval: str = "MATURE",
     is_quarantined: bool = False,
     preserve_existing_profile: bool = False,
+    matched_allowlist_rule_id: Optional[str] = None,
+    pre_allowlist_score: Optional[float] = None,
+    has_hard_mitre: bool = False,
     db_path: Path = DB_PATH,
 ) -> str:
     """Menyimpan hasil evaluasi secara idempoten terhadap UNIQUE(agent_id, user_id, window_start)."""
@@ -1089,6 +1154,10 @@ def save_evaluation_record(
     acct_status = severity_to_account_status(ens_sev)
     init_triage = default_triage_for_score(ens_score, ens_sev)
     clean_fe, _ = rules_registry.scrub_forensic_evidence(forensic_dict)
+    hard_flag = 1 if has_hard_mitre else 0
+    eff_quarantined = True if has_hard_mitre else bool(is_quarantined)
+    eff_rule_id = None if has_hard_mitre else matched_allowlist_rule_id
+    eff_pre_score = None if has_hard_mitre else pre_allowlist_score
 
     with _db_lock, get_connection(db_path) as conn:
         # Pastikan agent terdaftar di tabel agents (WIN-SIM-VM01 tetap ditandai simulator_seed bila belum live)
@@ -1138,8 +1207,10 @@ def save_evaluation_record(
                 xgb_risk_score, ensemble_risk_score, severity_level,
                 detection_source, baseline_state_at_eval, is_quarantined,
                 explainability_json, forensic_evidence_json,
-                triage_status, is_baseline_seed, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                triage_status, is_baseline_seed,
+                quarantine_overridden, matched_allowlist_rule_id, pre_allowlist_score,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
             ON CONFLICT(agent_id, user_id, window_start) DO UPDATE SET
                 window_end = excluded.window_end,
                 features_payload_json = excluded.features_payload_json,
@@ -1150,7 +1221,27 @@ def save_evaluation_record(
                 severity_level = excluded.severity_level,
                 detection_source = excluded.detection_source,
                 baseline_state_at_eval = excluded.baseline_state_at_eval,
-                is_quarantined = excluded.is_quarantined,
+                is_quarantined = CASE
+                    WHEN ? = 1 THEN 1
+                    WHEN telemetry_evaluations.quarantine_overridden = 1 THEN 0
+                    ELSE excluded.is_quarantined
+                END,
+                quarantine_overridden = CASE
+                    WHEN ? = 1 THEN 0
+                    ELSE telemetry_evaluations.quarantine_overridden
+                END,
+                matched_allowlist_rule_id = CASE
+                    WHEN ? = 1 THEN NULL
+                    ELSE excluded.matched_allowlist_rule_id
+                END,
+                pre_allowlist_score = CASE
+                    WHEN ? = 1 THEN NULL
+                    ELSE excluded.pre_allowlist_score
+                END,
+                triage_status = CASE
+                    WHEN ? = 1 AND telemetry_evaluations.triage_status = 'AUTO_CLEARED' THEN excluded.triage_status
+                    ELSE telemetry_evaluations.triage_status
+                END,
                 explainability_json = excluded.explainability_json,
                 forensic_evidence_json = excluded.forensic_evidence_json,
                 created_at = excluded.created_at
@@ -1170,11 +1261,18 @@ def save_evaluation_record(
                 ens_sev,
                 pred_result["hybrid_ensemble"]["detection_source"],
                 baseline_state_at_eval,
-                1 if is_quarantined else 0,
+                1 if eff_quarantined else 0,
                 json.dumps(pred_result["explainability_mad"], ensure_ascii=False),
                 json.dumps(clean_fe, ensure_ascii=False),
                 init_triage,
+                eff_rule_id,
+                eff_pre_score,
                 now_iso,
+                hard_flag,
+                hard_flag,
+                hard_flag,
+                hard_flag,
+                hard_flag,
             ),
         )
         if ens_sev not in {"WARNING", "CRITICAL"}:
@@ -1433,11 +1531,15 @@ def _hydrate_evaluation_row(r: sqlite3.Row) -> Dict[str, Any]:
     ):
         d["triage_status"] = default_triage_for_score(score, sev)
     d["is_quarantined"] = bool(d.get("is_quarantined", 0))
+    d["quarantine_overridden"] = bool(d.get("quarantine_overridden", 0))
     d["context_flags"] = build_context_flags(
         d["features"],
         d["mitre_techniques"],
         sev,
         score,
+        matched_allowlist_rule_id=d.get("matched_allowlist_rule_id"),
+        pre_allowlist_score=d.get("pre_allowlist_score"),
+        quarantine_overridden=d["quarantine_overridden"],
     )
     d["recommended_playbook"] = build_response_playbook(
         os_type=os_t,
@@ -1494,7 +1596,9 @@ def fetch_timeline(
                        e.detection_source, e.baseline_state_at_eval, e.is_quarantined,
                        e.explainability_json, e.forensic_evidence_json,
                        e.features_payload_json, e.triage_status, e.analyst_notes,
-                       e.reviewed_by, e.reviewed_at, e.is_baseline_seed, e.created_at,
+                       e.reviewed_by, e.reviewed_at, e.is_baseline_seed,
+                       e.quarantine_overridden, e.matched_allowlist_rule_id, e.pre_allowlist_score,
+                       e.created_at,
                        a.alert_id AS latest_alert_id,
                        a.triage_status AS alert_triage_status,
                        a.analyst_notes AS alert_analyst_notes,
@@ -1555,9 +1659,18 @@ def fetch_users_profiles(agent_id: Optional[str] = None, db_path: Path = DB_PATH
             rows = conn.execute(
                 f"""
                 SELECT u.*,
+                       COALESCE(lp.fp_count_rolling_30d, 0) AS fp_count_rolling_30d,
+                       COALESCE(lp.drift_recommended, 0) AS drift_recommended,
+                       (SELECT s.jsd_score FROM agent_baseline_snapshots s
+                        WHERE s.agent_id = u.agent_id AND s.user_id = u.user_id
+                        ORDER BY s.snapshot_date DESC LIMIT 1) AS latest_jsd_score,
+                       (SELECT s.delta_p95 FROM agent_baseline_snapshots s
+                        WHERE s.agent_id = u.agent_id AND s.user_id = u.user_id
+                        ORDER BY s.snapshot_date DESC LIMIT 1) AS latest_delta_p95,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id) AS total_evaluations,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id AND e.severity_level IN ('WARNING', 'CRITICAL')) AS escalated_count
                 FROM users_profile u
+                LEFT JOIN entity_learned_profiles lp ON lp.agent_id = u.agent_id AND lp.user_id = u.user_id
                 WHERE u.agent_id = ?
                 ORDER BY CASE WHEN LOWER(u.user_id) IN ({_BUCKET_SQL_PLACEHOLDERS}) THEN 1 ELSE 0 END ASC, u.user_id ASC
                 """,
@@ -1567,9 +1680,18 @@ def fetch_users_profiles(agent_id: Optional[str] = None, db_path: Path = DB_PATH
             rows = conn.execute(
                 f"""
                 SELECT u.*,
+                       COALESCE(lp.fp_count_rolling_30d, 0) AS fp_count_rolling_30d,
+                       COALESCE(lp.drift_recommended, 0) AS drift_recommended,
+                       (SELECT s.jsd_score FROM agent_baseline_snapshots s
+                        WHERE s.agent_id = u.agent_id AND s.user_id = u.user_id
+                        ORDER BY s.snapshot_date DESC LIMIT 1) AS latest_jsd_score,
+                       (SELECT s.delta_p95 FROM agent_baseline_snapshots s
+                        WHERE s.agent_id = u.agent_id AND s.user_id = u.user_id
+                        ORDER BY s.snapshot_date DESC LIMIT 1) AS latest_delta_p95,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id) AS total_evaluations,
                        (SELECT COUNT(*) FROM telemetry_evaluations e WHERE e.agent_id = u.agent_id AND e.user_id = u.user_id AND e.severity_level IN ('WARNING', 'CRITICAL')) AS escalated_count
                 FROM users_profile u
+                LEFT JOIN entity_learned_profiles lp ON lp.agent_id = u.agent_id AND lp.user_id = u.user_id
                 ORDER BY u.agent_id ASC, CASE WHEN LOWER(u.user_id) IN ({_BUCKET_SQL_PLACEHOLDERS}) THEN 1 ELSE 0 END ASC, u.user_id ASC
                 """,
                 SYSTEM_SECURITY_BUCKET_USERS,
@@ -1578,6 +1700,7 @@ def fetch_users_profiles(agent_id: Optional[str] = None, db_path: Path = DB_PATH
     for r in rows:
         d = dict(r)
         d["is_security_bucket"] = is_system_security_bucket(d.get("user_id"))
+        d["drift_recommended"] = bool(d.get("drift_recommended", 0))
         out.append(d)
     return out
 
@@ -1611,7 +1734,8 @@ def fetch_user_history(
                    e.baseline_state_at_eval, e.is_quarantined,
                    e.explainability_json, e.forensic_evidence_json, e.features_payload_json,
                    e.triage_status, e.analyst_notes, e.reviewed_by, e.reviewed_at,
-                   e.is_baseline_seed, e.created_at,
+                   e.is_baseline_seed, e.quarantine_overridden, e.matched_allowlist_rule_id,
+                   e.pre_allowlist_score, e.created_at,
                    a.alert_id AS latest_alert_id,
                    a.triage_status AS alert_triage_status,
                    a.analyst_notes AS alert_analyst_notes,
@@ -1630,6 +1754,83 @@ def fetch_user_history(
     return {"profile": dict(prof), "history": [_hydrate_evaluation_row(r) for r in rows]}
 
 
+def bump_learned_policy_etag(
+    conn: sqlite3.Connection,
+    updated_by: str = "system",
+    now_iso: Optional[str] = None,
+) -> str:
+    """Memperbarui versi ETag kebijakan allowlist / learned profiles di system_preferences."""
+    ts = now_iso or _utc_now_iso()
+    new_tag = f"etag-{uuid.uuid4().hex[:12]}"
+    conn.execute(
+        """
+        INSERT INTO system_preferences (pref_key, pref_value, updated_by, updated_at)
+        VALUES ('learned_policies_etag', ?, ?, ?)
+        ON CONFLICT(pref_key) DO UPDATE SET
+            pref_value = excluded.pref_value,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
+        """,
+        (new_tag, str(updated_by or "system")[:64], ts),
+    )
+    return new_tag
+
+
+def get_learned_policy_etag(db_path: Optional[Path] = None) -> str:
+    """Membaca ETag versi kebijakan learned profiles untuk validasi HTTP 304 collector."""
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute(
+            "SELECT pref_value FROM system_preferences WHERE pref_key = 'learned_policies_etag' LIMIT 1"
+        ).fetchone()
+    return str(row["pref_value"]).strip() if row and row["pref_value"] else "v0"
+
+
+def fetch_evaluation_by_id(
+    evaluation_id: str,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Mengambil 1 baris evaluasi lengkap beserta timezone agent & baseline user untuk Approve & Learn."""
+    target_db = db_path or DB_PATH
+    clean_id = str(evaluation_id or "").strip()
+    if not clean_id:
+        return None
+    with _db_lock, get_connection(target_db) as conn:
+        row = conn.execute(
+            """
+            SELECT e.evaluation_id, e.agent_id, e.user_id, e.os_type,
+                   COALESCE(u.profile_baseline, '') AS profile_baseline,
+                   COALESCE(u.host_assigned, e.agent_id) AS host_assigned,
+                   COALESCE(u.baseline_status, 'NEW') AS user_baseline_status,
+                   COALESCE(ag.timezone, 'Asia/Makassar') AS agent_timezone,
+                   e.window_start, e.window_end, e.if_raw_score, e.if_risk_score,
+                   e.xgb_risk_score, e.ensemble_risk_score, e.severity_level, e.detection_source,
+                   e.baseline_state_at_eval, e.is_quarantined,
+                   e.explainability_json, e.forensic_evidence_json, e.features_payload_json,
+                   e.triage_status, e.analyst_notes, e.reviewed_by, e.reviewed_at,
+                   e.is_baseline_seed, e.quarantine_overridden, e.matched_allowlist_rule_id,
+                   e.pre_allowlist_score, e.created_at,
+                   a.alert_id AS latest_alert_id,
+                   a.triage_status AS alert_triage_status,
+                   a.analyst_notes AS alert_analyst_notes,
+                   a.ai_explanation_text AS ai_explanation_text
+            FROM telemetry_evaluations e
+            LEFT JOIN users_profile u ON e.agent_id = u.agent_id AND e.user_id = u.user_id
+            LEFT JOIN agents ag ON e.agent_id = ag.agent_id
+            LEFT JOIN incident_alerts a ON a.alert_id = (
+                SELECT MAX(a2.alert_id) FROM incident_alerts a2 WHERE a2.evaluation_id = e.evaluation_id
+            )
+            WHERE e.evaluation_id = ?
+            LIMIT 1
+            """,
+            (clean_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return _hydrate_evaluation_row(row)
+
+
 def fetch_agent_baseline_progress(
     agent_id: str,
     user_id: Optional[str] = None,
@@ -1641,7 +1842,15 @@ def fetch_agent_baseline_progress(
         if not ag:
             return None
         users = conn.execute(
-            "SELECT * FROM users_profile WHERE agent_id = ? ORDER BY user_id ASC",
+            """
+            SELECT u.*,
+                   COALESCE(lp.fp_count_rolling_30d, 0) AS fp_count_rolling_30d,
+                   COALESCE(lp.drift_recommended, 0) AS drift_recommended
+            FROM users_profile u
+            LEFT JOIN entity_learned_profiles lp ON lp.agent_id = u.agent_id AND lp.user_id = u.user_id
+            WHERE u.agent_id = ?
+            ORDER BY u.user_id ASC
+            """,
             (aid,),
         ).fetchall()
         if user_id and user_id.strip():
@@ -1672,7 +1881,7 @@ def fetch_agent_baseline_progress(
         parsed_snaps.append(d)
     return {
         "agent": dict(ag),
-        "users": [dict(u) for u in users],
+        "users": [{**dict(u), "drift_recommended": bool(dict(u).get("drift_recommended", 0))} for u in users],
         "snapshots": parsed_snaps,
     }
 
@@ -2303,6 +2512,8 @@ def get_agent_deletion_preview(
             ).fetchone()[0]
         )
         snaps_cnt = int(conn.execute("SELECT COUNT(*) FROM agent_baseline_snapshots WHERE agent_id = ?", (clean_id,)).fetchone()[0])
+        allowlist_cnt = int(conn.execute("SELECT COUNT(*) FROM scoped_allowlist_rules WHERE agent_id = ?", (clean_id,)).fetchone()[0])
+        learned_cnt = int(conn.execute("SELECT COUNT(*) FROM entity_learned_profiles WHERE agent_id = ?", (clean_id,)).fetchone()[0])
 
     is_protected = clean_id.upper() in {p.upper() for p in PROTECTED_AGENT_IDS} or d.get("agent_source") == "simulator_seed"
     return {
@@ -2317,6 +2528,8 @@ def get_agent_deletion_preview(
         "evaluations_count": evals_cnt,
         "alerts_count": alerts_cnt,
         "snapshots_count": snaps_cnt,
+        "allowlist_rules_count": allowlist_cnt,
+        "learned_profiles_count": learned_cnt,
         "has_forensic_history": (evals_cnt > 0 or alerts_cnt > 0),
     }
 
@@ -2361,12 +2574,16 @@ def delete_agent_safely(
         ).rowcount
         del_evals = conn.execute("DELETE FROM telemetry_evaluations WHERE agent_id = ?", (clean_id,)).rowcount
         del_snaps = conn.execute("DELETE FROM agent_baseline_snapshots WHERE agent_id = ?", (clean_id,)).rowcount
+        del_allow = conn.execute("DELETE FROM scoped_allowlist_rules WHERE agent_id = ?", (clean_id,)).rowcount
+        del_learned = conn.execute("DELETE FROM entity_learned_profiles WHERE agent_id = ?", (clean_id,)).rowcount
         del_users = conn.execute("DELETE FROM users_profile WHERE agent_id = ?", (clean_id,)).rowcount
         del_metrics = conn.execute(
             "DELETE FROM host_metrics_snapshots WHERE agent_id = ?",
             (clean_id,),
         ).rowcount
         del_agent = conn.execute("DELETE FROM agents WHERE agent_id = ?", (clean_id,)).rowcount
+        if del_allow or del_learned:
+            bump_learned_policy_etag(conn, "system_delete_agent")
         conn.commit()
 
     return {
@@ -2376,6 +2593,8 @@ def delete_agent_safely(
         "deleted_evaluations": int(del_evals),
         "deleted_alerts": int(del_alerts),
         "deleted_snapshots": int(del_snaps),
+        "deleted_allowlist_rules": int(del_allow),
+        "deleted_learned_profiles": int(del_learned),
         "deleted_host_metrics": int(del_metrics),
     }
 
@@ -2427,6 +2646,18 @@ def get_agent_user_deletion_preview(
                 (clean_aid, exact_uid),
             ).fetchone()[0]
         )
+        allowlist_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM scoped_allowlist_rules WHERE agent_id = ? AND user_id = ?",
+                (clean_aid, exact_uid),
+            ).fetchone()[0]
+        )
+        learned_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM entity_learned_profiles WHERE agent_id = ? AND user_id = ?",
+                (clean_aid, exact_uid),
+            ).fetchone()[0]
+        )
 
     is_protected = ag_source == "simulator_seed" or clean_aid.upper() in {p.upper() for p in PROTECTED_AGENT_IDS}
     return {
@@ -2442,6 +2673,8 @@ def get_agent_user_deletion_preview(
         "evaluations_count": evals_cnt,
         "alerts_count": alerts_cnt,
         "snapshots_count": snaps_cnt,
+        "allowlist_rules_count": allowlist_cnt,
+        "learned_profiles_count": learned_cnt,
         "has_forensic_history": (evals_cnt > 0 or alerts_cnt > 0),
     }
 
@@ -2488,10 +2721,20 @@ def delete_agent_user_safely(
             "DELETE FROM agent_baseline_snapshots WHERE agent_id = ? AND user_id = ?",
             (clean_aid, exact_uid),
         ).rowcount
+        del_allow = conn.execute(
+            "DELETE FROM scoped_allowlist_rules WHERE agent_id = ? AND user_id = ?",
+            (clean_aid, exact_uid),
+        ).rowcount
+        del_learned = conn.execute(
+            "DELETE FROM entity_learned_profiles WHERE agent_id = ? AND user_id = ?",
+            (clean_aid, exact_uid),
+        ).rowcount
         del_user = conn.execute(
             "DELETE FROM users_profile WHERE agent_id = ? AND user_id = ?",
             (clean_aid, exact_uid),
         ).rowcount
+        if del_allow or del_learned:
+            bump_learned_policy_etag(conn, "system_delete_user", now_iso)
         new_agent_bstatus = recompute_agent_baseline_status(conn, clean_aid, now_iso)
         conn.commit()
 
@@ -2502,6 +2745,8 @@ def delete_agent_user_safely(
         "deleted_evaluations": int(del_evals),
         "deleted_alerts": int(del_alerts),
         "deleted_snapshots": int(del_snaps),
+        "deleted_allowlist_rules": int(del_allow),
+        "deleted_learned_profiles": int(del_learned),
         "agent_baseline_status": new_agent_bstatus,
     }
 

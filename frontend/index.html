@@ -937,6 +937,7 @@
                 </div>
               </div>
               <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-fleet-export-ml" type="button" class="btn btn-sm hidden">Ekspor Dataset ML</button>
                 <button id="btn-filter-agent-events" class="btn btn-primary btn-sm">Lihat Semua Event VM</button>
                 <button id="btn-open-delete-agent" type="button" class="btn btn-danger-empty btn-sm">Hapus Agent</button>
               </div>
@@ -987,7 +988,7 @@
                   <span id="deepdive-status-badge" class="sev border-slate-200 text-slate-600 bg-slate-100 shrink-0">NEW</span>
                 </div>
                 <div class="p-4 sm:p-6 flex-1 flex flex-col gap-5">
-                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
                     <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
                       <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Clean Windows</div>
                       <div id="dd-clean-cnt" class="mono text-xl font-bold text-emerald-600 mt-1.5">0 / 50</div>
@@ -1002,6 +1003,11 @@
                       <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Delta &Delta;P95</div>
                       <div id="dd-delta-p95" class="mono text-xl font-bold text-amber-600 mt-1.5">--</div>
                       <div class="text-[11.5px] text-slate-500 mt-0.5">Stabil jika &lt; 5%</div>
+                    </div>
+                    <div class="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                      <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-500">JSD Drift</div>
+                      <div id="dd-jsd-score" class="mono text-xl font-bold text-blue-600 mt-1.5">--</div>
+                      <div id="dd-jsd-note" class="text-[11.5px] text-slate-500 mt-0.5">Waspada &ge; 0.25</div>
                     </div>
                   </div>
 
@@ -1048,7 +1054,16 @@
 
         <!-- VIEW: EVENTS (RIWAYAT & VERIFIKASI) -->
         <section id="view-events" class="view hidden space-y-6">
-          <!-- Ringkasan Antrean Verifikasi -->
+          <!-- Sub-Tab Switcher (Riwayat Event vs Scoped Allowlist — Settings tetap terkunci super_admin) -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex bg-slate-200/70 p-1 rounded-xl border border-slate-200">
+              <button id="ev-tab-timeline" type="button" class="tab active">Riwayat Evaluasi Event</button>
+              <button id="ev-tab-allowlist" type="button" class="tab">Scoped Allowlist &amp; Learned Policies <span id="ev-allowlist-badge" class="ml-1.5 mono text-[10.5px] px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">0</span></button>
+            </div>
+          </div>
+
+          <div id="ev-pane-timeline" class="space-y-6">
+            <!-- Ringkasan Antrean Verifikasi -->
           <div id="triage-summary-bar" class="panel px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs">
             <span class="text-slate-600">Total: <strong id="tsum-total" class="mono text-slate-900 text-sm ml-1">0</strong></span>
             <span class="text-slate-600">Belum Diperiksa: <strong id="tsum-unreviewed" class="mono text-amber-600 text-sm ml-1">0</strong></span>
@@ -1090,24 +1105,63 @@
                 <button id="btn-print-live-report" class="btn btn-sm">Cetak Laporan</button>
               </div>
             </div>
-            <div class="overflow-auto max-h-[calc(100vh-360px)]">
-              <table class="tbl">
-                <thead>
-                  <tr>
-                    <th class="w-6"></th>
-                    <th>Waktu</th>
-                    <th>Agent</th>
-                    <th>Pengguna</th>
-                    <th>Aktivitas &amp; Deteksi</th>
-                    <th>Risiko</th>
-                    <th>Verifikasi</th>
-                    <th>Skor</th>
-                    <th>MITRE</th>
-                    <th>Aturan Wazuh</th>
-                  </tr>
-                </thead>
-                <tbody id="tbody-forensics"></tbody>
-              </table>
+              <div class="overflow-auto max-h-[calc(100vh-360px)]">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th class="w-6"></th>
+                      <th>Waktu</th>
+                      <th>Agent</th>
+                      <th>Pengguna</th>
+                      <th>Aktivitas &amp; Deteksi</th>
+                      <th>Risiko</th>
+                      <th>Verifikasi</th>
+                      <th>Skor</th>
+                      <th>MITRE</th>
+                      <th>Aturan Wazuh</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-forensics"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-Pane: Scoped Allowlist & Learned Policies -->
+          <div id="ev-pane-allowlist" class="hidden space-y-5">
+            <div class="panel overflow-hidden">
+              <div class="panel-head flex-wrap">
+                <div>
+                  <div class="panel-title">Scoped Allowlist &amp; Learned Policies</div>
+                  <div class="panel-sub mt-0.5">Aturan pengecualian hasil <em>Approve &amp; Learn</em> berbatas minimal 3 atribut, TTL kedaluwarsa otomatis, dan dapat di-rollback 1-klik.</div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                    <input id="al-filter-active-only" type="checkbox" class="accent-blue-600 rounded w-4 h-4" />
+                    <span>Hanya Aturan Aktif</span>
+                  </label>
+                  <button id="btn-refresh-allowlist" type="button" class="btn btn-sm">Segarkan Kebijakan</button>
+                </div>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th>Rule ID</th>
+                      <th>Agent &amp; Target</th>
+                      <th>Kriteria Terikat (3+ Atribut)</th>
+                      <th class="text-right">Hit</th>
+                      <th>Sisa TTL</th>
+                      <th>Pembuat &amp; Catatan</th>
+                      <th>Status</th>
+                      <th class="text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-allowlist-rules">
+                    <tr><td colspan="8" class="text-center text-slate-500 py-8">Memuat kebijakan Scoped Allowlist...</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -1262,6 +1316,36 @@
 
         <!-- VIEW: BENCHMARK -->
         <section id="view-benchmark" class="view hidden space-y-7">
+          <!-- Pusat Ekspor Dataset Pelatihan ML ke Google Colab (super_admin ONLY) -->
+          <div id="bench-colab-export-card" class="panel p-5 sm:p-6 hidden bg-gradient-to-br from-slate-50 to-blue-50/40 border-blue-200/80 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="panel-title">Pusat Ekspor Dataset Pelatihan (Google Colab · Jalur B &amp; C)</span>
+                  <span id="bench-v3-status-badge" class="mono text-[10.5px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-medium">18F: Menunggu Artefak Colab</span>
+                </div>
+                <p class="panel-sub mt-1">Streaming CSV/ZIP tepat 18 fitur (bebas 16F seed &amp; <span class="mono">__unauthenticated_*</span>) dengan split kronologis 70/30 bebas <em>temporal leakage</em> (&lt; 5 MB RAM VPS).</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2.5">
+                <select id="bench-export-os" class="field h-9 text-xs mono">
+                  <option value="linux">Linux 18F (v3.0)</option>
+                  <option value="windows_v3">Windows v3.0 (18F)</option>
+                  <option value="windows">Windows Legacy (16F)</option>
+                </select>
+                <button id="btn-bench-preview-export" type="button" class="btn btn-sm">Pratinjau &amp; Unduh Dataset</button>
+                <button id="btn-bench-colab-ott" type="button" class="btn btn-primary btn-sm">Salin Perintah Tarik ke Colab (OTT 10 Menit)</button>
+              </div>
+            </div>
+            <div id="bench-colab-ott-box" class="hidden p-3.5 rounded-xl bg-white border border-blue-200 space-y-2 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold text-slate-800">Perintah Sekali Pakai Google Colab (<span class="mono text-blue-700" id="bench-ott-meta">TTL 10 Menit</span>)</span>
+                <button id="btn-copy-colab-curl" type="button" class="btn btn-xs btn-primary">Salin Perintah !curl</button>
+              </div>
+              <pre id="bench-colab-curl-pre" class="mono text-[11px] bg-slate-900 text-emerald-300 rounded-lg p-3 overflow-x-auto select-all"></pre>
+              <div class="text-[11px] text-amber-700">Catatan Keamanan: Token <span class="mono font-semibold">ott_ml_*</span> bersifat <em>single-use</em> dan tersimpan di memori server RAM (otomatis hangus bila service <span class="mono">ueba-backend</span> restart).</div>
+            </div>
+          </div>
+
           <div class="panel overflow-hidden">
             <div class="panel-head flex-wrap">
               <div>
@@ -1367,6 +1451,15 @@
 
         <!-- VIEW 6: PENGATURAN SISTEM (6.3.1) -->
         <section id="view-settings" class="view hidden space-y-8">
+          <!-- Tab Switcher Ringan Pengaturan vs Arsip & Backup -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="inline-flex bg-slate-200/70 p-1 rounded-xl border border-slate-200">
+              <button id="set-tab-config" type="button" class="tab active">Konfigurasi &amp; Kebijakan</button>
+              <button id="set-tab-backups" type="button" class="tab">Arsip &amp; Backup (Colab Raw Pull)</button>
+            </div>
+          </div>
+
+          <div id="set-pane-config" class="space-y-8">
           <div id="settings-env-banner" class="panel p-5 flex flex-wrap items-center justify-between gap-4 bg-slate-50/70">
             <div class="space-y-1">
               <div class="flex flex-wrap items-center gap-2.5">
@@ -1550,6 +1643,48 @@
                   <tr><td colspan="5" class="text-center text-slate-500 py-8">Memuat riwayat audit sistem...</td></tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+          </div>
+
+          <!-- Tab Pane: Arsip & Backup Mentah (/var/backups/ueba-dataset) -->
+          <div id="set-pane-backups" class="hidden space-y-6">
+            <div class="panel p-5 flex flex-wrap items-center justify-between gap-4 bg-slate-50/70">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="text-sm font-bold text-slate-900">Arsip Harian VPS Manager &amp; Google Drive Sync</span>
+                  <span id="backup-readable-badge" class="sev sev-normal">--</span>
+                </div>
+                <p id="backup-root-note" class="text-xs text-slate-600 mono">/var/backups/ueba-dataset</p>
+                <p id="backup-sync-tail" class="text-[11.5px] text-slate-500">Memeriksa log cron backup...</p>
+              </div>
+              <button id="btn-refresh-raw-backups" type="button" class="btn btn-sm">Segarkan Daftar Arsip</button>
+            </div>
+
+            <div class="panel overflow-hidden">
+              <div class="panel-head flex-wrap">
+                <div>
+                  <div class="panel-title">Berkas Backup Mentah (.json.gz, .db.gz, SHA256SUMS.txt)</div>
+                  <div class="panel-sub mt-0.5">Unduhan menggunakan tiket OTT 2 menit via stream langsung browser (0 beban RAM browser &amp; aman dibuka dari HP).</div>
+                </div>
+                <span id="backup-total-badge" class="mono text-xs text-slate-600">0 berkas</span>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="tbl">
+                  <thead>
+                    <tr>
+                      <th>Nama Berkas (Relative Path)</th>
+                      <th>Kategori</th>
+                      <th class="text-right">Ukuran</th>
+                      <th>Diubah (UTC)</th>
+                      <th class="text-right">Unduh Aman (OTT 2 Menit)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tbody-raw-backups">
+                    <tr><td colspan="5" class="text-center text-slate-500 py-8">Buka tab Arsip &amp; Backup untuk memuat daftar berkas.</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
@@ -1860,8 +1995,83 @@ UEBA_HOST_ROLE="wazuh_manager"
               <option value="FALSE_POSITIVE">Salah (False Positive)</option>
               <option value="BENIGN_ANOMALY">Anomali Dikecualikan</option>
             </select>
-            <input id="triage-notes" class="field sm:col-span-2" placeholder="Catatan investigasi analis atau koreksi False Negative..." />
+            <input id="triage-notes" class="field sm:col-span-2" placeholder="Catatan investigasi analis atau koreksi False Negative (min. 10 karakter untuk Approve & Learn)..." />
           </div>
+
+          <!-- Panel Approve & Learn (muncul saat FALSE_POSITIVE / BENIGN_ANOMALY) -->
+          <div id="approve-learn-wrap" class="hidden pt-2 border-t border-slate-200 space-y-3">
+            <label class="flex items-start gap-2.5 text-xs text-slate-800 font-medium cursor-pointer select-none">
+              <input id="al-enable-chk" type="checkbox" class="accent-blue-600 rounded w-4 h-4 mt-0.5 shrink-0" />
+              <span>Pelajari pola ini agar tidak memicu False Positive berulang (<strong>Approve &amp; Learn</strong>)</span>
+            </label>
+
+            <div id="al-hard-mitre-banner" class="hidden p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
+              <strong>Diblokir oleh Anti-Poisoning Guardrail:</strong> <span id="al-hard-mitre-reason">Event mengandung indikator MITRE kritikal dan tidak dapat dimasukkan ke Allowlist demi mencegah Baseline Poisoning.</span>
+            </div>
+
+            <div id="al-config-panel" class="hidden p-3.5 rounded-xl bg-white border border-blue-200 space-y-3 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold text-slate-900">Kriteria Terikat Scoped Allowlist (Min. 3 Atribut · Anti-Wildcard)</span>
+                <span id="al-criteria-count-badge" class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700">0 atribut</span>
+              </div>
+              <div id="al-criteria-chips" class="flex flex-wrap gap-1.5"></div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label class="block">
+                  <span class="text-[11px] font-semibold text-slate-600">Nama Proses (observed_processes)</span>
+                  <input id="al-crit-process" type="text" class="field w-full mt-1 mono text-xs" placeholder="mis. soffice.com / python3" />
+                </label>
+                <label class="block">
+                  <span class="text-[11px] font-semibold text-slate-600">Prefix Target / Direktori</span>
+                  <input id="al-crit-target" type="text" class="field w-full mt-1 mono text-xs" placeholder="mis. C:\UEBA-Lab\Personal\user_02\" />
+                </label>
+                <label class="block">
+                  <span class="text-[11px] font-semibold text-slate-600">Pola Perintah Spesifik (Opsional)</span>
+                  <input id="al-crit-cmd" type="text" class="field w-full mt-1 mono text-xs" placeholder="mis. --convert-to pdf" />
+                </label>
+                <label class="block">
+                  <span class="text-[11px] font-semibold text-slate-600">Parent Process (Opsional)</span>
+                  <input id="al-crit-parent" type="text" class="field w-full mt-1 mono text-xs" placeholder="mis. explorer.exe" />
+                </label>
+                <label class="block">
+                  <span class="text-[11px] font-semibold text-slate-600">Ruang Lingkup Aturan (RBAC)</span>
+                  <select id="al-rule-scope" class="field w-full mt-1 text-xs">
+                    <option value="entity_only">Entitas Tunggal (entity_only)</option>
+                    <option value="profile_policy">Lintas Profil pada Agent (super_admin)</option>
+                  </select>
+                </label>
+                <label class="block">
+                  <span class="text-[11px] font-semibold text-slate-600">Masa Berlaku (TTL)</span>
+                  <select id="al-ttl-days" class="field w-full mt-1 text-xs mono">
+                    <option value="30">30 Hari (Default Analis)</option>
+                    <option value="60">60 Hari (super_admin)</option>
+                    <option value="90">90 Hari (super_admin)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="space-y-2 pt-1">
+                <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input id="al-bind-time-ctx" type="checkbox" class="accent-blue-600 rounded w-4 h-4" />
+                  <span>Ikat konteks waktu saat ini (<span id="al-time-ctx-preview" class="mono text-blue-700">diturunkan backend</span>)</span>
+                </label>
+                <div id="al-release-quarantine-wrap" class="hidden">
+                  <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                    <input id="al-release-quarantine" type="checkbox" class="accent-emerald-600 rounded w-4 h-4 mt-0.5 shrink-0" />
+                    <span>Masukkan jendela ini ke perhitungan <span class="mono">clean_window_count</span> baseline (Lepas Karantina PROFILING)</span>
+                  </label>
+                  <div id="al-release-quarantine-note" class="hidden text-[11px] text-amber-700 pl-6 mt-0.5">Tersedia setelah jendela jam ini selesai.</div>
+                </div>
+              </div>
+
+              <div id="al-validation-error" class="hidden text-[11.5px] text-red-600 font-medium"></div>
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span id="al-notes-hint" class="text-[11px] text-slate-500">Isi catatan investigasi minimal 10 karakter di kolom atas.</span>
+                <button id="btn-approve-learn-submit" type="button" class="btn btn-primary btn-sm">Simpan &amp; Pelajari</button>
+              </div>
+            </div>
+          </div>
+
           <div class="flex justify-end">
             <button id="btn-save-triage" class="btn btn-primary btn-sm w-full sm:w-auto">Simpan Status Verifikasi</button>
           </div>
@@ -2201,6 +2411,104 @@ UEBA_HOST_ROLE="wazuh_manager"
     </div>
   </div>
 
+  <!-- MODAL EKSPOR DATASET ML (JALUR B · ZERO-RAM STREAMING & PREVIEW MANIFEST) -->
+  <div id="modal-export-ml" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-xl shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Ekspor Dataset Pelatihan ML (18 Fitur Native)</div>
+          <div class="panel-sub mt-0.5">Pratinjau integritas skema sebelum unduh CSV / ZIP siap Google Colab.</div>
+        </div>
+        <button id="btn-close-export-ml-x" type="button" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer">✕</button>
+      </div>
+      <div class="p-6 space-y-4 text-xs text-slate-700">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="block">
+            <span class="font-semibold text-slate-700">Skema Pipeline OS</span>
+            <select id="exp-ml-os" class="field w-full mt-1 mono">
+              <option value="linux">linux (18F Linux)</option>
+              <option value="windows_v3">windows_v3 (18F Windows)</option>
+              <option value="windows">windows (16F Legacy v2.5)</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="font-semibold text-slate-700">Scope Agent (Opsional)</span>
+            <input id="exp-ml-agent" type="text" class="field w-full mt-1 mono" placeholder="Kosong = Semua Agent OS" />
+          </label>
+        </div>
+
+        <div class="flex flex-wrap gap-4 pt-1">
+          <label class="flex items-center gap-2 cursor-pointer select-none">
+            <input id="exp-ml-only-clean" type="checkbox" class="accent-blue-600 rounded w-4 h-4" />
+            <span>Hanya jendela bersih (<span class="mono">is_quarantined=0</span>)</span>
+          </label>
+          <label class="flex items-center gap-2 cursor-pointer select-none">
+            <input id="exp-ml-raw-cli" type="checkbox" class="accent-blue-600 rounded w-4 h-4" />
+            <span>Sertakan CLI tersensor (<span class="mono">[REDACTED]</span>)</span>
+          </label>
+        </div>
+
+        <div id="exp-ml-manifest-box" class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+          <div class="text-slate-500">Memuat pratinjau manifest dari backend...</div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+          <button id="btn-cancel-export-ml" type="button" class="btn">Tutup</button>
+          <button id="btn-download-export-csv" type="button" class="btn">Unduh CSV</button>
+          <button id="btn-download-export-zip" type="button" class="btn btn-primary">Unduh ZIP + Manifest SHA-256</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL KONFIRMASI ROLLBACK SCOPED ALLOWLIST -->
+  <div id="modal-rollback-rule" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-md shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-red-700">Konfirmasi 1-Click Rollback Aturan</div>
+          <div class="panel-sub mt-0.5">Mencabut aturan &amp; membersihkan profil collector secara permanen.</div>
+        </div>
+        <button id="btn-cancel-rb-x" type="button" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer">✕</button>
+      </div>
+      <form id="form-rollback-rule" class="p-6 space-y-4">
+        <div id="rb-rule-summary" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1"></div>
+        <label class="block">
+          <span class="text-xs font-semibold text-slate-700">Alasan Rollback (Opsional untuk Audit Log)</span>
+          <input id="rb-rule-reason" type="text" class="field w-full mt-1.5 text-xs" placeholder="mis. Pola perilaku ternyata berbahaya / perlu diperketat" />
+        </label>
+        <div class="flex items-center justify-end gap-2.5">
+          <button id="btn-cancel-rb" type="button" class="btn">Batal</button>
+          <button id="btn-exec-rollback" type="submit" class="btn btn-danger">Jalankan Rollback 1-Klik</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL HITL RE-PROFILING (DRIFT_DETECTED -> PROFILING) -->
+  <div id="modal-reprofile-user" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-md shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Konfirmasi HITL Re-Profiling Baseline</div>
+          <div class="panel-sub mt-0.5">Mengembalikan entitas <span class="mono">DRIFT_DETECTED</span> ke <span class="mono">PROFILING</span>.</div>
+        </div>
+        <button id="btn-cancel-reprof-x" type="button" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer">✕</button>
+      </div>
+      <form id="form-reprofile-user" class="p-6 space-y-4">
+        <div id="reprof-summary" class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1"></div>
+        <label class="block">
+          <span class="text-xs font-semibold text-slate-700">Catatan Re-Profiling (Audit Log)</span>
+          <input id="reprof-reason" type="text" class="field w-full mt-1.5 text-xs" placeholder="mis. Pengguna resmi berpindah tugas kerja, perlu adaptasi baseline baru" />
+        </label>
+        <div class="flex items-center justify-end gap-2.5">
+          <button id="btn-cancel-reprof" type="button" class="btn">Batal</button>
+          <button id="btn-exec-reprofile" type="submit" class="btn btn-primary">Setujui Re-Profiling</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- TOAST CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
@@ -2208,6 +2516,6 @@ UEBA_HOST_ROLE="wazuh_manager"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=3.8.4-endpoint-history-trends"></script>
+  <script src="./app.js?v=4.0.0-stage4b"></script>
 </body>
 </html>

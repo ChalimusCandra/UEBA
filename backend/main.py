@@ -29,13 +29,23 @@ import pandas as pd
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
+from backend.approve_learn_service import (
+    execute_approve_and_learn,
+    get_active_allowlist_rules_for_eval,
+    get_agent_timezone,
+    get_bulk_entity_learned_profiles,
+    increment_allowlist_rule_hit,
+    list_allowlist_rules,
+    rollback_allowlist_rule,
+    toggle_allowlist_rule,
+)
 from backend.auth_service import (
     DEPLOY_PORTAL_ROLES,
     SOC_ACCESS_ROLES,
@@ -46,6 +56,7 @@ from backend.auth_service import (
 from backend.baseline_lifecycle import (
     evaluate_sanitization_gate,
     get_entity_baseline_state,
+    reprofile_entity_baseline,
     update_baseline_lifecycle,
 )
 from backend.database import (
@@ -108,7 +119,11 @@ from backend.deploy_generator import (
     render_windows_bootstrap_script,
     resolve_manager_host,
 )
-from backend.inference_engine import UEBAInferenceEngine, build_context_flags
+from backend.inference_engine import (
+    UEBAInferenceEngine,
+    apply_scoped_allowlist_post_eval,
+    build_context_flags,
+)
 from backend.llm_explainer import get_llm_config, investigate_and_explain_alert
 from backend.mitre_mapper import map_forensic_to_mitre
 from backend.playbook_recommender import build_response_playbook
@@ -117,6 +132,7 @@ from backend.schemas import (
     AgentDeleteRequest,
     AgentRegisterRequest,
     AgentUserDeleteRequest,
+    ApproveAndLearnRequest,
     ColabPullTokenRequest,
     ConnectivitySettingsUpdateRequest,
     DeployTokenRequest,
@@ -139,6 +155,7 @@ from backend.security import (
     api_key_header,
     bearer_scheme,
     get_app_env,
+    get_current_soc_actor,
     get_expected_api_key,
     is_system_reset_allowed,
     verify_api_key,
@@ -945,20 +962,37 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     forensic_dict, _ = rules_registry.scrub_forensic_evidence(forensic.model_dump())
 
     prelim_mitre = map_forensic_to_mitre(forensic_dict, features_dict, "", os_type=os_type)
+    pre_baseline_state = get_entity_baseline_state(agent_id, payload.user_id, db_path=DB_PATH)
     if os_type == "linux":
-        pred = engine.evaluate_linux_profiling(
-            features_dict=features_dict,
-            profile_baseline=effective_profile,
-            mitre_techniques=prelim_mitre,
-            forensic_evidence=forensic_dict,
-        )
+        if pre_baseline_state == "MATURE" and engine.has_mature_v3_pipeline("linux"):
+            pred = engine.evaluate_v3_mature(
+                features_dict=features_dict,
+                profile_baseline=effective_profile,
+                os_type="linux",
+                has_mitre_threat=len(prelim_mitre) > 0,
+            )
+        else:
+            pred = engine.evaluate_linux_profiling(
+                features_dict=features_dict,
+                profile_baseline=effective_profile,
+                mitre_techniques=prelim_mitre,
+                forensic_evidence=forensic_dict,
+            )
     elif feature_schema == "v3.0_18f":
-        pred = engine.evaluate_windows_v3_profiling(
-            features_dict=features_dict,
-            profile_baseline=effective_profile,
-            mitre_techniques=prelim_mitre,
-            forensic_evidence=forensic_dict,
-        )
+        if pre_baseline_state == "MATURE" and engine.has_mature_v3_pipeline("windows_v3"):
+            pred = engine.evaluate_v3_mature(
+                features_dict=features_dict,
+                profile_baseline=effective_profile,
+                os_type="windows_v3",
+                has_mitre_threat=len(prelim_mitre) > 0,
+            )
+        else:
+            pred = engine.evaluate_windows_v3_profiling(
+                features_dict=features_dict,
+                profile_baseline=effective_profile,
+                mitre_techniques=prelim_mitre,
+                forensic_evidence=forensic_dict,
+            )
     else:
         pred = engine.evaluate_single(
             features_dict,
@@ -971,7 +1005,48 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     ens_score = pred["hybrid_ensemble"]["combined_risk_score"]
     xgb_score = pred["xgboost"]["risk_score"]
     mitre_techniques = map_forensic_to_mitre(forensic_dict, features_dict, ens_sev, os_type=os_type)
-    context_flags = build_context_flags(features_dict, mitre_techniques, ens_sev, ens_score)
+
+    active_allowlist = get_active_allowlist_rules_for_eval(
+        agent_id=agent_id,
+        user_id=payload.user_id,
+        profile_baseline=effective_profile,
+        db_path=DB_PATH,
+    )
+    hook_res = apply_scoped_allowlist_post_eval(
+        eval_result=pred,
+        request_context={
+            "agent_id": agent_id,
+            "user_id": payload.user_id.strip().lower(),
+            "os_type": os_type,
+            "profile_baseline": effective_profile,
+            "window_start": payload.window_start,
+            "agent_timezone": get_agent_timezone(agent_id, db_path=DB_PATH),
+            "features": features_dict,
+            "forensic_evidence": forensic_dict,
+            "mitre_techniques": mitre_techniques,
+        },
+        active_rules=active_allowlist,
+    )
+    has_hard_mitre = bool(hook_res["has_hard_mitre"])
+    matched_allowlist_rule_id = hook_res["matched_rule_id"]
+    pre_allowlist_score = hook_res["pre_allowlist_score"]
+    if hook_res["matched"]:
+        pred = hook_res["result"]
+        ens_sev = pred["hybrid_ensemble"]["severity"]
+        ens_score = pred["hybrid_ensemble"]["combined_risk_score"]
+        xgb_score = pred["xgboost"]["risk_score"]
+        if matched_allowlist_rule_id:
+            increment_allowlist_rule_hit(matched_allowlist_rule_id, db_path=DB_PATH)
+
+    context_flags = build_context_flags(
+        features_dict,
+        mitre_techniques,
+        ens_sev,
+        ens_score,
+        matched_allowlist_rule_id=matched_allowlist_rule_id,
+        pre_allowlist_score=pre_allowlist_score,
+        quarantine_overridden=False,
+    )
     recommended_playbook = build_response_playbook(
         os_type=os_type,
         severity_level=ens_sev,
@@ -983,15 +1058,17 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     )
 
     # Evaluasi Context-Aware Sanitization Gate & Baseline Lifecycle State Machine
-    pre_baseline_state = get_entity_baseline_state(agent_id, payload.user_id, db_path=DB_PATH)
-    is_quarantined, quarantine_reasons = evaluate_sanitization_gate(
-        ensemble_score=ens_score,
-        xgb_score=xgb_score,
-        severity_level=ens_sev,
-        mitre_techniques=mitre_techniques,
-        forensic_dict=forensic_dict,
-        features_dict=features_dict,
-    )
+    if hook_res["matched"]:
+        is_quarantined, quarantine_reasons = False, []
+    else:
+        is_quarantined, quarantine_reasons = evaluate_sanitization_gate(
+            ensemble_score=ens_score,
+            xgb_score=xgb_score,
+            severity_level=ens_sev,
+            mitre_techniques=mitre_techniques,
+            forensic_dict=forensic_dict,
+            features_dict=features_dict,
+        )
 
     ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     eval_id = f"eval-{ts_tag}-{agent_id}-{payload.user_id}-{uuid.uuid4().hex[:6]}"
@@ -1011,6 +1088,9 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
         baseline_state_at_eval=pre_baseline_state,
         is_quarantined=is_quarantined,
         preserve_existing_profile=is_auto_default_profile,
+        matched_allowlist_rule_id=matched_allowlist_rule_id,
+        pre_allowlist_score=pre_allowlist_score,
+        has_hard_mitre=has_hard_mitre,
         db_path=DB_PATH,
     )
 
@@ -1235,15 +1315,24 @@ def get_events_triage_summary(agent_id: Optional[str] = Query(default=None)):
     }
 
 
-@app.patch("/api/v1/events/{evaluation_id}/triage", dependencies=[Depends(verify_api_key)])
-def triage_event_evaluation(evaluation_id: str, payload: TriageUpdateRequest):
+@app.patch("/api/v1/events/{evaluation_id}/triage")
+def triage_event_evaluation(
+    evaluation_id: str,
+    payload: TriageUpdateRequest,
+    actor_info: Dict[str, Any] = Depends(get_current_soc_actor),
+):
     if not engine.loaded:
         engine.load()
+    eff_reviewer = (
+        actor_info["actor"]
+        if actor_info.get("auth_type") == "jwt"
+        else ("SOC_Analyst_Telegram" if str(payload.reviewed_by or "").strip() == "SOC_Analyst_Telegram" else actor_info["actor"])
+    )
     updated = triage_evaluation_record(
         evaluation_id=evaluation_id,
         triage_status=payload.triage_status,
         analyst_notes=payload.analyst_notes,
-        reviewed_by=payload.reviewed_by,
+        reviewed_by=eff_reviewer,
         db_path=DB_PATH,
     )
     if not updated:
@@ -1266,6 +1355,7 @@ def get_models_comparison():
         "frozen_calibration": engine.frozen_params.get("if_calibration", {}),
         "ensemble_weights": engine.frozen_params.get("ensemble_weights", {}),
         "profile_mad_stats": engine.frozen_params.get("profile_mad_stats", {}),
+        "dual_pipeline_v3": engine.get_v3_status_summary(),
     }
 
 
@@ -1331,15 +1421,24 @@ def test_telegram_integration(body: Optional[TelegramTestRequest] = None):
     }
 
 
-@app.patch("/api/v1/alerts/{alert_id}/triage", dependencies=[Depends(verify_api_key)])
-def triage_alert(alert_id: int, payload: TriageUpdateRequest):
+@app.patch("/api/v1/alerts/{alert_id}/triage")
+def triage_alert(
+    alert_id: int,
+    payload: TriageUpdateRequest,
+    actor_info: Dict[str, Any] = Depends(get_current_soc_actor),
+):
     if not engine.loaded:
         engine.load()
+    eff_reviewer = (
+        actor_info["actor"]
+        if actor_info.get("auth_type") == "jwt"
+        else ("SOC_Analyst_Telegram" if str(payload.reviewed_by or "").strip() == "SOC_Analyst_Telegram" else actor_info["actor"])
+    )
     updated = triage_alert_record(
         alert_id=alert_id,
         triage_status=payload.triage_status,
         analyst_notes=payload.analyst_notes,
-        reviewed_by=payload.reviewed_by,
+        reviewed_by=eff_reviewer,
         db_path=DB_PATH,
     )
     if not updated:
@@ -2365,4 +2464,120 @@ def issue_colab_pull_token(
         "pull_url": pull_url,
         "curl_command": curl_cmd,
         "bound_params": bound,
+    }
+
+
+# ==============================================================================
+# TAHAP 4A: ENDPOINT APPROVE & LEARN, SCOPED ALLOWLIST, & BULK SYNC (ETag)
+# ==============================================================================
+
+@app.post("/api/v1/events/{evaluation_id}/approve-and-learn")
+def approve_and_learn_event(
+    evaluation_id: str,
+    payload: ApproveAndLearnRequest,
+    actor_info: Dict[str, Any] = Depends(get_current_soc_actor),
+):
+    if not engine.loaded:
+        engine.load()
+    return execute_approve_and_learn(
+        evaluation_id=evaluation_id,
+        payload=payload,
+        actor_info=actor_info,
+        db_path=DB_PATH,
+    )
+
+
+@app.get("/api/v1/policies/allowlist")
+def get_scoped_allowlist_policies(
+    agent_id: Optional[str] = Query(default=None),
+    user_id: Optional[str] = Query(default=None),
+    active_only: bool = Query(default=False),
+    actor_info: Dict[str, Any] = Depends(get_current_soc_actor),
+):
+    if not engine.loaded:
+        engine.load()
+    return list_allowlist_rules(
+        actor_info=actor_info,
+        agent_id=agent_id,
+        user_id=user_id,
+        active_only=active_only,
+        db_path=DB_PATH,
+    )
+
+
+@app.patch("/api/v1/policies/allowlist/{rule_id}/toggle")
+def toggle_scoped_allowlist_policy(
+    rule_id: str,
+    body: Optional[Dict[str, Any]] = Body(default=None),
+    actor_info: Dict[str, Any] = Depends(get_current_soc_actor),
+):
+    if not engine.loaded:
+        engine.load()
+    target_active: Optional[bool] = None
+    if isinstance(body, dict) and "is_active" in body and body["is_active"] is not None:
+        target_active = bool(body["is_active"])
+    return toggle_allowlist_rule(
+        rule_id=rule_id,
+        actor_info=actor_info,
+        is_active=target_active,
+        db_path=DB_PATH,
+    )
+
+
+@app.post("/api/v1/policies/allowlist/{rule_id}/rollback")
+def rollback_scoped_allowlist_policy(
+    rule_id: str,
+    body: Optional[Dict[str, Any]] = Body(default=None),
+    actor_info: Dict[str, Any] = Depends(get_current_soc_actor),
+):
+    if not engine.loaded:
+        engine.load()
+    reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
+    return rollback_allowlist_rule(
+        rule_id=rule_id,
+        actor_info=actor_info,
+        reason=reason,
+        db_path=DB_PATH,
+    )
+
+
+@app.get("/api/v1/policies/entity-profiles/bulk", dependencies=[Depends(verify_telemetry_ingest)])
+def bulk_entity_learned_profiles(request: Request):
+    if not engine.loaded:
+        engine.load()
+    bulk = get_bulk_entity_learned_profiles(db_path=DB_PATH)
+    etag = str(bulk["etag"])
+    quoted_etag = f'"{etag}"'
+    if_none_match = str(request.headers.get("if-none-match") or "").strip()
+    if if_none_match and (if_none_match == etag or if_none_match == quoted_etag or if_none_match.strip('"') == etag):
+        return Response(status_code=304, headers={"ETag": quoted_etag, "Cache-Control": "no-cache"})
+    return JSONResponse(content=bulk, headers={"ETag": quoted_etag, "Cache-Control": "no-cache"})
+
+
+@app.post("/api/v1/agents/{agent_id}/users/{user_id}/reprofile")
+def hitl_reprofile_entity(
+    agent_id: str,
+    user_id: str,
+    body: Optional[Dict[str, Any]] = Body(default=None),
+    raw_actor: str = Depends(verify_super_admin),
+):
+    """HITL Re-Profiling oleh super_admin untuk mengembalikan entitas DRIFT_DETECTED ke PROFILING."""
+    actor = _actor_label(raw_actor)
+    reason = str(body.get("reason") or "") if isinstance(body, dict) else ""
+    res = reprofile_entity_baseline(
+        agent_id=agent_id,
+        user_id=user_id,
+        actor=actor,
+        reason=reason,
+        db_path=DB_PATH,
+    )
+    if res is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Entitas '{user_id}' pada agent '{agent_id}' tidak ditemukan atau merupakan auth bucket sistem.",
+        )
+    return {
+        "status": "success",
+        "message": f"Baseline entitas '{res['user_id']}' pada '{res['agent_id']}' dikembalikan ke PROFILING.",
+        **res,
     }

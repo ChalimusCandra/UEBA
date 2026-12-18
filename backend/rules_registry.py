@@ -109,6 +109,31 @@ class UEBARulesRegistry:
         with self._lock:
             return dict(self._data.get("operational_policies", {}))
 
+    def get_approve_and_learn_policy(self) -> Dict[str, Any]:
+        self.ensure_loaded()
+        with self._lock:
+            raw = self._data.get("approve_and_learn_policy") or {}
+            return {
+                "non_bypassable_mitre": [str(x).strip().upper() for x in raw.get("non_bypassable_mitre", [
+                    "T1003", "T1110", "T1059.001", "T1027", "T1548", "T1053",
+                    "T1098", "T1543.003", "T1547.001", "T1083", "T1560", "T1041",
+                    "T1105", "T1566.001", "T1204.002", "T1052.001",
+                ])],
+                "forbidden_temp_exec_markers": [str(x).lower() for x in raw.get("forbidden_temp_exec_markers", [
+                    "/tmp/", "/var/tmp/", "/dev/shm/", "\\temp\\", "\\users\\public\\",
+                ])],
+                "forbidden_lolbins": [str(x).lower() for x in raw.get("forbidden_lolbins", [
+                    "certutil", "mshta", "bitsadmin", "regsvr32",
+                ])],
+                "max_ttl_days_soc_analyst": int(raw.get("max_ttl_days_soc_analyst", 30)),
+                "max_ttl_days_super_admin": int(raw.get("max_ttl_days_super_admin", 90)),
+                "min_criteria_attributes": int(raw.get("min_criteria_attributes", 3)),
+                "min_reason_length": int(raw.get("min_reason_length", 10)),
+                "drift_fp_threshold_14d": int(raw.get("drift_fp_threshold_14d", 5)),
+                "jsd_drift_threshold": float(raw.get("jsd_drift_threshold", 0.25)),
+                "enable_drift_detected_state": bool(raw.get("enable_drift_detected_state", True)),
+            }
+
     def get_os_feature_tiers(self, os_type: str = "windows") -> Dict[str, Any]:
         self.ensure_loaded()
         norm = str(os_type or "windows").strip().lower()

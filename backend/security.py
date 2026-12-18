@@ -213,6 +213,52 @@ def verify_super_admin(
     return clean_key
 
 
+def get_current_soc_actor(
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+) -> Dict[str, Any]:
+    """
+    Dependency auth server-side untuk operasi Triage & Approve-and-Learn:
+    - Mengekstrak username & role langsung dari Bearer JWT ('super_admin' / 'soc_analyst').
+    - Menolak 'deploy_operator' dan Service Key 'ueba_svc_*' dengan 403 Forbidden.
+    - Menerima master X-API-Key (untuk jalur internal Bot Telegram / otomasi terotorisasi).
+    """
+    jwt_payload = _extract_jwt_payload(bearer)
+    if jwt_payload is not None:
+        role = str(jwt_payload.get("role") or "").strip()
+        if role not in SOC_ACCESS_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Peran akun tidak memiliki izin operasi SOC / Approve & Learn.",
+            )
+        sub = str(jwt_payload.get("sub") or "").strip().lower()
+        return {"actor": sub or "soc_user", "role": role, "auth_type": "jwt"}
+
+    clean_key = api_key.strip() if isinstance(api_key, str) else ""
+    if clean_key.startswith("ueba_svc_"):
+        svc = verify_service_api_key(clean_key)
+        if svc is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Service API Key scope '{svc['scope']}' tidak memiliki hak akses triage/policy SOC.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Service API Key tidak valid atau sudah dicabut.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    expected = get_expected_api_key()
+    if clean_key and hmac.compare_digest(clean_key, expected):
+        return {"actor": "master_api_key", "role": "super_admin", "auth_type": "master_key"}
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Unauthorized: Login SOC (Bearer JWT) atau header X-API-Key sah diperlukan.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def verify_soc_read(
     api_key: Optional[str] = Security(api_key_header),
     bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
