@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-17T17:06:34.338500+00:00",
+  "generated_at_utc": "2026-12-18T08:49:44.642237+00:00",
   "archives_dir": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\raw_manager\\wazuh_archives",
   "ground_truth_dir": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\ground_truth",
   "ground_truth_sessions": {
@@ -44,7 +44,7 @@
         "windows": {
           "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\windows_v3_18f_15m.csv",
           "rows": 37,
-          "sha256": "6556eb3bf25bcec2038b36a3397d6f1a0752c85378dbe8eb57b7c586f8a31133",
+          "sha256": "c9b857fd773c9f7fd4b799680b2759f9a5bd3683be541faeac8d2a9f22de3738",
           "ground_truth_breakdown": {
             "unmatched_background": 35,
             "unauthenticated_noise": 2
@@ -78,7 +78,7 @@
         "windows": {
           "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\windows_v3_18f_30m.csv",
           "rows": 28,
-          "sha256": "591b6e5f2ccc7e797c84c6f35e5f7c53b4fb40d4efc231f24abf1bf760ab3284",
+          "sha256": "be8611df9fd446336b2530acf0e68368e1efa4c4c83de8b8d3913145058e88c3",
           "ground_truth_breakdown": {
             "unmatched_background": 27,
             "unauthenticated_noise": 1
@@ -112,7 +112,7 @@
         "windows": {
           "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\windows_v3_18f_60m.csv",
           "rows": 25,
-          "sha256": "380b1c2c623989a2182af53c86060b60b2de4846a36e4ccab889df972e5b1b28",
+          "sha256": "03acc805d409dc326d194e95db9dfb11fbf7c1bb2ad8985705e8796c270ec272",
           "ground_truth_breakdown": {
             "unmatched_background": 24,
             "unauthenticated_noise": 1

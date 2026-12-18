@@ -57,6 +57,6 @@
       }
     }
   },
-  "generated_at_utc": "2026-12-17T17:07:34.853429+00:00",
-  "source_csv": "c:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\linux_18f_60m.csv"
+  "generated_at_utc": "2026-12-18T08:50:44.825512+00:00",
+  "source_csv": "datasets\\offline_v3\\extracted\\linux_18f_60m.csv"
 }
