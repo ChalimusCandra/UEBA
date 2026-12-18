@@ -1,0 +1,313 @@
+{
+  "cursor": {
+    "source": "local:/var/ossec/logs/archives/archives.json",
+    "inode": 1057571,
+    "byte_offset": 123495247
+  },
+  "uid_maps": {
+    "LIN-AZURE-01": {
+      "1001": "lin_user01",
+      "1002": "lin_user02",
+      "1003": "lin_user03",
+      "1000": "lin-azure-01"
+    }
+  },
+  "win_sid_maps": {},
+  "known_win_users": {},
+  "entity_profiles": {
+    "LIN-AZURE-01::linux::lin_user02": {
+      "os_type": "linux",
+      "known_commands": [
+        "dash",
+        "env",
+        "find",
+        "date",
+        "python3.12",
+        "bc",
+        "who",
+        "cat",
+        "sort",
+        "grep",
+        "gawk",
+        "mount",
+        "bash",
+        "uptime",
+        "free",
+        "df",
+        "ps",
+        "head",
+        "apt-cache",
+        "dpkg",
+        "tar",
+        "gzip",
+        "getopt",
+        "systemctl",
+        "sudo",
+        "journalctl",
+        "tail",
+        "mv",
+        "apt-get",
+        "id",
+        "mktemp",
+        "chmod",
+        "sed",
+        "gpgconf",
+        "gpg-connect-agent",
+        "rm",
+        "touch",
+        "test",
+        "echo"
+      ],
+      "known_processes": [],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 25
+    },
+    "LIN-AZURE-01::linux::lin_user01": {
+      "os_type": "linux",
+      "known_commands": [
+        "dash",
+        "env",
+        "bc",
+        "date",
+        "python3.12",
+        "who",
+        "cat",
+        "sort",
+        "grep",
+        "gawk",
+        "mount",
+        "bash",
+        "git",
+        "head",
+        "tail",
+        "mv",
+        "dpkg",
+        "getopt",
+        "find",
+        "systemctl"
+      ],
+      "known_processes": [],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 22
+    },
+    "LIN-AZURE-01::linux::lin_user03": {
+      "os_type": "linux",
+      "known_commands": [
+        "dash",
+        "env",
+        "bc",
+        "python3.12",
+        "date",
+        "who",
+        "cat",
+        "sort",
+        "grep",
+        "gawk",
+        "bash",
+        "curl",
+        "tail",
+        "wc",
+        "mv",
+        "sha256sum",
+        "cp",
+        "rsync",
+        "find",
+        "mount",
+        "dpkg",
+        "getopt"
+      ],
+      "known_processes": [],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 21
+    },
+    "WIN-NEW-02::windows::user_01": {
+      "os_type": "windows",
+      "known_commands": [],
+      "known_processes": [
+        "sort.exe",
+        "fc.exe",
+        "find.exe",
+        "ping.exe",
+        "cmd.exe",
+        "python.exe"
+      ],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 1
+    },
+    "WIN-NEW-02::windows::user_02": {
+      "os_type": "windows",
+      "known_commands": [],
+      "known_processes": [
+        "cmd.exe",
+        "python.exe",
+        "robocopy.exe",
+        "where.exe",
+        "ping.exe",
+        "sort.exe",
+        "fc.exe",
+        "find.exe"
+      ],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 1
+    },
+    "WIN-NEW-02::windows::user_03": {
+      "os_type": "windows",
+      "known_commands": [],
+      "known_processes": [
+        "python.exe",
+        "cmd.exe",
+        "robocopy.exe",
+        "fc.exe",
+        "ping.exe",
+        "powershell.exe",
+        "sc.exe"
+      ],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 1
+    },
+    "WIN-NEW-02::windows::user_04": {
+      "os_type": "windows",
+      "known_commands": [],
+      "known_processes": [
+        "cmd.exe",
+        "python.exe",
+        "robocopy.exe",
+        "where.exe",
+        "ping.exe",
+        "sort.exe",
+        "fc.exe",
+        "find.exe"
+      ],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 2
+    },
+    "WIN-NEW-02::windows::user_05": {
+      "os_type": "windows",
+      "known_commands": [],
+      "known_processes": [
+        "cmd.exe",
+        "python.exe",
+        "sort.exe",
+        "fc.exe",
+        "find.exe"
+      ],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 1
+    },
+    "LIN-AZURE-01::linux::__unauthenticated_ssh__": {
+      "os_type": "linux",
+      "known_commands": [],
+      "known_processes": [],
+      "known_source_ips": [
+        "127.0.0.1",
+        "::1"
+      ],
+      "windows_processed": 0
+    }
+  },
+  "open_buckets": {},
+  "open_bucket_meta": {},
+  "closed_windows": [
+    "LIN-AZURE-01::linux::lin_user02::2026-12-07T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-07T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-07T16:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-08T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-08T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-08T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-08T11:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-08T13:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-08T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-08T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-08T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-08T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-09T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-09T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-09T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-09T13:00:00+08:00",
+    "WIN-NEW-02::windows::user_01::2026-12-09T14:00:00+08:00",
+    "WIN-NEW-02::windows::user_02::2026-12-09T14:00:00+08:00",
+    "WIN-NEW-02::windows::user_03::2026-12-09T14:00:00+08:00",
+    "WIN-NEW-02::windows::user_04::2026-12-09T14:00:00+08:00",
+    "WIN-NEW-02::windows::user_04::2026-12-09T15:00:00+08:00",
+    "WIN-NEW-02::windows::user_05::2026-12-09T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-09T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-10T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-10T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-10T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-10T11:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-10T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-10T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-10T20:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-11T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-11T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-11T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-11T13:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-11T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-11T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-11T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-11T23:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-13T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-14T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-14T11:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-14T11:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-14T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-14T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-14T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-14T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-14T18:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-14T19:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-15T08:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-15T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-15T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-15T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-15T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-15T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-15T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-15T15:00:00+08:00",
+    "LIN-AZURE-01::linux::__unauthenticated_ssh__::2026-12-15T23:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-16T08:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-16T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-16T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-16T09:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-16T10:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-16T11:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-16T11:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-16T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-16T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-16T14:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-16T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-16T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-16T15:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-16T16:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-16T16:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user02::2026-12-16T16:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user01::2026-12-16T17:00:00+08:00",
+    "LIN-AZURE-01::linux::lin_user03::2026-12-16T20:00:00+08:00"
+  ],
+  "last_run_utc": "2026-12-16T14:02:54.420593+00:00",
+  "last_reset_id": "rst-e05894251e28"
+}

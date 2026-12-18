@@ -1,0 +1,196 @@
+{
+  "os_type": "windows",
+  "feature_schema": "v3.0_18f",
+  "is_dry_run_synthetic_attacks": true,
+  "evaluation_scope": {
+    "train_normal_windows": 17,
+    "train_xgb_anomaly_windows": 3,
+    "test_normal_windows": 7,
+    "test_known_anomaly_windows": 2,
+    "test_zero_day_windows_scenario_d": 1,
+    "total_unseen_test_windows": 10
+  },
+  "group_cv_summary": {
+    "folds": 3,
+    "mean_f1_at_50": 0.1333
+  },
+  "optimal_grid_search_weights": {
+    "w1": 0.55,
+    "w2": 0.65,
+    "f1_score": 0.8,
+    "pr_auc": 0.9167,
+    "fpr": 0.0,
+    "precision": 1.0,
+    "recall": 0.6667
+  },
+  "overall_test_comparison": {
+    "isolation_forest": {
+      "threshold": 78.5,
+      "TP": 1,
+      "FP": 2,
+      "FN": 2,
+      "TN": 5,
+      "precision": 0.3333,
+      "recall": 0.3333,
+      "f1_score": 0.3333,
+      "fpr": 0.2857,
+      "pr_auc": 0.4444
+    },
+    "xgboost": {
+      "threshold": 50.0,
+      "TP": 3,
+      "FP": 0,
+      "FN": 0,
+      "TN": 7,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "hybrid_ensemble": {
+      "threshold": 78.5,
+      "TP": 2,
+      "FP": 0,
+      "FN": 1,
+      "TN": 7,
+      "precision": 1.0,
+      "recall": 0.6667,
+      "f1_score": 0.8,
+      "fpr": 0.0,
+      "pr_auc": 0.9167
+    }
+  },
+  "known_scenarios_abc_comparison": {
+    "isolation_forest": {
+      "threshold": 78.5,
+      "TP": 0,
+      "FP": 2,
+      "FN": 2,
+      "TN": 5,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1_score": 0.0,
+      "fpr": 0.2857,
+      "pr_auc": 0.2917
+    },
+    "xgboost": {
+      "threshold": 50.0,
+      "TP": 2,
+      "FP": 0,
+      "FN": 0,
+      "TN": 7,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "hybrid_ensemble": {
+      "threshold": 78.5,
+      "TP": 1,
+      "FP": 0,
+      "FN": 1,
+      "TN": 7,
+      "precision": 1.0,
+      "recall": 0.5,
+      "f1_score": 0.6667,
+      "fpr": 0.0,
+      "pr_auc": 0.8333
+    }
+  },
+  "zero_day_scenario_d_comparison": {
+    "isolation_forest": {
+      "threshold": 78.5,
+      "TP": 1,
+      "FP": 2,
+      "FN": 0,
+      "TN": 5,
+      "precision": 0.3333,
+      "recall": 1.0,
+      "f1_score": 0.5,
+      "fpr": 0.2857,
+      "pr_auc": 0.5
+    },
+    "xgboost": {
+      "threshold": 50.0,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 7,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "hybrid_ensemble": {
+      "threshold": 78.5,
+      "TP": 1,
+      "FP": 0,
+      "FN": 0,
+      "TN": 7,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    }
+  },
+  "feature_importance_top10": [
+    {
+      "feature": "recon_or_admin_cmd_count",
+      "importance": 0.3363
+    },
+    {
+      "feature": "unique_targets",
+      "importance": 0.326
+    },
+    {
+      "feature": "avg_hour",
+      "importance": 0.1603
+    },
+    {
+      "feature": "unique_processes",
+      "importance": 0.1359
+    },
+    {
+      "feature": "total_events",
+      "importance": 0.0279
+    },
+    {
+      "feature": "admin_cmd_ratio",
+      "importance": 0.0135
+    },
+    {
+      "feature": "process_diversity",
+      "importance": 0.0002
+    },
+    {
+      "feature": "logon_count",
+      "importance": 0.0
+    },
+    {
+      "feature": "privileged_logon_count",
+      "importance": 0.0
+    },
+    {
+      "feature": "failed_logon_count",
+      "importance": 0.0
+    }
+  ],
+  "latency_benchmark": {
+    "runs": 50,
+    "mean_ms": 3.255,
+    "p50_ms": 3.178,
+    "p95_ms": 4.053,
+    "max_ms": 4.984,
+    "below_50ms_pass": true
+  },
+  "artifacts": {
+    "if_model": "if_windows.pkl",
+    "xgb_model": "xgb_windows.json",
+    "frozen_params": "frozen_params_windows.json",
+    "evaluation_metrics": "evaluation_metrics_windows.json"
+  }
+}

@@ -1,0 +1,10 @@
+Current checksum:
+MD5  (logs/archives/2026/Dec/ossec-archive-05) = 8dc15d7f7d92bd69bc831221ebd74864
+SHA1 (logs/archives/2026/Dec/ossec-archive-05) = c453cdd892d62fa4bcc718c7c49b95a55e647137
+SHA256 (logs/archives/2026/Dec/ossec-archive-05) = 198ea80facf509592a77db73a3295bad9bdf9f146b7844bf52db67e98c7c6eb9
+
+Chained checksum:
+MD5  (logs/archives/2026/Dec/ossec-archive-04.json.sum) = 9e55882ebf57bb701a9f3dce6ea97591
+SHA1 (logs/archives/2026/Dec/ossec-archive-04.json.sum) = d689a03caa3cb6f67efbede38e49820ba35c4f77
+SHA256 (logs/archives/2026/Dec/ossec-archive-04.json.sum) = c1ea7c58f1701f81a65ab5583805fddc8a91485bde58722cdd15a5a933063414
+

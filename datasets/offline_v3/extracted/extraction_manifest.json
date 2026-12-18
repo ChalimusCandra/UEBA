@@ -1,0 +1,128 @@
+{
+  "generated_at_utc": "2026-12-17T17:06:34.338500+00:00",
+  "archives_dir": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\raw_manager\\wazuh_archives",
+  "ground_truth_dir": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\ground_truth",
+  "ground_truth_sessions": {
+    "normal_sessions": 85,
+    "attack_sessions": 0
+  },
+  "source_archives_sha256": {
+    "ossec-archive-04.json.gz": "6b10df75b9992cbf31abfecd1dc1477b60777871aa49f1bb2a1026d1716837d1",
+    "ossec-archive-05.json.gz": "effc64d9d56e744a4a94ef05e3495c7af7b7fca34525b9f17ba6f2b580be9d5e",
+    "ossec-archive-06.json.gz": "23c108a6ffd7b9256e2c4758b7f1fe49ec4cf330e073ee1af48412a0580b975d",
+    "ossec-archive-07.json.gz": "35d8aad8521102f123d2892bab24704c68a8a6bd280371a382db0935a7c9fa48",
+    "ossec-archive-08.json.gz": "095e0bcf1e2fffc20d9ac8d9e7394f60857af4f19d83ff6560424d642da1acfc",
+    "ossec-archive-09.json.gz": "7b859e4a23e095427023815b44253dce1080aa3dd76b8f170cdd74240927b862",
+    "ossec-archive-10.json.gz": "601d9f3a547bdc5a1844bf2c2d925bb1190645795168712c5cac945ce7159f5b",
+    "ossec-archive-11.json.gz": "59523efad7fbbd7ee0d56cfb1bce00978c806ecd6bc818b0ac8febe3d92691ed",
+    "ossec-archive-12.json.gz": "47e012d3088246a2ab95bc5d2954be5b2af39985c3cf2d37cbe72dd9e5386730",
+    "ossec-archive-13.json.gz": "9213f5ffe0515110c885a10f2bc06c656b32708c98fa6cbf23091f70d9179d32",
+    "ossec-archive-14.json.gz": "2f56b8aa386aa7f3727a6160f4c1556d0092c5dba34a0c48000e17b0d0f33396",
+    "ossec-archive-15.json.gz": "60604ff6a4e4228013482639e0a93ad3c38f808b392bc3fae33a96bdbed6528f",
+    "ossec-archive-16.json.gz": "476c872ffe522d626f603896d736aab857c3ebdccebbf9ca7c24d4560d6e8339"
+  },
+  "scales": {
+    "15m": {
+      "window_minutes": 15,
+      "lines_read": 426252,
+      "events_ingested": 75185,
+      "outputs": {
+        "linux": {
+          "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\linux_18f_15m.csv",
+          "rows": 135,
+          "sha256": "bf1c0579e54323d803bf36e369b183166b86242d4a72aa33399d304a9e4917ca",
+          "ground_truth_breakdown": {
+            "normal_matched": 132,
+            "unauthenticated_noise": 2,
+            "unmatched_background": 1
+          },
+          "agent_breakdown": {
+            "LIN-AZURE-01": 134,
+            "agent_1": 1
+          }
+        },
+        "windows": {
+          "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\windows_v3_18f_15m.csv",
+          "rows": 37,
+          "sha256": "6556eb3bf25bcec2038b36a3397d6f1a0752c85378dbe8eb57b7c586f8a31133",
+          "ground_truth_breakdown": {
+            "unmatched_background": 35,
+            "unauthenticated_noise": 2
+          },
+          "agent_breakdown": {
+            "WIN-NEW-03": 20,
+            "WIN-NEW-02": 17
+          }
+        }
+      }
+    },
+    "30m": {
+      "window_minutes": 30,
+      "lines_read": 426252,
+      "events_ingested": 75185,
+      "outputs": {
+        "linux": {
+          "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\linux_18f_30m.csv",
+          "rows": 100,
+          "sha256": "a22bd1fa6bebb5be9f54674c2a9d51be008e7ff9cd3153f03c3e17bbe587f04e",
+          "ground_truth_breakdown": {
+            "normal_matched": 97,
+            "unauthenticated_noise": 2,
+            "unmatched_background": 1
+          },
+          "agent_breakdown": {
+            "LIN-AZURE-01": 99,
+            "agent_1": 1
+          }
+        },
+        "windows": {
+          "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\windows_v3_18f_30m.csv",
+          "rows": 28,
+          "sha256": "591b6e5f2ccc7e797c84c6f35e5f7c53b4fb40d4efc231f24abf1bf760ab3284",
+          "ground_truth_breakdown": {
+            "unmatched_background": 27,
+            "unauthenticated_noise": 1
+          },
+          "agent_breakdown": {
+            "WIN-NEW-02": 14,
+            "WIN-NEW-03": 14
+          }
+        }
+      }
+    },
+    "60m": {
+      "window_minutes": 60,
+      "lines_read": 426252,
+      "events_ingested": 75185,
+      "outputs": {
+        "linux": {
+          "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\linux_18f_60m.csv",
+          "rows": 82,
+          "sha256": "1fd02ea924e6ee2780687864126d68ca313a5f870081f22d01ac978fb5d2b916",
+          "ground_truth_breakdown": {
+            "normal_matched": 79,
+            "unauthenticated_noise": 2,
+            "unmatched_background": 1
+          },
+          "agent_breakdown": {
+            "LIN-AZURE-01": 81,
+            "agent_1": 1
+          }
+        },
+        "windows": {
+          "csv_path": "C:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\windows_v3_18f_60m.csv",
+          "rows": 25,
+          "sha256": "380b1c2c623989a2182af53c86060b60b2de4846a36e4ccab889df972e5b1b28",
+          "ground_truth_breakdown": {
+            "unmatched_background": 24,
+            "unauthenticated_noise": 1
+          },
+          "agent_breakdown": {
+            "WIN-NEW-03": 14,
+            "WIN-NEW-02": 11
+          }
+        }
+      }
+    }
+  }
+}

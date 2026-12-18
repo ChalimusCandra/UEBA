@@ -1,0 +1,196 @@
+{
+  "os_type": "linux",
+  "feature_schema": "v3.0_18f",
+  "is_dry_run_synthetic_attacks": true,
+  "evaluation_scope": {
+    "train_normal_windows": 55,
+    "train_xgb_anomaly_windows": 3,
+    "test_normal_windows": 24,
+    "test_known_anomaly_windows": 3,
+    "test_zero_day_windows_scenario_d": 2,
+    "total_unseen_test_windows": 29
+  },
+  "group_cv_summary": {
+    "folds": 3,
+    "mean_f1_at_50": 0.6667
+  },
+  "optimal_grid_search_weights": {
+    "w1": 0.55,
+    "w2": 0.8,
+    "f1_score": 1.0,
+    "pr_auc": 1.0,
+    "fpr": 0.0,
+    "precision": 1.0,
+    "recall": 1.0
+  },
+  "overall_test_comparison": {
+    "isolation_forest": {
+      "threshold": 78.5,
+      "TP": 3,
+      "FP": 0,
+      "FN": 2,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 0.6,
+      "f1_score": 0.75,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "xgboost": {
+      "threshold": 50.0,
+      "TP": 2,
+      "FP": 0,
+      "FN": 3,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 0.4,
+      "f1_score": 0.5714,
+      "fpr": 0.0,
+      "pr_auc": 0.8762
+    },
+    "hybrid_ensemble": {
+      "threshold": 78.5,
+      "TP": 5,
+      "FP": 0,
+      "FN": 0,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    }
+  },
+  "known_scenarios_abc_comparison": {
+    "isolation_forest": {
+      "threshold": 78.5,
+      "TP": 1,
+      "FP": 0,
+      "FN": 2,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 0.3333,
+      "f1_score": 0.5,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "xgboost": {
+      "threshold": 50.0,
+      "TP": 2,
+      "FP": 0,
+      "FN": 1,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 0.6667,
+      "f1_score": 0.8,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "hybrid_ensemble": {
+      "threshold": 78.5,
+      "TP": 3,
+      "FP": 0,
+      "FN": 0,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    }
+  },
+  "zero_day_scenario_d_comparison": {
+    "isolation_forest": {
+      "threshold": 78.5,
+      "TP": 2,
+      "FP": 0,
+      "FN": 0,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    },
+    "xgboost": {
+      "threshold": 50.0,
+      "TP": 0,
+      "FP": 0,
+      "FN": 2,
+      "TN": 24,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1_score": 0.0,
+      "fpr": 0.0,
+      "pr_auc": 0.4167
+    },
+    "hybrid_ensemble": {
+      "threshold": 78.5,
+      "TP": 2,
+      "FP": 0,
+      "FN": 0,
+      "TN": 24,
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1_score": 1.0,
+      "fpr": 0.0,
+      "pr_auc": 1.0
+    }
+  },
+  "feature_importance_top10": [
+    {
+      "feature": "unseen_command_count",
+      "importance": 0.3287
+    },
+    {
+      "feature": "shell_recon_count",
+      "importance": 0.2773
+    },
+    {
+      "feature": "admin_cmd_ratio",
+      "importance": 0.2146
+    },
+    {
+      "feature": "failed_auth_count",
+      "importance": 0.1206
+    },
+    {
+      "feature": "unique_targets",
+      "importance": 0.0501
+    },
+    {
+      "feature": "ssh_logon_count",
+      "importance": 0.0047
+    },
+    {
+      "feature": "off_hours_events",
+      "importance": 0.0039
+    },
+    {
+      "feature": "avg_hour",
+      "importance": 0.0002
+    },
+    {
+      "feature": "total_events",
+      "importance": 0.0
+    },
+    {
+      "feature": "sudo_exec_count",
+      "importance": 0.0
+    }
+  ],
+  "latency_benchmark": {
+    "runs": 50,
+    "mean_ms": 3.249,
+    "p50_ms": 3.069,
+    "p95_ms": 4.527,
+    "max_ms": 5.852,
+    "below_50ms_pass": true
+  },
+  "artifacts": {
+    "if_model": "if_linux.pkl",
+    "xgb_model": "xgb_linux.json",
+    "frozen_params": "frozen_params_linux.json",
+    "evaluation_metrics": "evaluation_metrics_linux.json"
+  }
+}

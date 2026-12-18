@@ -1,0 +1,62 @@
+{
+  "scopes": {
+    "ALL_USERS": {
+      "days_observed": 10,
+      "latest_cumulative_windows": 79,
+      "latest_mean_delta_p95": 0.0482,
+      "latest_mean_jsd": 0.0068,
+      "latest_mean_ks": 0.0372,
+      "first_day_mean_converged": {
+        "day_index": 6,
+        "calendar_date": "2026-12-11",
+        "cumulative_windows": 42,
+        "mean_delta_p95": 0.0345,
+        "mean_jsd": 0.0044
+      }
+    },
+    "lin_user01": {
+      "days_observed": 10,
+      "latest_cumulative_windows": 30,
+      "latest_mean_delta_p95": 0.0519,
+      "latest_mean_jsd": 0.0133,
+      "latest_mean_ks": 0.0303,
+      "first_day_mean_converged": {
+        "day_index": 3,
+        "calendar_date": "2026-12-08",
+        "cumulative_windows": 9,
+        "mean_delta_p95": 0.0099,
+        "mean_jsd": 0.0366
+      }
+    },
+    "lin_user02": {
+      "days_observed": 8,
+      "latest_cumulative_windows": 26,
+      "latest_mean_delta_p95": 0.0772,
+      "latest_mean_jsd": 0.0222,
+      "latest_mean_ks": 0.0697,
+      "first_day_mean_converged": {
+        "day_index": 4,
+        "calendar_date": "2026-12-10",
+        "cumulative_windows": 10,
+        "mean_delta_p95": 0.04,
+        "mean_jsd": 0.0351
+      }
+    },
+    "lin_user03": {
+      "days_observed": 8,
+      "latest_cumulative_windows": 23,
+      "latest_mean_delta_p95": 0.0532,
+      "latest_mean_jsd": 0.014,
+      "latest_mean_ks": 0.0512,
+      "first_day_mean_converged": {
+        "day_index": 6,
+        "calendar_date": "2026-12-14",
+        "cumulative_windows": 15,
+        "mean_delta_p95": 0.0158,
+        "mean_jsd": 0.007
+      }
+    }
+  },
+  "generated_at_utc": "2026-12-17T17:07:34.853429+00:00",
+  "source_csv": "c:\\Users\\ANDRA\\Documents\\UEBA\\ueba-wazuh-system\\datasets\\offline_v3\\extracted\\linux_18f_60m.csv"
+}
