@@ -3037,10 +3037,21 @@ def run_stage4b_maturity_drift_and_ui_checks(engine: UEBAInferenceEngine) -> Lis
                             forensic_dict={"sample_command_lines": ["winword.exe"], "triggered_wazuh_rules": []},
                             baseline_state_at_eval="MATURE", is_quarantined=False, db_path=tmp_db,
                         )
-                    life_drift = update_baseline_lifecycle(
+                    life_drift_guarded = update_baseline_lifecycle(
                         agent_id="WIN-DRIFT-01", user_id="user_01", profile_baseline="General_Staff",
                         window_start=f"{d_str}T12:00:00+08:00", is_quarantined=False, quarantine_reasons=[], db_path=tmp_db,
                     )
+
+                al_pol_ref = rules_registry._data.setdefault("approve_and_learn_policy", {})
+                orig_drift_flag = al_pol_ref.get("enable_drift_detected_state", True)
+                try:
+                    al_pol_ref["enable_drift_detected_state"] = True
+                    life_drift = update_baseline_lifecycle(
+                        agent_id="WIN-DRIFT-01", user_id="user_01", profile_baseline="General_Staff",
+                        window_start="2026-12-15T12:00:00+08:00", is_quarantined=False, quarantine_reasons=[], db_path=tmp_db,
+                    )
+                finally:
+                    al_pol_ref["enable_drift_detected_state"] = orig_drift_flag
 
                 r_reprof_forbid = client.post(
                     "/api/v1/agents/WIN-DRIFT-01/users/user_01/reprofile",
@@ -3059,6 +3070,7 @@ def run_stage4b_maturity_drift_and_ui_checks(engine: UEBAInferenceEngine) -> Lis
                 drift_ok = (
                     jsd_sample is not None and jsd_sample >= 0.35
                     and (life_mature or {}).get("entity_baseline_status") == "MATURE"
+                    and (life_drift_guarded or {}).get("entity_baseline_status") == "MATURE"
                     and (life_drift or {}).get("entity_baseline_status") == "DRIFT_DETECTED"
                     and (life_drift or {}).get("agent_baseline_status") == "DRIFT_DETECTED"
                     and r_reprof_forbid.status_code == 403
@@ -3069,7 +3081,7 @@ def run_stage4b_maturity_drift_and_ui_checks(engine: UEBAInferenceEngine) -> Lis
                 checks.append((
                     "4B-02_jsd_drift_detection_and_hitl_reprofile",
                     drift_ok,
-                    f"jsd={jsd_sample} mature={(life_mature or {}).get('entity_baseline_status')} drift={(life_drift or {}).get('entity_baseline_status')} rbac403={r_reprof_forbid.status_code} reprof={u1_after.get('baseline_status')}",
+                    f"jsd={jsd_sample} mature={(life_mature or {}).get('entity_baseline_status')} guarded={(life_drift_guarded or {}).get('entity_baseline_status')} drift={(life_drift or {}).get('entity_baseline_status')} rbac403={r_reprof_forbid.status_code} reprof={u1_after.get('baseline_status')}",
                 ))
 
             # 3. Validasi Kontrak Frontend HTML/JS/Netlify & Syntax JS (`node --check`)

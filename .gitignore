@@ -27,3 +27,4 @@ collector/*.state
 desktop.ini
 .DS_Store
 Thumbs.db
+.netlify/

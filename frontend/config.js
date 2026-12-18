@@ -5,7 +5,7 @@
  */
 window.UEBA_CONFIG = {
   API_BASE: "https://manager.tailcbb0f7.ts.net/api/v1",
-  DEPLOY_PORTAL_URL: "http://127.0.0.1:3001",
+  DEPLOY_PORTAL_URL: "https://ueba-vmuz.netlify.app/",
   DEFAULT_MANAGER_IP: "100.64.0.10",
   DEFAULT_TIMEZONE: "Asia/Makassar"
 };

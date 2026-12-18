@@ -938,6 +938,8 @@
     "max_ttl_days_super_admin": 90,
     "min_criteria_attributes": 3,
     "min_reason_length": 10,
-    "drift_fp_threshold_14d": 5
+    "drift_fp_threshold_14d": 5,
+    "jsd_drift_threshold": 0.25,
+    "enable_drift_detected_state": false
   }
 }
