@@ -5,7 +5,7 @@ melalui UEBARulesRegistry (mendukung hot-reload dan pencocokan konteks argumen/t
 """
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from backend.rules_registry import rules_registry
 
@@ -43,17 +43,48 @@ def _infer_os_type(features_dict: Optional[Dict[str, Any]], explicit_os: Optiona
     return "windows"
 
 
-def _rule_matches_corpus(rule: Dict[str, Any], corpus: str, cmd_lines: Optional[List[str]] = None) -> Optional[str]:
+def _match_keyword_safely(kw: str, text_low: str, raw_text: str, rule_ids: Set[str]) -> bool:
+    """Mencocokkan kata kunci non-numerik secara langsung, dan menolak angka polos sebagai substring bebas."""
+    if not kw:
+        return False
+    if kw.isdigit():
+        if kw in rule_ids:
+            return True
+        return bool(
+            re.search(
+                rf"(?<![a-z0-9_])(?:eid|event[\s_-]*id|eventid|wazuh[\s_-]*rule|rule)[\s:=#]*{re.escape(kw)}\b",
+                raw_text,
+                flags=re.IGNORECASE,
+            )
+        )
+    return kw in text_low
+
+
+def _rule_matches_corpus(
+    rule: Dict[str, Any],
+    corpus: str,
+    cmd_lines: Optional[List[str]] = None,
+    rule_ids: Optional[Set[str]] = None,
+) -> Optional[str]:
+    active_rule_ids: Set[str] = set(rule_ids or set())
     keywords = [str(k).lower() for k in rule.get("keywords", [])]
+    wazuh_rules = [str(w).strip().lower() for w in rule.get("wazuh_rules", []) if str(w).strip()]
     req_ctx = [str(c).lower() for c in rule.get("required_any_context", [])]
+    req_wazuh_rules = [str(w).strip().lower() for w in rule.get("required_any_wazuh_rules", []) if str(w).strip()]
     excl_ctx = [str(x).lower() for x in rule.get("exclude_patterns", [])]
     regex_list = [str(rx) for rx in rule.get("regex_patterns", [])]
 
-    if excl_ctx and any(ex in corpus for ex in excl_ctx):
+    excl_corpus = f"{corpus} {' '.join(sorted(active_rule_ids))}".strip()
+    if excl_ctx and any(ex in excl_corpus for ex in excl_ctx):
         return None
 
+    has_req_ctx = bool(req_ctx or req_wazuh_rules)
+
     def _find_primary_hit(text_low: str, raw_text: str) -> Optional[str]:
-        hit_kw = next((kw for kw in keywords if kw in text_low), None)
+        rule_hit = next((wr for wr in wazuh_rules if wr in active_rule_ids), None)
+        if rule_hit:
+            return rule_hit
+        hit_kw = next((kw for kw in keywords if _match_keyword_safely(kw, text_low, raw_text, active_rule_ids)), None)
         if hit_kw:
             return hit_kw.strip()
         for rx in regex_list:
@@ -62,7 +93,16 @@ def _rule_matches_corpus(rule: Dict[str, Any], corpus: str, cmd_lines: Optional[
                 return m.group(0).strip()[:64]
         return None
 
-    if req_ctx and cmd_lines:
+    def _find_required_context(line_low: str, raw_line: str) -> Optional[str]:
+        wr_hit = next((wr for wr in req_wazuh_rules if wr in active_rule_ids), None)
+        if wr_hit:
+            return wr_hit
+        for ctx in req_ctx:
+            if _match_keyword_safely(ctx, line_low, raw_line, active_rule_ids):
+                return ctx.strip()
+        return None
+
+    if has_req_ctx and cmd_lines:
         # Cocokkan keyword/regex & konteks dalam baris perintah yang sama agar flag perintah A tidak bocor ke perintah B
         for line in cmd_lines:
             line_lower = line.lower()
@@ -70,18 +110,18 @@ def _rule_matches_corpus(rule: Dict[str, Any], corpus: str, cmd_lines: Optional[
                 continue
             primary = _find_primary_hit(line_lower, line)
             if primary:
-                ctx_hit = next((ctx for ctx in req_ctx if ctx in line_lower), None)
+                ctx_hit = _find_required_context(line_lower, line)
                 if ctx_hit:
-                    return f"{primary} + {ctx_hit.strip()}"
+                    return f"{primary} + {ctx_hit}"
         return None
 
     primary = _find_primary_hit(corpus, corpus)
     if primary:
-        if req_ctx:
-            ctx_hit = next((ctx for ctx in req_ctx if ctx in corpus), None)
+        if has_req_ctx:
+            ctx_hit = _find_required_context(corpus, corpus)
             if not ctx_hit:
                 return None
-            return f"{primary} + {ctx_hit.strip()}"
+            return f"{primary} + {ctx_hit}"
         return primary
 
     return None
@@ -100,7 +140,8 @@ def map_forensic_to_mitre(
 
     cmds = [str(c) for c in (fe.get("sample_command_lines") or [])]
     rules = [str(r) for r in (fe.get("triggered_wazuh_rules") or [])]
-    corpus = (" ".join(cmds) + " " + " ".join(rules)).lower()
+    rule_ids = {r.strip().lower() for r in rules if r.strip()}
+    corpus = " ".join(cmds).lower()
 
     active_rules = rules_registry.get_mitre_rules(resolved_os)
     policies = rules_registry.get_policies()
@@ -129,7 +170,7 @@ def map_forensic_to_mitre(
         if tech_id == "T1052.001" and arch_val < 1 and sens_access_val < 1:
             # USB storage biasa tanpa aktivitas staging/arsip/akses ditolak tidak boleh memicu T1052.001 (Celah #5)
             continue
-        indicator = _rule_matches_corpus(rule, corpus, cmd_lines=cmds)
+        indicator = _rule_matches_corpus(rule, corpus, cmd_lines=cmds, rule_ids=rule_ids)
         if indicator and tech_id not in seen_ids:
             seen_ids.add(tech_id)
             matched.append({

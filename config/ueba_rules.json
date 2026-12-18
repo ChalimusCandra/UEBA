@@ -222,13 +222,15 @@
         "technique_id": "T1087",
         "name": "Account Discovery",
         "tactic": "Discovery",
-        "keywords": ["nltest", "dsquery", "4798", "4799", "lusrmgr", "quser", "get-acl"],
+        "keywords": ["nltest", "dsquery", "lusrmgr", "quser", "get-acl"],
+        "wazuh_rules": ["4798", "4799"],
         "regex_patterns": [
           "\\bwhoami(?:\\.exe)?\\s+/(?:all|priv|groups|user)\\b",
-          "\\bnet1?(?:\\.exe)?\\s+(?:user|localgroup|group)\\b"
+          "\\bnet1?(?:\\.exe)?\\s+(?:user|localgroup|group)\\b",
+          "(?<![a-z0-9_])(?:eid|event[\\s_-]*id|eventid)[\\s:=#]*(?:4798|4799)\\b"
         ],
-        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
-        "falsepositives": ["Eksekusi whoami polos 1x berdiri sendiri dikecualikan; baru aktif bila memakai argumen enumerasi, parent-child berisiko, atau recon >= 2 / fitur High-Impact lain"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution", "Security Auditing (EID 4798/4799)"],
+        "falsepositives": ["Eksekusi whoami polos 1x berdiri sendiri dikecualikan; baru aktif bila memakai argumen enumerasi, parent-child berisiko, atau recon >= 2 / fitur High-Impact lain; angka acak 4 digit pada argumen handle proses tidak cocok tanpa prefiks EID"],
         "blind_spots": ["Enumerasi akun langsung lewat Win32 API/LDAP tanpa binary CLI; whoami polos 1x/jam tanpa rangkaian serangan"]
       },
       {
@@ -236,7 +238,8 @@
         "name": "Archive Collected Data",
         "tactic": "Collection",
         "keywords": ["tar.exe", "compress-archive", ".zip", ".7z", "rar.exe"],
-        "required_any_context": ["\\temp\\", "\\users\\public\\", "\\restricted\\", "staging", "92039", "archive staging", "tar.exe -a -cf", "tar.exe -cf"],
+        "required_any_context": ["\\temp\\", "\\users\\public\\", "\\restricted\\", "staging", "archive staging", "tar.exe -a -cf", "tar.exe -cf"],
+        "required_any_wazuh_rules": ["92039"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "File: File Creation (EID 11)"],
         "falsepositives": ["Arsip kerja normal ke folder dokumen pribadi atau unduhan browser di \\Downloads\\ tidak memicu tanpa konteks staging"],
         "blind_spots": ["Enkripsi/pengarsipan custom menggunakan library biner internal tanpa ekstensi arsip umum"]
@@ -245,7 +248,8 @@
         "technique_id": "T1560",
         "name": "Archive Collected Data (Wazuh Staging Alert)",
         "tactic": "Collection",
-        "keywords": ["91812", "92039", "archive staging"],
+        "keywords": ["archive staging"],
+        "wazuh_rules": ["91812", "92039"],
         "data_sources": ["Wazuh Rules 91812/92039", "Sysmon EID 1/11"],
         "falsepositives": ["Hampir nol pada alur kerja kantor normal karena terikat aturan staging Wazuh"],
         "blind_spots": ["Aktivitas arsip di host dengan agent offline atau syslog drop"]
@@ -263,7 +267,11 @@
         "technique_id": "T1083",
         "name": "File and Directory Discovery",
         "tactic": "Discovery",
-        "keywords": ["4663", "60109", "object access denied", "snooping"],
+        "keywords": ["object access denied", "snooping"],
+        "wazuh_rules": ["4656", "4663", "60109"],
+        "regex_patterns": [
+          "(?<![a-z0-9_])(?:eid|event[\\s_-]*id|eventid)[\\s:=#]*(?:4656|4663)\\b"
+        ],
         "data_sources": ["File: File Access SACL (Security EID 4656/4663)", "Wazuh Rule 60109"],
         "falsepositives": ["Indeksasi aplikasi sah ke folder terlarang apabila izin ACL salah konfigurasi"],
         "blind_spots": ["Folder tanpa SACL FileSystemAuditRule eksplisit"]
@@ -283,7 +291,8 @@
         "technique_id": "T1059.001",
         "name": "PowerShell / Command Interpreter",
         "tactic": "Execution",
-        "keywords": ["frombase64string", "downloadstring", "invoke-expression", "-windowstyle hidden", "mshta", "bitsadmin", "92032"],
+        "keywords": ["frombase64string", "downloadstring", "invoke-expression", "-windowstyle hidden", "mshta", "bitsadmin"],
+        "wazuh_rules": ["92032"],
         "regex_patterns": ["(?:^|\\s)-(?:enc|encodedcommand)(?:\\s|$)"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "PowerShell ScriptBlock (EID 4104)"],
         "falsepositives": ["Parameter PowerShell normal seperti Out-File -Encoding UTF8 dihindari dengan word-boundary regex"],
@@ -303,7 +312,11 @@
         "technique_id": "T1053.005",
         "name": "Scheduled Task/Job",
         "tactic": "Persistence",
-        "keywords": ["schtasks", "at.exe", "4698", "scheduled task recon"],
+        "keywords": ["schtasks", "at.exe", "scheduled task recon"],
+        "wazuh_rules": ["4698"],
+        "regex_patterns": [
+          "(?<![a-z0-9_])(?:eid|event[\\s_-]*id|eventid)[\\s:=#]*4698\\b"
+        ],
         "data_sources": ["Scheduled Job: Job Creation (Security EID 4698)", "Process: Process Creation (EID 1/4688)"],
         "falsepositives": ["Tugas pemeliharaan OS sah atau installer resmi"],
         "blind_spots": ["Modifikasi tugas via COM TaskScheduler interface tanpa EID 4698"]
@@ -321,7 +334,11 @@
         "technique_id": "T1543.003",
         "name": "Create or Modify System Process: Windows Service",
         "tactic": "Persistence",
-        "keywords": ["7045", "sc create", "new-service", "service installed"],
+        "keywords": ["sc create", "new-service", "service installed"],
+        "wazuh_rules": ["7045"],
+        "regex_patterns": [
+          "(?<![a-z0-9_])(?:eid|event[\\s_-]*id|eventid)[\\s:=#]*7045\\b"
+        ],
         "data_sources": ["Service: Service Creation (System EID 7045)", "Process: Process Creation (EID 1/4688)"],
         "falsepositives": ["Pemasangan driver/layanan aplikasi sah oleh administrator"],
         "blind_spots": ["Modifikasi layanan eksisting tanpa EID 7045 atau CLI sc/New-Service"]
@@ -330,17 +347,23 @@
         "technique_id": "T1098",
         "name": "Account Manipulation / Creation",
         "tactic": "Persistence",
-        "keywords": ["4720", "4732", "user account created"],
-        "regex_patterns": ["\\bnet1?(?:\\.exe)?\\s+localgroup\\s+administrators\\b"],
-        "data_sources": ["User Account: Account Creation/Modification (Security EID 4720/4732)"],
-        "falsepositives": ["Onboarding akun sah atau perubahan keanggotaan grup oleh admin TI"],
+        "keywords": ["user account created"],
+        "wazuh_rules": ["4720", "4722", "4728", "4732"],
+        "regex_patterns": [
+          "\\bnet1?(?:\\.exe)?\\s+localgroup\\s+administrators\\b",
+          "\\bnet1?(?:\\.exe)?\\s+user\\s+\\S+.*?\\s+/add\\b",
+          "(?<![a-z0-9_])(?:eid|event[\\s_-]*id|eventid)[\\s:=#]*(?:4720|4722|4728|4732)\\b"
+        ],
+        "data_sources": ["User Account: Account Creation/Modification (Security EID 4720/4722/4728/4732)"],
+        "falsepositives": ["Onboarding akun sah atau perubahan keanggotaan grup oleh admin TI; angka acak pada argumen handle proses tidak cocok tanpa prefiks EID"],
         "blind_spots": ["Manipulasi akun domain di Active Directory luar host lokal"]
       },
       {
         "technique_id": "T1041",
         "name": "Exfiltration Over C2 Channel",
         "tactic": "Exfiltration",
-        "keywords": ["92041", "/upload", "method post", "suspicious outbound http"],
+        "keywords": ["/upload", "method post", "suspicious outbound http"],
+        "wazuh_rules": ["92041"],
         "data_sources": ["Network Traffic: Sysmon EID 3", "Command: CLI Network Execution"],
         "falsepositives": ["Pengujian endpoint API internal oleh developer bila tidak dikecualikan"],
         "blind_spots": ["Eksfiltrasi melalui browser GUI atau protokol DNS tunneling berkecepatan sangat rendah"]
@@ -359,7 +382,8 @@
         "technique_id": "T1105",
         "name": "Ingress Tool Transfer (BITS / Sysmon Alert)",
         "tactic": "Command and Control",
-        "keywords": ["bitsadmin /transfer", "92213"],
+        "keywords": ["bitsadmin /transfer"],
+        "wazuh_rules": ["92213"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rule 92213"],
         "falsepositives": ["Job BITS admin manual jarang digunakan dalam aktivitas staf biasa"],
         "blind_spots": ["Transfer file via API COM BackgroundCopyManager tanpa bitsadmin.exe"]
@@ -378,7 +402,8 @@
         "technique_id": "T1082",
         "name": "System Information Discovery",
         "tactic": "Discovery",
-        "keywords": ["systeminfo", "92052", "92036"],
+        "keywords": ["systeminfo"],
+        "wazuh_rules": ["92052", "92036"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rules 92036/92052"],
         "falsepositives": ["Audit kesehatan host oleh admin; perintah diagnostik ringan seperti ipconfig/ping dipisahkan"],
         "blind_spots": ["Query WMI/CIM langsung dari in-memory .NET assembly tanpa proses anak"]
@@ -388,7 +413,8 @@
         "name": "System Information Discovery (Diagnostic + Recon Context)",
         "tactic": "Discovery",
         "keywords": ["ipconfig", "hostname"],
-        "required_any_context": ["whoami", "net user", "net localgroup", "nltest", "systeminfo", "92036", "92052"],
+        "required_any_context": ["whoami", "net user", "net localgroup", "nltest", "systeminfo"],
+        "required_any_wazuh_rules": ["92036", "92052"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
         "falsepositives": ["Diagnostik jaringan rutin (ipconfig/ping) tanpa rantai recon akun/sistem tidak memicu"],
         "blind_spots": ["Perintah terpisah di jendela waktu berbeda tanpa signature recon lain"]
@@ -458,7 +484,8 @@
         "technique_id": "T1548.003",
         "name": "Sudo and Sudo Caching",
         "tactic": "Privilege Escalation",
-        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "sudo -l", "5404", "5405"],
+        "keywords": ["not in the sudoers file", "command not allowed", "sudo: pam_authenticate", "/etc/sudoers", "visudo", "sudo -l"],
+        "wazuh_rules": ["5404", "5405"],
         "data_sources": ["Authentication Logs: auth.log / sudo", "Linux Auditd: EXECVE", "Wazuh Rules 5404/5405"],
         "falsepositives": ["Salah ketik sandi sudo tunggal oleh administrator"],
         "blind_spots": ["Eskalasi privilese lewat SUID biner custom atau kernel exploit tanpa sudo"]
@@ -561,7 +588,8 @@
         "technique_id": "T1110",
         "name": "SSH Brute Force",
         "tactic": "Credential Access",
-        "keywords": ["hydra", "password spray", "brute force", "5712", "5763", "5551"],
+        "keywords": ["hydra", "password spray", "brute force"],
+        "wazuh_rules": ["5712", "5763", "5551"],
         "data_sources": ["Authentication Logs: sshd auth.log", "Wazuh Rules 5712/5763/5551", "Feature failed_auth_count >= 3"],
         "falsepositives": ["1x-2x salah username atau password SSH (rule 5710 / auth_fail < 3) sengaja dikecualikan; T1110 baru aktif saat failed_auth_count >= 3 atau rule multi-failure 5712/5763"],
         "blind_spots": ["Password spraying sangat pelan dengan jeda > 1 jam antar percobaan"]
