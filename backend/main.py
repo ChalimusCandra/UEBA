@@ -10,6 +10,7 @@ Jalankan dari folder ueba-wazuh-system/:
     uvicorn backend.main:app --host 0.0.0.0 --port 8000
 """
 
+import asyncio
 import csv
 import hmac
 import html as html_lib
@@ -23,12 +24,12 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 import pandas as pd
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
@@ -86,6 +87,19 @@ from backend.database import (
     upsert_agent,
     upsert_preferences,
 )
+from backend.dataset_export_service import (
+    ExportFilterSpec,
+    ExportTokenError,
+    RAW_DOWNLOAD_LOCK,
+    build_export_filenames,
+    compute_export_manifest,
+    create_spooled_zip_export,
+    list_raw_backup_files,
+    ml_ott_store,
+    resolve_safe_backup_file,
+    stream_and_close_spooled_file,
+    stream_csv_export,
+)
 from backend.deploy_generator import (
     OFFICIAL_WAZUH_PACKAGES,
     deploy_token_store,
@@ -103,6 +117,7 @@ from backend.schemas import (
     AgentDeleteRequest,
     AgentRegisterRequest,
     AgentUserDeleteRequest,
+    ColabPullTokenRequest,
     ConnectivitySettingsUpdateRequest,
     DeployTokenRequest,
     EvaluateRequest,
@@ -111,6 +126,7 @@ from backend.schemas import (
     HostMetricsPayload,
     LoginRequest,
     OperationalPoliciesUpdateRequest,
+    RawBackupTicketRequest,
     RotateEnvSecretsRequest,
     ServiceApiKeyCreateRequest,
     SystemResetRequest,
@@ -120,6 +136,7 @@ from backend.schemas import (
     WindowsV3FeaturesInput,
 )
 from backend.security import (
+    api_key_header,
     bearer_scheme,
     get_app_env,
     get_expected_api_key,
@@ -310,6 +327,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -1998,3 +2016,353 @@ def get_local_host_processes_endpoint(
 ):
     """Layer-1A/Layer-2 Drill-down: Mengambil daftar proses & port VPS manager/backend via psutil real-time."""
     return collect_local_host_processes(limit=limit, sort_by=sort_by)
+
+
+# =============================================================================
+# PIPELINE EKSPOR DATASET ML KE GOOGLE COLAB (JALUR B & C · ZERO-RAM STREAMING)
+# =============================================================================
+
+
+def _authorize_super_admin_or_ml_ott(
+    *,
+    expected_purpose: Literal["ml_export", "raw_backup"],
+    ott: Optional[str],
+    api_key: Optional[str],
+    bearer: Optional[HTTPAuthorizationCredentials],
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    clean_ott = str(ott or "").strip()
+    if clean_ott:
+        try:
+            rec = ml_ott_store.verify_and_consume(clean_ott, expected_purpose=expected_purpose)
+            return f"ott:{rec['created_by']}", rec
+        except ExportTokenError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    raw_actor = verify_super_admin(api_key=api_key, bearer=bearer)
+    return _actor_label(raw_actor), None
+
+
+@app.get("/api/v1/datasets/export-manifest")
+def get_dataset_export_manifest(
+    os_type: Literal["linux", "windows_v3", "windows"] = Query(default="linux"),
+    agent_id: Optional[str] = Query(default=None),
+    only_clean: bool = Query(default=False),
+    include_quarantined: bool = Query(default=True),
+    include_seed: bool = Query(default=False),
+    include_unauthenticated: bool = Query(default=False),
+    include_raw_cli: bool = Query(default=False),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    raw_actor: str = Depends(verify_super_admin),
+):
+    filters = ExportFilterSpec(
+        os_type=os_type,
+        agent_id=agent_id,
+        only_clean=only_clean,
+        include_quarantined=include_quarantined,
+        include_seed=include_seed,
+        include_unauthenticated=include_unauthenticated,
+        include_raw_cli=include_raw_cli,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    manifest = compute_export_manifest(DB_PATH, filters)
+    return {
+        "status": "success",
+        "requested_by": _actor_label(raw_actor),
+        **manifest,
+    }
+
+
+@app.get("/api/v1/datasets/export-ml")
+def export_ml_dataset_stream(
+    os_type: Literal["linux", "windows_v3", "windows"] = Query(default="linux"),
+    agent_id: Optional[str] = Query(default=None),
+    only_clean: bool = Query(default=False),
+    include_quarantined: bool = Query(default=True),
+    include_seed: bool = Query(default=False),
+    include_unauthenticated: bool = Query(default=False),
+    include_raw_cli: bool = Query(default=False),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    format: Literal["csv", "zip"] = Query(default="csv"),
+    ott: Optional[str] = Query(default=None),
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+):
+    actor, ott_rec = _authorize_super_admin_or_ml_ott(
+        expected_purpose="ml_export",
+        ott=ott,
+        api_key=api_key,
+        bearer=bearer,
+    )
+    if ott_rec is not None:
+        bp = ott_rec["bound_params"]
+        filters = ExportFilterSpec(
+            os_type=bp["os_type"],
+            agent_id=bp.get("agent_id"),
+            only_clean=bool(bp.get("only_clean", False)),
+            include_quarantined=bool(bp.get("include_quarantined", True)),
+            include_seed=bool(bp.get("include_seed", False)),
+            include_unauthenticated=bool(bp.get("include_unauthenticated", False)),
+            include_raw_cli=bool(bp.get("include_raw_cli", False)),
+            start_date=bp.get("start_date"),
+            end_date=bp.get("end_date"),
+        )
+        export_fmt = str(bp.get("format") or "zip").lower()
+    else:
+        filters = ExportFilterSpec(
+            os_type=os_type,
+            agent_id=agent_id,
+            only_clean=only_clean,
+            include_quarantined=include_quarantined,
+            include_seed=include_seed,
+            include_unauthenticated=include_unauthenticated,
+            include_raw_cli=include_raw_cli,
+            start_date=start_date,
+            end_date=end_date,
+        )
+        export_fmt = format
+
+    csv_name, _ = build_export_filenames(filters)
+    if export_fmt == "zip":
+        spool_fp, zip_name, manifest_out = create_spooled_zip_export(DB_PATH, filters, exported_by=actor)
+        insert_audit_log(
+            actor=actor,
+            action="DATASET_EXPORT_ML",
+            target=zip_name,
+            summary=f"Ekspor ZIP ML {filters.os_type} ({manifest_out['row_count_total']} baris).",
+            details={
+                **filters.to_dict(),
+                "format": "zip",
+                "row_count": manifest_out["row_count_total"],
+                "csv_sha256": manifest_out["csv_sha256"],
+            },
+            db_path=DB_PATH,
+        )
+        return StreamingResponse(
+            stream_and_close_spooled_file(spool_fp),
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{zip_name}"'},
+        )
+
+    def _audit_csv_complete(row_count: int, csv_sha256: str) -> None:
+        insert_audit_log(
+            actor=actor,
+            action="DATASET_EXPORT_ML",
+            target=csv_name,
+            summary=f"Ekspor CSV ML {filters.os_type} ({row_count} baris).",
+            details={
+                **filters.to_dict(),
+                "format": "csv",
+                "row_count": row_count,
+                "csv_sha256": csv_sha256,
+            },
+            db_path=DB_PATH,
+        )
+
+    return StreamingResponse(
+        stream_csv_export(DB_PATH, filters, on_complete=_audit_csv_complete),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{csv_name}"'},
+    )
+
+
+@app.get("/api/v1/datasets/raw-backups")
+def list_raw_backups_endpoint(raw_actor: str = Depends(verify_super_admin)):
+    return {
+        "status": "success",
+        "requested_by": _actor_label(raw_actor),
+        **list_raw_backup_files(),
+    }
+
+
+@app.post("/api/v1/datasets/raw-backups/download-ticket")
+def issue_raw_backup_download_ticket(
+    request: Request,
+    payload: RawBackupTicketRequest,
+    raw_actor: str = Depends(verify_super_admin),
+):
+    actor = _actor_label(raw_actor)
+    try:
+        resolved = resolve_safe_backup_file(payload.rel_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    clean_rel = str(payload.rel_path).strip()
+    issued = ml_ott_store.create_token(
+        purpose="raw_backup",
+        created_by=actor,
+        ttl_seconds=120,
+        bound_params={"rel_path": clean_rel},
+    )
+    defaults = get_deploy_defaults()
+    pub_base = defaults["public_api_base"].rstrip("/")
+    api_base = pub_base if pub_base and pub_base != "http://127.0.0.1:8000" else str(request.base_url).rstrip("/")
+    from urllib.parse import urlencode
+
+    qs = urlencode({"rel_path": clean_rel, "ott": issued["token"]})
+    download_url = f"{api_base}/api/v1/datasets/raw-backups/download?{qs}"
+
+    insert_audit_log(
+        actor=actor,
+        action="RAW_BACKUP_TICKET",
+        target=clean_rel,
+        summary=f"Menerbitkan tiket OTT 2 menit untuk arsip '{resolved.name}'.",
+        details={"rel_path": clean_rel, "expires_at_utc": issued["expires_at_utc"]},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "rel_path": clean_rel,
+        "filename": resolved.name,
+        "size_bytes": int(resolved.stat().st_size),
+        "token": issued["token"],
+        "purpose": issued["purpose"],
+        "expires_at_utc": issued["expires_at_utc"],
+        "ttl_seconds": issued["ttl_seconds"],
+        "single_use": True,
+        "in_memory_only": True,
+        "download_url": download_url,
+    }
+
+
+@app.get("/api/v1/datasets/raw-backups/download")
+async def download_raw_backup_file(
+    rel_path: Optional[str] = Query(default=None),
+    ott: Optional[str] = Query(default=None),
+    api_key: Optional[str] = Security(api_key_header),
+    bearer: Optional[HTTPAuthorizationCredentials] = Security(bearer_scheme),
+):
+    actor, ott_rec = _authorize_super_admin_or_ml_ott(
+        expected_purpose="raw_backup",
+        ott=ott,
+        api_key=api_key,
+        bearer=bearer,
+    )
+    if ott_rec is not None:
+        bound_rel = str(ott_rec["bound_params"]["rel_path"])
+        if rel_path is not None and str(rel_path).strip() and str(rel_path).strip() != bound_rel:
+            raise HTTPException(status_code=403, detail="Forbidden: Parameter rel_path tidak cocok dengan tiket OTT.")
+        target_rel = bound_rel
+    else:
+        if not rel_path or not str(rel_path).strip():
+            raise HTTPException(status_code=400, detail="Parameter rel_path wajib diisi.")
+        target_rel = str(rel_path).strip()
+
+    try:
+        target = resolve_safe_backup_file(target_rel)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if RAW_DOWNLOAD_LOCK.locked():
+        raise HTTPException(
+            status_code=429,
+            detail="Too Many Requests: Unduhan arsip backup lain sedang berjalan. Coba lagi sebentar.",
+            headers={"Retry-After": "15"},
+        )
+    await RAW_DOWNLOAD_LOCK.acquire()
+
+    try:
+        fp = await asyncio.to_thread(open, target, "rb")
+    except Exception:
+        RAW_DOWNLOAD_LOCK.release()
+        raise
+
+    insert_audit_log(
+        actor=actor,
+        action="RAW_BACKUP_DOWNLOAD",
+        target=target_rel,
+        summary=f"Streaming unduhan arsip backup '{target.name}' ({target.stat().st_size} bytes).",
+        details={"rel_path": target_rel, "size_bytes": int(target.stat().st_size)},
+        db_path=DB_PATH,
+    )
+
+    async def _stream_backup_chunks():
+        try:
+            while True:
+                chunk = await asyncio.to_thread(fp.read, 65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                await asyncio.to_thread(fp.close)
+            except Exception:
+                pass
+            if RAW_DOWNLOAD_LOCK.locked():
+                RAW_DOWNLOAD_LOCK.release()
+
+    media_t = "application/gzip" if target.suffix.lower() == ".gz" else "text/plain; charset=utf-8"
+    return StreamingResponse(
+        _stream_backup_chunks(),
+        media_type=media_t,
+        headers={
+            "Content-Disposition": f'attachment; filename="{target.name}"',
+            "Content-Length": str(target.stat().st_size),
+        },
+    )
+
+
+@app.post("/api/v1/datasets/colab-pull-token")
+def issue_colab_pull_token(
+    request: Request,
+    payload: ColabPullTokenRequest,
+    raw_actor: str = Depends(verify_super_admin),
+):
+    actor = _actor_label(raw_actor)
+    filters = ExportFilterSpec(
+        os_type=payload.os_type,
+        agent_id=payload.agent_id,
+        only_clean=payload.only_clean,
+        include_quarantined=payload.include_quarantined,
+        include_seed=payload.include_seed,
+        include_unauthenticated=payload.include_unauthenticated,
+        include_raw_cli=payload.include_raw_cli,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+    )
+    bound = {**filters.to_dict(), "format": payload.format}
+    issued = ml_ott_store.create_token(
+        purpose="ml_export",
+        created_by=actor,
+        ttl_seconds=payload.ttl_minutes * 60,
+        bound_params=bound,
+    )
+
+    csv_name, zip_name = build_export_filenames(filters)
+    out_file = zip_name if payload.format == "zip" else csv_name
+    defaults = get_deploy_defaults()
+    pub_base = defaults["public_api_base"].rstrip("/")
+    api_base = pub_base if pub_base and pub_base != "http://127.0.0.1:8000" else str(request.base_url).rstrip("/")
+    pull_url = f"{api_base}/api/v1/datasets/export-ml?ott={issued['token']}"
+    curl_cmd = f'!curl -fSL "{pull_url}" -o "{out_file}"'
+
+    insert_audit_log(
+        actor=actor,
+        action="COLAB_PULL_TOKEN_CREATE",
+        target=out_file,
+        summary=f"Menerbitkan OTT Colab 1x pakai ({payload.ttl_minutes} menit) untuk {payload.os_type} ({payload.format}).",
+        details={**bound, "expires_at_utc": issued["expires_at_utc"]},
+        db_path=DB_PATH,
+    )
+    return {
+        "status": "success",
+        "token": issued["token"],
+        "purpose": issued["purpose"],
+        "ttl_minutes": payload.ttl_minutes,
+        "expires_at_utc": issued["expires_at_utc"],
+        "single_use": True,
+        "in_memory_only": True,
+        "output_filename": out_file,
+        "pull_url": pull_url,
+        "curl_command": curl_cmd,
+        "bound_params": bound,
+    }

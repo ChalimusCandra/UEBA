@@ -440,3 +440,21 @@ class AgentDeleteRequest(BaseModel):
 class AgentUserDeleteRequest(BaseModel):
     confirm_user_id: str = Field(..., min_length=1, max_length=64)
     purge_history: bool = Field(default=False)
+
+
+class RawBackupTicketRequest(BaseModel):
+    rel_path: str = Field(..., min_length=1, max_length=256)
+
+
+class ColabPullTokenRequest(BaseModel):
+    os_type: Literal["linux", "windows_v3", "windows"] = Field(default="linux")
+    agent_id: Optional[str] = Field(default=None, max_length=64)
+    only_clean: bool = Field(default=False)
+    include_quarantined: bool = Field(default=True)
+    include_seed: bool = Field(default=False)
+    include_unauthenticated: bool = Field(default=False)
+    include_raw_cli: bool = Field(default=False)
+    start_date: Optional[str] = Field(default=None, max_length=64)
+    end_date: Optional[str] = Field(default=None, max_length=64)
+    format: Literal["csv", "zip"] = Field(default="zip")
+    ttl_minutes: int = Field(default=10, ge=1, le=30)
