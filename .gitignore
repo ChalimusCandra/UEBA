@@ -14,6 +14,10 @@ __pycache__/
 .venv/
 venv/
 
+# Dataset offline & artefak dry-run sementara (Prioritas 1)
+datasets/offline_v3/
+artifacts/offline_dryrun/
+
 # Berkas sementara / sistem
 collector/collector_state.json
 collector/reset_signal.json

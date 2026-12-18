@@ -879,6 +879,22 @@ def _is_benign_win_eid11_noise(proc_name: str, target_val: str) -> bool:
     return False
 
 
+_BROWSER_INTERNAL_HELPER_FLAGS = (
+    "--type=utility",
+    "--type=crashpad-handler",
+    "--type=renderer",
+    "--type=gpu-process",
+)
+
+
+def _is_browser_internal_helper(proc_name: str, cmd_line: str) -> bool:
+    """Menyaring subproses internal helper Chromium/Edge agar tidak memenuhi sample_command_lines."""
+    if proc_name not in {"msedge.exe", "chrome.exe"}:
+        return False
+    low = str(cmd_line or "").lower()
+    return any(flag in low for flag in _BROWSER_INTERNAL_HELPER_FLAGS)
+
+
 @dataclass
 class WindowBucket:
     """Akumulator telemetri 1 jam untuk 1 entitas `(agent_id, os_type, user_id, window_start)`."""
@@ -1913,7 +1929,8 @@ class CrossOSCollector:
                 if is_suspicious_lineage
                 else cmd_line
             )
-            bucket.add_command_sample(sample_line, self.scrubbers, priority=is_priority)
+            if is_suspicious_lineage or not _is_browser_internal_helper(proc_name, cmd_line):
+                bucket.add_command_sample(sample_line, self.scrubbers, priority=is_priority)
             return
 
         if eid == "3":
@@ -2006,7 +2023,7 @@ class CrossOSCollector:
             target_val = str(ev.get("targetFilename") or ev.get("queryName") or "").strip()
             if target_val and not any(ig in target_val.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
                 bucket.add_unique(bucket.targets, target_val)
-            if cmd_line:
+            if cmd_line and not _is_browser_internal_helper(proc_name, cmd_line):
                 bucket.add_command_sample(cmd_line, self.scrubbers, priority=False)
 
     def ingest_line(self, raw_line: str) -> bool:
