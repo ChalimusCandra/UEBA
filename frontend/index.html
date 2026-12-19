@@ -1171,10 +1171,15 @@
           <div class="panel">
             <div class="panel-head flex-wrap">
               <div>
-                <div class="panel-title">Konfigurasi Simulasi Payload</div>
-                <div class="panel-sub mt-0.5">Pilih preset baseline pengguna atau skenario serangan, lalu sesuaikan fitur untuk menguji respons 3 model secara langsung.</div>
+                <div class="panel-title">Konfigurasi Simulasi Payload (Multi-Skema 16F &amp; 18F)</div>
+                <div class="panel-sub mt-0.5">Uji respons model pada Windows v2.5 (16F), Windows v3.0 (18F), dan Linux v3.0 (18F) secara terisolasi pada sandbox <span class="mono font-semibold text-slate-700">WIN-SIM-VM01</span>.</div>
               </div>
               <div class="w-full sm:w-auto flex flex-wrap items-center gap-2">
+                <select id="sim-schema-mode" class="field w-full sm:w-auto" title="Pilih skema fitur &amp; OS target simulasi">
+                  <option value="windows_v25_16f">Windows v2.5 (16 Fitur · Live ML)</option>
+                  <option value="windows_v3_18f">Windows v3.0 (18 Fitur · Opsi W-1)</option>
+                  <option value="linux_18f">Linux v3.0 (18 Fitur · Opsi W-1)</option>
+                </select>
                 <select id="preset-user-baseline" class="field w-full sm:w-auto" title="Muat baseline normal akun">
                   <option value="">Pilih Baseline Pengguna...</option>
                   <option value="user_01">user_01 · General_Staff (SOP, Calc, MSPaint)</option>
@@ -1187,15 +1192,21 @@
             </div>
 
             <div class="p-4 sm:p-6 lg:p-7 space-y-6">
+              <!-- Identitas & Sandbox Isolasi -->
+              <div id="sim-sandbox-notice" class="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                <span><strong class="text-slate-800">Sandbox Terisolasi:</strong> Evaluasi dikirim dengan <span class="mono text-blue-700 font-semibold">agent_id=WIN-SIM-VM01</span> sehingga tidak mencemari data panen 14 hari <span class="mono">LIN-AZURE-01</span> maupun <span class="mono">WIN-NEW-03</span>.</span>
+                <span id="sim-schema-badge" class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700">os_type=windows · feature_schema=v2.5_16f</span>
+              </div>
+
               <!-- Preset Skenario Cepat -->
               <div class="flex flex-wrap items-center gap-2.5">
                 <span class="text-xs font-semibold text-slate-500 mr-1">Preset cepat:</span>
                 <button data-preset="normal" class="preset-btn btn btn-sm">Normal (General)</button>
                 <button data-preset="normal_priv" class="preset-btn btn btn-sm">Normal (Admin)</button>
-                <button data-preset="benign_drift" class="preset-btn btn btn-sm border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100" title="Uji Opsi 1 (Impact-Aware Benign Guard)">Opsi 1 · Benign Guard</button>
+                <button data-preset="benign_drift" class="preset-btn btn btn-sm border-emerald-300 text-emerald-700 bg-emerald-50 hover:bg-emerald-100" title="Uji Opsi 1 (Impact-Aware Benign Guard) / Kontrol Negatif C-Benign">Opsi 1 · Benign Guard</button>
                 <button data-preset="scen_a" class="preset-btn btn btn-sm">Skenario A</button>
                 <button data-preset="scen_b" class="preset-btn btn btn-sm">Skenario B</button>
-                <button data-preset="scen_c" class="preset-btn btn btn-sm">Skenario C (4625)</button>
+                <button data-preset="scen_c" class="preset-btn btn btn-sm">Skenario C</button>
                 <button data-preset="scen_d" class="preset-btn btn btn-sm">Skenario D (Zero-Day)</button>
               </div>
 
@@ -1236,9 +1247,9 @@
                 </label>
               </div>
 
-              <!-- 16 Fitur Input -->
+              <!-- Vektor Fitur Dinamis (16F / 18F) -->
               <div class="space-y-3 pt-1">
-                <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Vektor 16 Fitur Perilaku (Rasio dihitung otomatis)</div>
+                <div id="features-schema-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500">Vektor 16 Fitur Perilaku (Rasio dihitung otomatis)</div>
                 <div id="features-form-grid" class="grid grid-cols-2 md:grid-cols-4 gap-4"></div>
               </div>
 
@@ -1309,6 +1320,59 @@
                   <summary class="px-5 py-3 text-xs font-medium text-slate-600 cursor-pointer select-none hover:text-slate-900">Lihat Respons JSON Mentah (POST /api/v1/detect/evaluate)</summary>
                   <pre id="tester-result-json" class="mono text-xs p-5 max-h-[260px] overflow-auto text-slate-700 bg-slate-50 border-t border-slate-200"></pre>
                 </details>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel Panduan & Salin Perintah Atomic Red Team (Read-Only · Zero Remote Exec) -->
+          <div id="sim-atomic-cli-card" class="panel">
+            <div class="panel-head flex-wrap">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="panel-title">Panduan CLI Serangan Atomic Red Team &amp; MITRE ATT&amp;CK</div>
+                  <span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800">READ-ONLY · ZERO REMOTE EXEC</span>
+                </div>
+                <div class="panel-sub mt-1">Salin perintah lokal untuk dijalankan langsung via terminal SSH/PowerShell pada VM agent (<span class="mono">LIN-AZURE-01</span> / <span class="mono">WIN-NEW-03</span>). Eksekusi penuh hanya dilakukan setelah seluruh entitas berstatus <span class="mono font-semibold text-emerald-700">MATURE &ge; 50</span> (pasca-Hari ke-14) dan backup arsip selesai; mode <span class="mono">--dry-run</span> / <span class="mono">-DryRun</span> aman diuji kapan saja.</div>
+              </div>
+              <button type="button" id="btn-copy-atomic-cli" class="btn btn-sm">Salin Perintah VM</button>
+            </div>
+            <div class="p-4 sm:p-6 space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <label class="block"><span class="panel-sub font-medium">Target Lingkungan VM</span>
+                  <select id="atomic-cli-os" class="field w-full mt-1.5">
+                    <option value="linux">Linux Agent (LIN-AZURE-01 · Bash)</option>
+                    <option value="windows_v3">Windows Agent (WIN-NEW-03 · PowerShell Admin)</option>
+                    <option value="kali_linux">Kali Linux Receiver / Attacker (Tailscale)</option>
+                  </select>
+                </label>
+                <label class="block"><span class="panel-sub font-medium">Skenario Atomic</span>
+                  <select id="atomic-cli-scenario" class="field w-full mt-1.5">
+                    <option value="A">Skenario A — PrivEsc / Discovery (Known)</option>
+                    <option value="B">Skenario B — Sensitive File &amp; Archive Staging (Known)</option>
+                    <option value="C">Skenario C — Brute Force + Off-Hours Logon (Known)</option>
+                    <option value="C-benign">Skenario C-Benign — Lembur Sah (Negative Control)</option>
+                    <option value="D">Skenario D — Multi-Stage Kill-Chain (Zero-Day 100%)</option>
+                    <option value="poisoning">Uji Poisoning — Sanitization Gate (LIN-NEW-02 Hari ke-2)</option>
+                  </select>
+                </label>
+                <label class="block"><span class="panel-sub font-medium">Akun / Parameter Target</span>
+                  <select id="atomic-cli-user" class="field w-full mt-1.5">
+                    <option value="lin_user01">lin_user01 (Linux_Standard_User)</option>
+                    <option value="lin_user02">lin_user02 (Linux_Sudoer_Admin)</option>
+                    <option value="lin_user03">lin_user03 (Linux_Standard_User · Zero-Day)</option>
+                  </select>
+                </label>
+                <label class="flex items-center gap-2.5 pt-6 cursor-pointer select-none">
+                  <input type="checkbox" id="atomic-cli-dryrun" checked class="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                  <span class="text-xs font-medium text-slate-700">Aktifkan mode aman (<span class="mono">--dry-run / -DryRun</span>)</span>
+                </label>
+              </div>
+              <div class="rounded-xl border border-slate-200 bg-slate-900 text-slate-100 p-4 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span id="sim-atomic-cli-meta" class="mono">expected_mitre: ["T1548.003","T1087.001","T1046"] · split_role: test_known</span>
+                  <span class="mono text-emerald-400">Zero Label Leakage · Ground Truth -&gt; attack_sessions.jsonl</span>
+                </div>
+                <pre id="sim-atomic-cli-preview" class="mono text-xs whitespace-pre-wrap break-all leading-relaxed text-emerald-300"></pre>
               </div>
             </div>
           </div>
