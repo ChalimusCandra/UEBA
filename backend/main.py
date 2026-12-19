@@ -830,6 +830,7 @@ def create_agent_deploy_token(payload: DeployTokenRequest, request: Request):
             timezone_name=payload.timezone,
             ttl_minutes=payload.ttl_minutes,
             public_api_base=inferred_base,
+            include_sysmon=payload.include_sysmon,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -883,18 +884,41 @@ def download_bootstrap_by_ott(token: str):
     )
 
 
+@app.get("/api/v1/agents/sysmon-config")
+def get_sysmon_config_xml():
+    """
+    Menyajikan konfigurasi Sysmon ringan resmi (sysmon_ueba_v3.xml) secara read-only
+    untuk opsi Auto-Sysmon pada bootstrap Windows. Tidak memuat rahasia apa pun.
+    """
+    xml_path = SYSTEM_ROOT / "infra" / "windows_agent" / "sysmon_ueba_v3.xml"
+    if not xml_path.exists():
+        raise HTTPException(status_code=404, detail="Berkas konfigurasi sysmon_ueba_v3.xml tidak ditemukan.")
+    return PlainTextResponse(
+        content=xml_path.read_text(encoding="utf-8"),
+        media_type="application/xml; charset=utf-8",
+        headers={
+            "Content-Disposition": 'inline; filename="sysmon_ueba_v3.xml"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+        },
+    )
+
+
 @app.get("/api/v1/agents/deploy-script", dependencies=[Depends(verify_deploy_key)])
 def get_deploy_script_authenticated(
+    request: Request,
     os_type: Literal["linux", "windows"] = Query(default="linux"),
     agent_name: str = Query(default="LIN-NEW-02"),
     network_mode: Literal["tailscale", "public"] = Query(default="tailscale"),
     manager_ip: Optional[str] = Query(default=None),
     group_name: Optional[str] = Query(default=None),
     timezone_name: str = Query(default="Asia/Makassar"),
+    include_sysmon: bool = Query(default=False),
 ):
     """Mengambil pratinjau skrip bootstrap dan tautan paket resmi Wazuh untuk integrasi API/Postman."""
     grp = group_name if isinstance(group_name, str) and group_name.strip() else ("linux-group" if os_type == "linux" else "windows-group")
     tz_clean = timezone_name if isinstance(timezone_name, str) and timezone_name.strip() else "Asia/Makassar"
+    use_sysmon = bool(include_sysmon) if os_type == "windows" else False
+    sysmon_cfg_url = f"{str(request.base_url).rstrip('/')}/api/v1/agents/sysmon-config" if use_sysmon else ""
     try:
         mgr, resolved_mode = resolve_manager_host(network_mode=network_mode, manager_ip_override=manager_ip)
         if os_type == "linux":
@@ -912,6 +936,8 @@ def get_deploy_script_authenticated(
                 manager_ip=mgr,
                 group_name=grp,
                 authd_pass="",
+                include_sysmon=use_sysmon,
+                sysmon_config_url=sysmon_cfg_url,
             )
             filename = "install_windows_agent.ps1"
     except ValueError as exc:
@@ -925,6 +951,7 @@ def get_deploy_script_authenticated(
         "manager_ip": mgr,
         "group_name": grp,
         "timezone": tz_clean,
+        "include_sysmon": use_sysmon,
         "filename": filename,
         "official_packages": OFFICIAL_WAZUH_PACKAGES,
         "script": script_text,

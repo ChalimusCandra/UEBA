@@ -293,6 +293,10 @@ class DeployTokenRequest(BaseModel):
         default="tailscale",
         description="Jalur koneksi agent ke Wazuh Manager: 'tailscale' (internal/Azure) atau 'public' (eksternal/uji dosen)",
     )
+    include_sysmon: bool = Field(
+        default=False,
+        description="Khusus Windows: aktifkan instalasi/pembaruan otomatis Sysmon resmi Microsoft + sysmon_ueba_v3.xml",
+    )
     manager_ip: Optional[str] = Field(default=None, max_length=128)
     group_name: Optional[str] = Field(default=None, max_length=64)
     timezone: str = Field(default="Asia/Makassar", max_length=64)

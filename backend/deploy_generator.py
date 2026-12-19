@@ -22,11 +22,13 @@ SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,64}$")
 SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.:_-]{3,128}$")
 SAFE_TZ_RE = re.compile(r"^[A-Za-z0-9/_+-]{2,64}$")
 SAFE_AGENT_KEY_RE = re.compile(r"^[A-Za-z0-9+/=]{16,512}$")
+SAFE_URL_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
 
 OFFICIAL_WAZUH_PACKAGES = {
     "linux_deb": "https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/",
     "linux_rpm": "https://packages.wazuh.com/4.x/yum/",
     "windows_msi": "https://packages.wazuh.com/4.x/windows/wazuh-agent-4.9.2-1.msi",
+    "sysmon_zip": "https://download.sysinternals.com/files/Sysmon.zip",
     "docs_url": "https://documentation.wazuh.com/current/installation-guide/wazuh-agent/index.html",
 }
 
@@ -148,32 +150,49 @@ if command -v timedatectl >/dev/null 2>&1; then
   timedatectl set-timezone "{safe_tz}" || true
 fi
 
-echo "[3/6] Memasang auditd, openssh-server, & dependensi resmi Wazuh..."
+echo "[3/6] Memasang auditd, rsyslog, & dependensi resmi Wazuh..."
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update -y
-  DEBIAN_FRONTEND=noninteractive apt-get install -y auditd audispd-plugins curl gnupg apt-transport-https
+  DEBIAN_FRONTEND=noninteractive apt-get install -y auditd audispd-plugins rsyslog curl gnupg apt-transport-https
 elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   PKG_MGR=$(command -v dnf || command -v yum)
-  "${{PKG_MGR}}" install -y audit curl
+  "${{PKG_MGR}}" install -y audit rsyslog curl
 fi
 
-echo "[4/6] Menerapkan aturan auditd terfilter UID manusia (auid>=1000) & file watch..."
+echo "[4/6] Menerapkan aturan auditd bebas noise (/etc/audit/rules.d/ueba.rules)..."
 mkdir -p /etc/audit/rules.d
-cat <<'AUDIT_EOF' > /etc/audit/rules.d/99-ueba-linux.rules
+rm -f /etc/audit/rules.d/99-ueba-linux.rules
+cat <<'AUDIT_EOF' > /etc/audit/rules.d/ueba.rules
 -D
 -b 8192
--a always,exit -F arch=b64 -S execve -F auid>=1000 -F auid!=4294967295 -k ueba_exec
--a always,exit -F arch=b32 -S execve -F auid>=1000 -F auid!=4294967295 -k ueba_exec
--w /etc/shadow -p rwxa -k ueba_sensitive_file
--w /etc/gshadow -p rwxa -k ueba_sensitive_file
--w /etc/sudoers -p rwxa -k ueba_sensitive_file
--w /etc/sudoers.d/ -p rwxa -k ueba_sensitive_file
--w /etc/crontab -p wa -k ueba_cron_persist
--w /etc/cron.d/ -p wa -k ueba_cron_persist
--w /var/spool/cron/crontabs/ -p wa -k ueba_cron_persist
+-f 1
+
+# 1. Eksekusi perintah sesi user manusia nyata (auid>=1000, bebas noise daemon root)
+-a always,exit -F arch=b64 -S execve,execveat -F auid>=1000 -F auid!=4294967295 -k ueba_exec
+-a always,exit -F arch=b32 -S execve,execveat -F auid>=1000 -F auid!=4294967295 -k ueba_exec
+
+# 2. Akses berkas kredensial sensitif oleh sesi user (bebas noise daemon OS)
+-a always,exit -F path=/etc/shadow -F perm=rwa -F auid>=1000 -F auid!=4294967295 -k ueba_sensitive
+-a always,exit -F path=/etc/gshadow -F perm=rwa -F auid>=1000 -F auid!=4294967295 -k ueba_sensitive
+-a always,exit -F path=/etc/sudoers -F perm=rwa -F auid>=1000 -F auid!=4294967295 -k ueba_sensitive
+-a always,exit -F dir=/etc/sudoers.d -F perm=rwa -F auid>=1000 -F auid!=4294967295 -k ueba_sensitive
+
+# 3. Persistence & modifikasi akun/SSH
+-a always,exit -F path=/etc/crontab -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+-a always,exit -F dir=/etc/cron.d -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+-a always,exit -F dir=/var/spool/cron -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+-a always,exit -F dir=/etc/systemd/system -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+-a always,exit -F path=/etc/passwd -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+-a always,exit -F path=/etc/group -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+-a always,exit -F path=/etc/ssh/sshd_config -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist
+
+# 4. Eksekusi langsung dari direktori sementara (HANYA perm=x agar bebas noise write/read)
+-a always,exit -F dir=/tmp -F perm=x -F auid>=1000 -F auid!=4294967295 -k ueba_temp_exec
+-a always,exit -F dir=/var/tmp -F perm=x -F auid>=1000 -F auid!=4294967295 -k ueba_temp_exec
+-a always,exit -F dir=/dev/shm -F perm=x -F auid>=1000 -F auid!=4294967295 -k ueba_temp_exec
 AUDIT_EOF
 augenrules --load || service auditd restart || true
-systemctl enable --now auditd || true
+systemctl enable --now auditd rsyslog || true
 
 echo "[5/6] Memasang paket resmi Wazuh Agent 4.x -> {safe_mgr}..."
 export WAZUH_MANAGER="{safe_mgr}"
@@ -220,24 +239,82 @@ echo "[OK] Agent '{safe_agent}' aktif dan terdaftar ke Wazuh Manager {safe_mgr} 
 """
 
 
+def render_linux_uninstall_command() -> str:
+    """Perintah Clean Uninstall untuk mencopot bersih wazuh-agent dan aturan auditd UEBA di Linux."""
+    return (
+        "sudo systemctl disable --now wazuh-agent || true; "
+        "if command -v apt-get >/dev/null 2>&1; then sudo apt-get purge -y wazuh-agent; "
+        "elif command -v dnf >/dev/null 2>&1; then sudo dnf remove -y wazuh-agent; "
+        "elif command -v yum >/dev/null 2>&1; then sudo yum remove -y wazuh-agent; fi; "
+        "sudo rm -f /etc/audit/rules.d/ueba.rules /etc/audit/rules.d/99-ueba-linux.rules; "
+        "sudo augenrules --load || true"
+    )
+
+
+def render_windows_uninstall_command(include_sysmon: bool = False) -> str:
+    """Perintah Clean Uninstall PowerShell (Run as Administrator) untuk mencopot bersih agent Windows."""
+    sysmon_block = ""
+    if include_sysmon:
+        sysmon_block = (
+            'foreach ($sm in @("C:\\Windows\\Sysmon64.exe", "C:\\Windows\\Sysmon.exe")) { '
+            'if (Test-Path $sm) { Start-Process -FilePath $sm -ArgumentList @("-u", "force") -NoNewWindow -Wait -ErrorAction SilentlyContinue } }; '
+        )
+    return (
+        "Stop-Service -Name WazuhSvc -Force -ErrorAction SilentlyContinue; "
+        '$apps = Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*", '
+        '"HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*" -ErrorAction SilentlyContinue '
+        '| Where-Object { $_.DisplayName -eq "Wazuh Agent" }; '
+        'foreach ($a in $apps) { if ($a.PSChildName -match "^\\{[0-9A-Fa-f-]+\\}$") '
+        '{ Start-Process msiexec.exe -ArgumentList ("/x " + $a.PSChildName + " /qn") -Wait -NoNewWindow } }; '
+        f"{sysmon_block}"
+        'cmd.exe /c "auditpol /set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:disable" | Out-Null; '
+        'cmd.exe /c "auditpol /set /subcategory:{0CCE9248-69AE-11D9-BED3-505054503030} /success:disable" | Out-Null; '
+        'New-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit" '
+        '-Name "ProcessCreationIncludeCmdLine_Enabled" -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue | Out-Null; '
+        'New-ItemProperty -Path "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging" '
+        '-Name "EnableScriptBlockLogging" -PropertyType DWord -Value 0 -Force -ErrorAction SilentlyContinue | Out-Null; '
+        'Write-Host "[OK] Clean Uninstall selesai."'
+    )
+
+
 def render_windows_bootstrap_script(
     agent_name: str,
     manager_ip: str,
     group_name: str = "windows-group",
     authd_pass: str = "",
     agent_key: str = "",
+    include_sysmon: bool = False,
+    sysmon_config_url: str = "",
 ) -> str:
     safe_agent = sanitize_param(agent_name, SAFE_NAME_RE, "agent_name")
     safe_mgr = sanitize_param(manager_ip, SAFE_HOST_RE, "manager_ip")
     safe_grp = sanitize_param(group_name, SAFE_NAME_RE, "group_name")
     safe_key = sanitize_param(agent_key, SAFE_AGENT_KEY_RE, "agent_key") if agent_key else ""
     msi_url = OFFICIAL_WAZUH_PACKAGES["windows_msi"]
+    sysmon_zip_url = OFFICIAL_WAZUH_PACKAGES["sysmon_zip"]
+
+    use_sysmon = bool(include_sysmon)
+    safe_sysmon_cfg_url = ""
+    if use_sysmon:
+        raw_cfg_url = str(sysmon_config_url or "").strip()
+        if not raw_cfg_url:
+            raw_cfg_url = f"{get_deploy_defaults()['public_api_base']}/api/v1/agents/sysmon-config"
+        safe_sysmon_cfg_url = sanitize_param(raw_cfg_url, SAFE_URL_RE, "sysmon_config_url")
+
+    sensor_mode_label = (
+        "Full Sensor (Native auditpol + CmdLine + PS 4104 + Auto-Sysmon Microsoft)"
+        if use_sysmon
+        else "Native Windows Only (auditpol + 4688 CmdLine + PS 4104 · Tanpa Sysmon)"
+    )
+
+    total_steps = 4 + (1 if safe_key else 0) + (1 if use_sysmon else 0)
+    step_num = 3
 
     if safe_key:
         enrollment_header = "Pre-Registered Per-Agent Key (Port 1514 Only — Port 1515 Tetap Tertutup)"
         pass_arg = ""
         key_import_block = f"""
-Write-Host "[3/4] Mengimpor Per-Agent Unique Key (tanpa port 1515)..."
+Write-Host "[{step_num}/{total_steps}] Mengimpor Per-Agent Unique Key (tanpa port 1515)..."
 $keysFile = "C:\\Program Files (x86)\\ossec-agent\\client.keys"
 if (Test-Path $keysFile) {{ Remove-Item -Path $keysFile -Force -ErrorAction SilentlyContinue }}
 $env:OSSEC_ACTION_CONFIRMED = "y"
@@ -250,14 +327,95 @@ try {{
     Remove-Item Env:\\OSSEC_ACTION_CONFIRMED -ErrorAction SilentlyContinue
 }}
 """
-        total_steps = 4
-        step_last = "[4/4]"
+        step_num += 1
     else:
         enrollment_header = "Auto-Enrollment (Port 1515/authd)"
         pass_arg = f' WAZUH_REGISTRATION_PASSWORD="{authd_pass}"' if authd_pass else ""
         key_import_block = ""
-        total_steps = 3
-        step_last = "[3/3]"
+
+    sensor_native_block = f"""
+Write-Host "[{step_num}/{total_steps}] Mengaktifkan sensor native Windows (auditpol GUID, 4688 CmdLine, PS 4104)..."
+$uebaSubcats = @(
+    @{{ Guid = "{{0CCE9215-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable /failure:enable"; Name = "Logon" }},
+    @{{ Guid = "{{0CCE9216-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable";                  Name = "Logoff" }},
+    @{{ Guid = "{{0CCE921B-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable";                  Name = "Special Logon" }},
+    @{{ Guid = "{{0CCE922B-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable";                  Name = "Process Creation" }},
+    @{{ Guid = "{{0CCE9227-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable /failure:enable"; Name = "Other Object Access Events" }},
+    @{{ Guid = "{{0CCE9235-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable /failure:enable"; Name = "User Account Management" }},
+    @{{ Guid = "{{0CCE9237-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable /failure:enable"; Name = "Security Group Management" }},
+    @{{ Guid = "{{0CCE9248-69AE-11D9-BED3-505054503030}}"; Args = "/success:enable";                  Name = "Plug and Play Events" }}
+)
+foreach ($sc in $uebaSubcats) {{
+    $out = cmd.exe /c "auditpol /set /subcategory:$($sc.Guid) $($sc.Args) 2>&1"
+    if ($LASTEXITCODE -ne 0) {{
+        $outFb = cmd.exe /c "auditpol /set /subcategory:`"$($sc.Name)`" $($sc.Args) 2>&1"
+        if ($LASTEXITCODE -ne 0) {{
+            Write-Warning "auditpol gagal pada $($sc.Name): $outFb"
+        }}
+    }}
+}}
+try {{
+    $auditReg = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit"
+    if (-not (Test-Path $auditReg)) {{ New-Item -Path $auditReg -Force | Out-Null }}
+    New-ItemProperty -Path $auditReg -Name "ProcessCreationIncludeCmdLine_Enabled" -PropertyType DWord -Value 1 -Force | Out-Null
+
+    $psSbReg = "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging"
+    if (-not (Test-Path $psSbReg)) {{ New-Item -Path $psSbReg -Force | Out-Null }}
+    New-ItemProperty -Path $psSbReg -Name "EnableScriptBlockLogging" -PropertyType DWord -Value 1 -Force | Out-Null
+    New-ItemProperty -Path $psSbReg -Name "EnableScriptBlockInvocationLogging" -PropertyType DWord -Value 0 -Force | Out-Null
+    Write-Host "  [OK] Sensor native Windows (4688+CmdLine, 4104, 6416) aktif."
+}} catch {{
+    Write-Warning "Sebagian pengaturan Registry audit gagal diterapkan: $_"
+}}
+"""
+    step_num += 1
+
+    sysmon_block = ""
+    if use_sysmon:
+        sysmon_block = f"""
+Write-Host "[{step_num}/{total_steps}] Memasang/memperbarui Sysmon resmi Microsoft + sysmon_ueba_v3.xml..."
+$smTmp = Join-Path $env:TEMP "ueba-sysmon-setup"
+try {{
+    if (Test-Path $smTmp) {{ Remove-Item -Path $smTmp -Recurse -Force -ErrorAction SilentlyContinue }}
+    New-Item -Path $smTmp -ItemType Directory -Force | Out-Null
+    $smZip = Join-Path $smTmp "Sysmon.zip"
+    $smXml = Join-Path $smTmp "sysmon_ueba_v3.xml"
+
+    Invoke-WebRequest -Uri "{sysmon_zip_url}" -OutFile $smZip -UseBasicParsing
+    Expand-Archive -Path $smZip -DestinationPath $smTmp -Force
+
+    $smBinName = if ([Environment]::Is64BitOperatingSystem) {{ "Sysmon64.exe" }} else {{ "Sysmon.exe" }}
+    $smExe = Join-Path $smTmp $smBinName
+    if (-not (Test-Path $smExe)) {{ throw "Biner $smBinName tidak ditemukan di dalam Sysmon.zip." }}
+
+    $smSig = Get-AuthenticodeSignature -FilePath $smExe
+    if ($smSig.Status -ne "Valid" -or -not ($smSig.SignerCertificate.Subject -match "Microsoft Corporation")) {{
+        throw "Verifikasi tanda tangan digital Microsoft Sysmon gagal (Status=$($smSig.Status)). Instalasi Sysmon dibatalkan."
+    }}
+
+    Invoke-WebRequest -Uri "{safe_sysmon_cfg_url}" -OutFile $smXml -UseBasicParsing
+    $null = [xml](Get-Content -Path $smXml -Raw)
+
+    $existingSm = Get-Service -Name "Sysmon64", "Sysmon" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($existingSm) {{
+        Write-Host "  [*] Sysmon sudah terpasang ($($existingSm.Name)); memperbarui konfigurasi..."
+        $smProc = Start-Process -FilePath $smExe -ArgumentList @("-accepteula", "-c", $smXml) -NoNewWindow -Wait -PassThru
+    }} else {{
+        $smProc = Start-Process -FilePath $smExe -ArgumentList @("-accepteula", "-i", $smXml) -NoNewWindow -Wait -PassThru
+    }}
+    if ($smProc.ExitCode -ne 0) {{
+        throw "$smBinName keluar dengan ExitCode $($smProc.ExitCode)."
+    }}
+    Write-Host "  [OK] Sysmon terverifikasi Microsoft & aktif dengan sysmon_ueba_v3.xml."
+}} catch {{
+    Write-Warning "Auto-Sysmon dilewati karena kendala: $_. Sensor native Windows (4688+4104+6416) tetap aktif."
+}} finally {{
+    if (Test-Path $smTmp) {{ Remove-Item -Path $smTmp -Recurse -Force -ErrorAction SilentlyContinue }}
+}}
+"""
+        step_num += 1
+
+    step_last = f"[{total_steps}/{total_steps}]"
 
     return f"""# ==============================================================================
 # UEBA Sentinel v3.0 — Guided Bootstrap Installer (Windows Agent PowerShell)
@@ -265,6 +423,7 @@ try {{
 # Manager IP  : {safe_mgr}
 # OS Group    : {safe_grp}
 # Enrollment  : {enrollment_header}
+# Sensor Mode : {sensor_mode_label}
 # Security    : remote_commands=0 (RCE Disabled per Scope Lock v3.0)
 # ==============================================================================
 $ErrorActionPreference = "Stop"
@@ -293,7 +452,7 @@ if (Test-Path $ossecConf) {{
         [System.IO.File]::WriteAllText($ossecConf, $updatedConf, (New-Object System.Text.UTF8Encoding($false)))
     }}
 }}
-{key_import_block}
+{key_import_block}{sensor_native_block}{sysmon_block}
 Write-Host "{step_last} Menonaktifkan remote_commands=0 & memulai layanan WazuhSvc..."
 $optPath = "C:\\Program Files (x86)\\ossec-agent\\local_internal_options.conf"
 @"
@@ -302,7 +461,7 @@ wazuh_command.remote_commands=0
 "@ | Set-Content -Path $optPath -Encoding ASCII
 
 Start-Service -Name WazuhSvc
-Write-Host "[OK] Windows Agent '{safe_agent}' berhasil dipasang dan aktif."
+Write-Host "[OK] Windows Agent '{safe_agent}' aktif ({sensor_mode_label})."
 """
 
 
@@ -329,6 +488,7 @@ class OneTimeDeployTokenStore:
         timezone_name: str = "Asia/Makassar",
         ttl_minutes: int = 15,
         public_api_base: Optional[str] = None,
+        include_sysmon: bool = False,
     ) -> Dict[str, Any]:
         defaults = get_deploy_defaults()
         os_clean = "linux" if str(os_type).strip().lower() == "linux" else "windows"
@@ -348,6 +508,8 @@ class OneTimeDeployTokenStore:
         exp_iso = datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat()
         api_base = (public_api_base or defaults["public_api_base"]).rstrip("/")
         bootstrap_url = f"{api_base}/api/v1/agents/bootstrap/{token}"
+        use_sysmon = bool(include_sysmon) if os_clean == "windows" else False
+        sysmon_config_url = f"{api_base}/api/v1/agents/sysmon-config" if os_clean == "windows" else ""
 
         record = {
             "token": token,
@@ -357,6 +519,8 @@ class OneTimeDeployTokenStore:
             "network_mode": resolved_mode,
             "group_name": safe_grp,
             "timezone": safe_tz,
+            "include_sysmon": use_sysmon,
+            "sysmon_config_url": sysmon_config_url,
             "created_at_ts": now_ts,
             "expires_at_ts": exp_ts,
             "expires_at_utc": exp_iso,
@@ -374,10 +538,14 @@ class OneTimeDeployTokenStore:
             cli_primary = f'curl -sSL "{bootstrap_url}" | sudo bash'
             cli_alt = f'wget -qO- "{bootstrap_url}" | sudo bash'
             filename = f"install_{safe_agent.lower()}_linux.sh"
+            sensor_mode = "linux_auditd"
+            uninstall_command = render_linux_uninstall_command()
         else:
             cli_primary = f'irm "{bootstrap_url}" | iex'
             cli_alt = f'Invoke-WebRequest -Uri "{bootstrap_url}" -OutFile install_windows_agent.ps1; .\\install_windows_agent.ps1'
             filename = f"install_{safe_agent.lower()}_windows.ps1"
+            sensor_mode = "windows_full_sysmon" if use_sysmon else "windows_native"
+            uninstall_command = render_windows_uninstall_command(include_sysmon=use_sysmon)
 
         return {
             "token": token,
@@ -387,6 +555,9 @@ class OneTimeDeployTokenStore:
             "network_mode": resolved_mode,
             "group_name": safe_grp,
             "timezone": safe_tz,
+            "include_sysmon": use_sysmon,
+            "sensor_mode": sensor_mode,
+            "sysmon_config_url": sysmon_config_url or None,
             "ttl_minutes": ttl_clamped,
             "expires_at_utc": exp_iso,
             "single_use": True,
@@ -394,6 +565,7 @@ class OneTimeDeployTokenStore:
             "filename": filename,
             "cli_command": cli_primary,
             "cli_command_alt": cli_alt,
+            "uninstall_command": uninstall_command,
             "official_packages": OFFICIAL_WAZUH_PACKAGES,
             "script_preview": script_preview,
         }
@@ -421,6 +593,8 @@ class OneTimeDeployTokenStore:
             group_name=record["group_name"],
             authd_pass=authd_pass,
             agent_key=resolved_key,
+            include_sysmon=bool(record.get("include_sysmon", False)),
+            sysmon_config_url=str(record.get("sysmon_config_url") or ""),
         )
 
     def consume_token(

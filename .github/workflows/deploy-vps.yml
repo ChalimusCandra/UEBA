@@ -11,6 +11,7 @@ on:
       - "datasets/baseline_normal_windows.csv"
       - "infra/collector/**"
       - "infra/wazuh_manager/**"
+      - "infra/windows_agent/sysmon_ueba_v3.xml"
       - ".github/workflows/deploy-vps.yml"
   workflow_dispatch:
 

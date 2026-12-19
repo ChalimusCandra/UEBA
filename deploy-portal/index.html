@@ -328,7 +328,7 @@
                 <span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 font-medium shrink-0">install_linux_agent.sh</span>
               </div>
               <p class="text-xs text-slate-600 mt-3.5 leading-relaxed">
-                Otomatis menyiapkan Swapfile 2 GB (RAM &le; 1.5 GB), menyelaraskan zona waktu, memasang aturan <span class="mono text-slate-800 font-medium">auditd (auid&ge;1000)</span>, paket resmi Wazuh 4.x, serta mengunci <span class="mono text-slate-800 font-medium">remote_commands=0</span>.
+                Otomatis menyiapkan Swapfile 2 GB (RAM &le; 1.5 GB), menyelaraskan zona waktu, memasang <span class="mono text-slate-800 font-medium">rsyslog</span> + aturan <span class="mono text-slate-800 font-medium">auditd (ueba.rules · auid&ge;1000)</span>, paket resmi Wazuh 4.x, serta mengunci <span class="mono text-slate-800 font-medium">remote_commands=0</span>.
               </p>
             </button>
 
@@ -351,7 +351,7 @@
                 <span class="mono text-[11px] px-2.5 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600 font-medium shrink-0">install_windows_agent.ps1</span>
               </div>
               <p class="text-xs text-slate-600 mt-3.5 leading-relaxed">
-                Mengunduh installer resmi Wazuh <span class="mono text-slate-800 font-medium">.msi</span>, mendaftarkan ke grup <span class="mono text-slate-800 font-medium">windows-group</span>, menonaktifkan RCE (<span class="mono text-slate-800 font-medium">remote_commands=0</span>), dan mengaktifkan layanan <span class="mono text-slate-800 font-medium">WazuhSvc</span>.
+                Memasang Wazuh <span class="mono text-slate-800 font-medium">.msi</span>, otomatis mengaktifkan <span class="mono text-slate-800 font-medium">auditpol + 4688 CmdLine + PS 4104</span> (tanpa Sysmon manual), opsi Auto-Sysmon Microsoft, serta mengunci <span class="mono text-slate-800 font-medium">remote_commands=0</span>.
               </p>
             </button>
           </div>
@@ -380,6 +380,24 @@
                 Untuk laptop penguji atau perangkat eksternal tanpa Tailscale (tetap terenkripsi AES langsung ke IP Publik VPS).
               </p>
             </button>
+          </div>
+        </div>
+
+        <!-- OPSI SENSOR WINDOWS (NATIVE DEFAULT VS AUTO-SYSMON) -->
+        <div id="dep-windows-sensor-box" class="hidden rounded-2xl bg-slate-50 border border-slate-200 p-5 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <label class="flex items-start gap-3 cursor-pointer select-none flex-1 min-w-[260px]">
+              <input id="dep-include-sysmon" type="checkbox" class="mt-1 h-4 w-4 rounded border-slate-300 accent-blue-600 cursor-pointer" />
+              <span class="space-y-1">
+                <span class="block text-sm font-semibold text-slate-900">Aktifkan Sensor Penuh (+ Auto-Sysmon Microsoft)</span>
+                <span class="block text-xs text-slate-600 leading-relaxed">
+                  <strong>Default (tidak dicentang · Mode Native):</strong> otomatis menyalakan <span class="mono text-slate-800">auditpol</span>, <span class="mono text-slate-800">4688+CmdLine</span>, <span class="mono text-slate-800">PS 4104</span>, dan <span class="mono text-slate-800">USB 6416</span> tanpa driver pihak ketiga (cocok untuk laptop pribadi &amp; perangkat uji dosen).
+                  <br />
+                  <strong>Dicentang (Mode Full Sensor):</strong> ikut mengunduh <span class="mono text-slate-800">Sysmon.zip</span> resmi Microsoft (diverifikasi tanda tangan digital) + <span class="mono text-slate-800">sysmon_ueba_v3.xml</span> untuk cakupan penuh 18 fitur (<span class="mono text-slate-800">EID 1/3/11/13/15/22</span> + SHA-256).
+                </span>
+              </span>
+            </label>
+            <span id="dep-win-sensor-badge" class="badge badge-ok shrink-0">Native Only</span>
           </div>
         </div>
 
@@ -449,6 +467,17 @@
           <details class="rounded-xl border border-slate-200 bg-white overflow-hidden">
             <summary class="px-4 py-3 text-xs font-medium text-slate-600 cursor-pointer select-none hover:text-slate-900">Pratinjau Isi Skrip Bootstrap (tanpa membakar OTT)</summary>
             <pre id="dep-script-preview" class="mono text-xs p-4 max-h-[320px] overflow-auto text-slate-700 bg-slate-50 border-t border-slate-200 leading-relaxed"></pre>
+          </details>
+
+          <details class="rounded-xl border border-amber-200 bg-amber-50/40 overflow-hidden">
+            <summary class="px-4 py-3 text-xs font-medium text-amber-800 cursor-pointer select-none hover:text-amber-950">Perintah Clean Uninstall (untuk mencopot bersih pasca-uji)</summary>
+            <div class="p-4 border-t border-amber-200/70 space-y-2.5 bg-white">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-slate-600">Jalankan sebagai Administrator/sudo untuk mengembalikan endpoint seperti semula:</span>
+                <button id="btn-copy-uninstall" type="button" class="btn btn-sm shrink-0">Salin Uninstall</button>
+              </div>
+              <pre id="dep-uninstall-cmd" class="mono text-xs p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-800 overflow-x-auto leading-relaxed">--</pre>
+            </div>
           </details>
         </div>
       </div>
@@ -560,7 +589,7 @@
 
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
-  <script src="./config.js?v=3.4.1-os-logos"></script>
-  <script src="./app.js?v=3.4.1-os-logos"></script>
+  <script src="./config.js?v=3.4.2-auto-sensors"></script>
+  <script src="./app.js?v=3.4.2-auto-sensors"></script>
 </body>
 </html>

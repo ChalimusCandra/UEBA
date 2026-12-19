@@ -139,12 +139,23 @@ async function checkApiHealth() {
   }
 }
 
+function syncWindowsSensorBadge() {
+  const checked = Boolean(document.getElementById("dep-include-sysmon")?.checked);
+  const badge = document.getElementById("dep-win-sensor-badge");
+  if (!badge) return;
+  badge.className = checked ? "badge badge-info shrink-0" : "badge badge-ok shrink-0";
+  badge.textContent = checked ? "Full (+ Auto-Sysmon)" : "Native Only";
+}
+
 function selectDeployOs(osType) {
   selectedDeployOs = osType === "windows" ? "windows" : "linux";
   document.querySelectorAll(".deploy-os-card").forEach(card => {
     const active = card.getAttribute("data-deploy-os") === selectedDeployOs;
     card.classList.toggle("active-blue", active);
   });
+  const winBox = document.getElementById("dep-windows-sensor-box");
+  if (winBox) winBox.classList.toggle("hidden", selectedDeployOs !== "windows");
+  syncWindowsSensorBadge();
   const grpEl = document.getElementById("dep-group-name");
   const nameEl = document.getElementById("dep-agent-name");
   if (grpEl) grpEl.value = selectedDeployOs === "linux" ? "linux-group" : "windows-group";
@@ -206,10 +217,12 @@ async function generateOttBundle() {
   const publicRoot = apiBase.replace(/\/api\/v1$/, "");
   try {
     const customOverride = (document.getElementById("dep-manager-ip")?.value || "").trim();
+    const includeSysmon = selectedDeployOs === "windows" && Boolean(document.getElementById("dep-include-sysmon")?.checked);
     const payload = {
       agent_name: (document.getElementById("dep-agent-name")?.value || "LIN-NEW-02").trim(),
       os_type: selectedDeployOs,
       network_mode: selectedNetworkMode,
+      include_sysmon: includeSysmon,
       manager_ip: customOverride || null,
       group_name: (document.getElementById("dep-group-name")?.value || "").trim() || null,
       timezone: (document.getElementById("dep-timezone")?.value || "Asia/Makassar").trim(),
@@ -236,11 +249,17 @@ async function generateOttBundle() {
     latestBundle = data;
     document.getElementById("deploy-output-box").classList.remove("hidden");
     const modeLabel = (data.network_mode || selectedNetworkMode).toUpperCase();
+    const sensorLabel =
+      data.sensor_mode === "windows_full_sysmon" ? "Full Sensor (+ Auto-Sysmon)" :
+      data.sensor_mode === "windows_native" ? "Native Only (4688+CmdLine, 4104, 6416)" :
+      "Linux auditd (ueba.rules)";
     document.getElementById("dep-ott-meta").textContent =
-      `Agent: ${data.agent_name} (${data.os_type.toUpperCase()}) · Jalur: ${modeLabel} (${data.manager_ip}) · Group: ${data.group_name} · Berlaku s/d ${data.expires_at_utc} (Single-Use)`;
+      `Agent: ${data.agent_name} (${data.os_type.toUpperCase()}) · Sensor: ${sensorLabel} · Jalur: ${modeLabel} (${data.manager_ip}) · Group: ${data.group_name} · Berlaku s/d ${data.expires_at_utc} (Single-Use)`;
     document.getElementById("dep-cli-primary").textContent = data.cli_command;
     document.getElementById("dep-cli-alt").textContent = data.cli_command_alt;
     document.getElementById("dep-script-preview").textContent = data.script_preview;
+    const uninstEl = document.getElementById("dep-uninstall-cmd");
+    if (uninstEl) uninstEl.textContent = data.uninstall_command || "--";
 
     showToast(`OTT siap untuk ${data.agent_name} via ${modeLabel} (${data.manager_ip}).`, "success");
     await checkApiHealth();
@@ -323,9 +342,20 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.querySelectorAll(".deploy-net-card").forEach(card => {
     card.addEventListener("click", () => selectNetworkMode(card.getAttribute("data-network-mode")));
   });
+  document.getElementById("dep-include-sysmon")?.addEventListener("change", syncWindowsSensorBadge);
   selectDeployOs(selectedDeployOs);
   selectNetworkMode("tailscale");
   document.getElementById("btn-generate-ott")?.addEventListener("click", generateOttBundle);
+
+  document.getElementById("btn-copy-uninstall")?.addEventListener("click", async () => {
+    if (!latestBundle?.uninstall_command) return;
+    try {
+      await navigator.clipboard.writeText(latestBundle.uninstall_command);
+      showToast("Perintah Clean Uninstall berhasil disalin.", "success");
+    } catch {
+      showToast("Clipboard tidak tersedia pada konteks ini.", "warn");
+    }
+  });
 
   document.getElementById("btn-copy-cli")?.addEventListener("click", async () => {
     if (!latestBundle?.cli_command) return;
