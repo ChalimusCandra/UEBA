@@ -1836,17 +1836,32 @@
             </div>
           </div>
 
-          <div id="heartbeat-guide-card" class="hidden panel p-6 bg-slate-50 space-y-3 text-xs text-slate-700 leading-relaxed">
-            <div class="flex items-center justify-between">
-              <span class="text-sm font-bold text-slate-900">Cara Mengaktifkan Layer-2 Heartbeat (60 Detik)</span>
+          <div id="heartbeat-guide-card" class="hidden panel p-6 bg-slate-50 space-y-4 text-xs text-slate-700 leading-relaxed">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-sm font-bold text-slate-900">Cara Mengaktifkan Layer-2 Heartbeat (60 Detik) — Linux &amp; Windows</span>
               <span class="sev border-blue-200 bg-blue-50 text-blue-700">Zero Python Dependency</span>
             </div>
-            <p>Salin skrip <span class="mono font-semibold">infra/monitoring/ueba_host_heartbeat.sh</span> ke VPS Wazuh Manager atau VM Linux (<span class="mono">LIN-AZURE-01</span>), lalu atur <span class="mono">/etc/ueba-heartbeat.env</span> memakai Service API Key ber-scope <span class="mono">host_metrics_only</span> dari menu <strong>Manajemen API Key</strong>:</p>
-            <pre class="mono text-[11.5px] bg-white border border-slate-200 rounded-xl p-4 overflow-x-auto text-slate-800">UEBA_API_BASE="https://ueba-api-anda"
+            <p>Buat Service API Key ber-scope <span class="mono font-semibold">host_metrics_only</span> di menu <strong>Manajemen API Key</strong>. Samakan <span class="mono">UEBA_HOST_NAME</span> / <span class="mono">-HostName</span> dengan nama agent Wazuh (case-sensitive) agar data menggantikan kartu <span class="mono">syscollector_5m</span> (tidak membuat kartu ganda).</p>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div class="space-y-2">
+                <div class="font-semibold text-slate-800">Linux (<span class="mono">infra/monitoring/ueba_host_heartbeat.sh</span>)</div>
+                <pre class="mono text-[11px] bg-white border border-slate-200 rounded-xl p-3.5 overflow-x-auto text-slate-800"># /etc/ueba-heartbeat.env (chmod 600)
+UEBA_API_BASE="https://ueba-api-anda"
 UEBA_METRICS_API_KEY="ueba_svc_KUNCI_DARI_SHOW_ONCE"
-UEBA_HOST_ROLE="wazuh_manager"
-# Cron setiap 60 detik:
+UEBA_HOST_NAME="LIN-AZURE-01"
+UEBA_HOST_ROLE="endpoint"
+# Cron setiap 60 detik (uji dulu dengan --test):
 * * * * * /usr/local/bin/ueba_host_heartbeat.sh</pre>
+              </div>
+              <div class="space-y-2">
+                <div class="font-semibold text-slate-800">Windows (<span class="mono">infra/monitoring/register_win_heartbeat_task.ps1</span>)</div>
+                <pre class="mono text-[11px] bg-white border border-slate-200 rounded-xl p-3.5 overflow-x-auto text-slate-800"># PowerShell (Run as Administrator)
+.\register_win_heartbeat_task.ps1 -Install -StartNow `
+  -ApiBase "https://ueba-api-anda" `
+  -ApiKey "ueba_svc_KUNCI_DARI_SHOW_ONCE" `
+  -HostName "WIN-NEW-03"</pre>
+              </div>
+            </div>
           </div>
 
           <!-- Peringatan Kapasitas Day-2 -->
