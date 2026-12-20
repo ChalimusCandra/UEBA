@@ -5271,6 +5271,10 @@ function renderHeartbeatHosts(hosts, selectedHost) {
     const subMeta = isSysFallback
       ? `endpoint Syscollector 5m${matchedSys?.os_family ? ` · ${escapeHtml(matchedSys.os_family)}` : ""}`
       : `${escapeHtml(h.host_role)} · uptime ${formatDurationSeconds(h.uptime_sec)}`;
+    const isWinHost = String(h.os_family || matchedSys?.os_family || "").toLowerCase().includes("win");
+    const swapLabel = isWinHost ? "Pagefile / Swap" : "Swap";
+    const diskDrive = isWinHost ? String(h.extra?.disk_drive || "C:") : "/";
+    const diskLabel = `Disk (${diskDrive})`;
     return `
       <div class="panel p-6 space-y-4 cursor-pointer hover:border-blue-300 hover:shadow-md transition-all" data-hb-host="${escapeHtml(h.host_name)}" data-hb-role="${escapeHtml(h.host_role || "")}" data-hb-agent="${escapeHtml(h.agent_id || "")}" title="Klik untuk melihat proses & penggunaan resource">
         <div class="flex items-start justify-between gap-3">
@@ -5283,8 +5287,8 @@ function renderHeartbeatHosts(hosts, selectedHost) {
         <div class="space-y-3">
           ${barRow("CPU", h.cpu_percent, h.cpu_cores ? `${h.cpu_cores} core` : "")}
           ${barRow("RAM", h.ram_percent, h.ram_total_mb ? `${Math.round(h.ram_used_mb || 0)}/${Math.round(h.ram_total_mb)} MB` : "")}
-          ${barRow("Swap", h.swap_percent, h.swap_total_mb ? `${Math.round(h.swap_used_mb || 0)}/${Math.round(h.swap_total_mb)} MB` : "")}
-          ${barRow("Disk (/)", h.disk_percent, h.disk_total_gb ? `${Number(h.disk_used_gb || 0).toFixed(1)}/${Number(h.disk_total_gb).toFixed(1)} GB` : "")}
+          ${barRow(swapLabel, h.swap_percent, h.swap_total_mb ? `${Math.round(h.swap_used_mb || 0)}/${Math.round(h.swap_total_mb)} MB` : "")}
+          ${barRow(diskLabel, h.disk_percent, h.disk_total_gb ? `${Number(h.disk_used_gb || 0).toFixed(1)}/${Number(h.disk_total_gb).toFixed(1)} GB` : "")}
         </div>
         ${logsMeta}
         <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-blue-700">
