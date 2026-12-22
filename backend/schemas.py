@@ -395,7 +395,10 @@ class ConnectivitySettingsUpdateRequest(BaseModel):
     PUBLIC_API_BASE_URL: Optional[str] = Field(default=None, max_length=256)
     ENABLE_LLM_EXPLAINER: Optional[bool] = Field(default=None)
     LLM_BASE_URL: Optional[str] = Field(default=None, max_length=256)
-    LLM_MODEL: Optional[str] = Field(default=None, max_length=80)
+    LLM_MODEL: Optional[str] = Field(default=None, max_length=160)
+    LLM_FALLBACK_MODELS: Optional[str] = Field(default=None, max_length=400)
+    LLM_SITE_URL: Optional[str] = Field(default=None, max_length=256)
+    LLM_APP_TITLE: Optional[str] = Field(default=None, max_length=80)
 
 
 class UiPreferencesUpdateRequest(BaseModel):

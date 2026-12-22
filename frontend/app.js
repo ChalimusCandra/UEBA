@@ -5050,6 +5050,7 @@ async function loadSystemSettings() {
     setVal("set-llm-enabled", conn.ENABLE_LLM_EXPLAINER === false ? "false" : "true");
     setVal("set-llm-model", conn.LLM_MODEL || "gpt-4o-mini");
     setVal("set-llm-base-url", conn.LLM_BASE_URL || "https://api.openai.com/v1");
+    setVal("set-llm-fallback-models", conn.LLM_FALLBACK_MODELS || "");
 
     const prefs = data.ui_preferences || {};
     applyRuntimePreferences(prefs);
@@ -5128,6 +5129,18 @@ function bindSettingsHandlers() {
     }
   });
 
+  document.querySelectorAll(".llm-preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const urlVal = btn.getAttribute("data-llm-url") || "";
+      const modelVal = btn.getAttribute("data-llm-model") || "";
+      const urlEl = document.getElementById("set-llm-base-url");
+      const modelEl = document.getElementById("set-llm-model");
+      if (urlEl && urlVal) urlEl.value = urlVal;
+      if (modelEl && modelVal) modelEl.value = modelVal;
+      showToast(`Preset provider ${btn.textContent.trim()} dimuat (klik Simpan Konektivitas).`, "info");
+    });
+  });
+
   document.getElementById("form-settings-connectivity")?.addEventListener("submit", async e => {
     e.preventDefault();
     const btn = document.getElementById("btn-save-connectivity");
@@ -5143,7 +5156,8 @@ function bindSettingsHandlers() {
         PUBLIC_API_BASE_URL: (document.getElementById("set-pub-api")?.value || "").trim(),
         ENABLE_LLM_EXPLAINER: document.getElementById("set-llm-enabled")?.value !== "false",
         LLM_MODEL: (document.getElementById("set-llm-model")?.value || "").trim() || "gpt-4o-mini",
-        LLM_BASE_URL: (document.getElementById("set-llm-base-url")?.value || "").trim() || "https://api.openai.com/v1"
+        LLM_BASE_URL: (document.getElementById("set-llm-base-url")?.value || "").trim() || "https://api.openai.com/v1",
+        LLM_FALLBACK_MODELS: (document.getElementById("set-llm-fallback-models")?.value || "").trim()
       };
       const res = await apiFetch(`${API_BASE}/system/settings/connectivity`, {
         method: "PATCH",

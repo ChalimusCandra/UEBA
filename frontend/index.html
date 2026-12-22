@@ -1632,17 +1632,29 @@
                   <label class="block">
                     <span class="text-xs font-semibold text-slate-700">ENABLE_LLM_EXPLAINER (Read-Only AI)</span>
                     <select id="set-llm-enabled" class="field w-full mt-1.5 mono">
-                      <option value="true">true (Aktifkan OpenAI / LLM Compatible)</option>
+                      <option value="true">true (Aktifkan OpenRouter / OpenAI / LLM Compatible)</option>
                       <option value="false">false (Gunakan Ringkasan Deterministik)</option>
                     </select>
                   </label>
                   <label class="block">
-                    <span class="text-xs font-semibold text-slate-700">LLM_MODEL</span>
-                    <input id="set-llm-model" type="text" class="field w-full mt-1.5 mono" placeholder="gpt-4o-mini" />
+                    <span class="text-xs font-semibold text-slate-700">LLM_MODEL (bebas slug model)</span>
+                    <input id="set-llm-model" type="text" maxlength="160" class="field w-full mt-1.5 mono" placeholder="openai/gpt-4o-mini atau meta-llama/..." />
                   </label>
                   <label class="block sm:col-span-2">
-                    <span class="text-xs font-semibold text-slate-700">LLM_BASE_URL (OpenAI-Compatible)</span>
-                    <input id="set-llm-base-url" type="text" class="field w-full mt-1.5 mono" placeholder="https://api.openai.com/v1" />
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="text-xs font-semibold text-slate-700">LLM_BASE_URL (OpenAI-Compatible)</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" class="llm-preset-btn text-[11px] px-2 py-0.5 rounded-md border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100" data-llm-url="https://openrouter.ai/api/v1" data-llm-model="openai/gpt-4o-mini">OpenRouter</button>
+                        <button type="button" class="llm-preset-btn text-[11px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100" data-llm-url="https://api.openai.com/v1" data-llm-model="gpt-4o-mini">OpenAI</button>
+                        <button type="button" class="llm-preset-btn text-[11px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100" data-llm-url="https://generativelanguage.googleapis.com/v1beta/openai" data-llm-model="gemini-2.0-flash">Gemini</button>
+                        <button type="button" class="llm-preset-btn text-[11px] px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100" data-llm-url="http://127.0.0.1:11434/v1" data-llm-model="llama3.2">Ollama Lokal</button>
+                      </div>
+                    </div>
+                    <input id="set-llm-base-url" type="text" class="field w-full mt-1.5 mono" placeholder="https://openrouter.ai/api/v1" />
+                  </label>
+                  <label class="block sm:col-span-2">
+                    <span class="text-xs font-semibold text-slate-700">LLM_FALLBACK_MODELS (opsional, pisahkan koma)</span>
+                    <input id="set-llm-fallback-models" type="text" maxlength="400" class="field w-full mt-1.5 mono" placeholder="meta-llama/llama-3.3-70b-instruct:free, google/gemini-2.0-flash-001" />
                   </label>
                 </div>
                 <div class="pt-2 flex justify-end">

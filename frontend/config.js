@@ -1,11 +1,17 @@
 /**
  * Konfigurasi Runtime Web Dashboard SOC UEBA Sentinel v3.0
- * - Lokal   : API_BASE kosong (otomatis ke http://localhost:8000/api/v1), DEPLOY_PORTAL_URL = http://127.0.0.1:3001.
- * - Netlify : API_BASE = "https://api.domainanda.com/api/v1", DEPLOY_PORTAL_URL = "https://deploy.domainanda.com".
+ * - Mode Luring / Lokal (localhost / 127.0.0.1) : otomatis ke http://127.0.0.1:8000/api/v1 & http://127.0.0.1:3001.
+ * - Mode Produksi / Netlify                     : otomatis memakai URL VPS Tailscale Funnel / domain produksi.
  */
+const _isLocalHost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+
 window.UEBA_CONFIG = {
-  API_BASE: "https://manager.tailcbb0f7.ts.net/api/v1",
-  DEPLOY_PORTAL_URL: "https://ueba-vmuz.netlify.app/",
+  API_BASE: _isLocalHost
+    ? "http://127.0.0.1:8000/api/v1"
+    : "https://manager.tailcbb0f7.ts.net/api/v1",
+  DEPLOY_PORTAL_URL: _isLocalHost
+    ? "http://127.0.0.1:3001"
+    : "https://ueba-vmuz.netlify.app/",
   DEFAULT_MANAGER_IP: "100.64.0.10",
   DEFAULT_TIMEZONE: "Asia/Makassar"
 };

@@ -191,6 +191,17 @@ cat <<'AUDIT_EOF' > /etc/audit/rules.d/ueba.rules
 -a always,exit -F dir=/var/tmp -F perm=x -F auid>=1000 -F auid!=4294967295 -k ueba_temp_exec
 -a always,exit -F dir=/dev/shm -F perm=x -F auid>=1000 -F auid!=4294967295 -k ueba_temp_exec
 AUDIT_EOF
+
+# 5. Pemantauan dinamis authorized_keys untuk seluruh akun manusia (UID>=1000, bebas hardcode)
+if [[ -f /root/.ssh/authorized_keys ]]; then
+  echo "-a always,exit -F path=/root/.ssh/authorized_keys -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist" >> /etc/audit/rules.d/ueba.rules
+fi
+while IFS=: read -r _u _ _uid _ _ _home _; do
+  if [[ "$_uid" =~ ^[0-9]+$ ]] && (( _uid >= 1000 && _uid != 65534 )) && [[ -n "$_home" && -f "${{_home}}/.ssh/authorized_keys" ]]; then
+    echo "-a always,exit -F path=${{_home}}/.ssh/authorized_keys -F perm=wa -F auid>=1000 -F auid!=4294967295 -k ueba_persist" >> /etc/audit/rules.d/ueba.rules
+  fi
+done < /etc/passwd
+
 augenrules --load || service auditd restart || true
 systemctl enable --now auditd rsyslog || true
 

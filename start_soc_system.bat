@@ -22,9 +22,10 @@ echo [4/4] Membuka Web Dashboard SOC di peramban...
 start http://127.0.0.1:3000
 
 echo.
-echo [+] Sistem UEBA Sentinel v3.0 berjalan!
-echo     - Web Dashboard SOC       : http://127.0.0.1:3000  (X-API-Key)
-echo     - Deploy Portal Terpisah  : http://127.0.0.1:3001  (X-Deploy-Key)
+echo [+] Sistem UEBA Sentinel v3.0 berjalan (Mode Luring / Decoupled Client-Server)!
+echo     - Web Dashboard SOC       : http://127.0.0.1:3000  (Login JWT: super_admin / soc_analyst)
+echo     - Deploy Portal Terpisah  : http://127.0.0.1:3001  (Login JWT: deploy_operator / SOC)
+echo     - Backend API Luring      : http://127.0.0.1:8000/api/v1
 echo     - Swagger API Docs        : http://127.0.0.1:8000/docs
 echo.
 pause

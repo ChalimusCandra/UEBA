@@ -1,7 +1,8 @@
 """
 GELOMBANG 1 - Grounded Read-Only Forensic Investigator (OpenAI-Compatible LLM + HITL Fallback).
-- Default provider: OpenAI (LLM_BASE_URL=https://api.openai.com/v1, LLM_MODEL=gpt-4o-mini).
-- Portabel untuk Gemini OpenAI-Compatible maupun Ollama/vLLM lokal.
+- Mendukung berbagai provider & model LLM OpenAI-compatible: OpenRouter, OpenAI, Gemini, Groq,
+  Ollama/vLLM lokal, dan endpoint kustom lainnya (tanpa hardcode ke GPT).
+- Mendukung daftar model fallback (LLM_FALLBACK_MODELS) bila model utama terkena 429/404/5xx/timeout.
 - Pertahanan lengkap:
   1. Credential Scrubber + Pseudonimisasi IP Internal/Tailscale
   2. Pembungkus <untrusted_telemetry_evidence> untuk mencegah Indirect Prompt Injection
@@ -44,13 +45,86 @@ def _read_setting(key: str, default: str = "") -> str:
     return default
 
 
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini"
+
+
+def _normalize_llm_base_url(raw_url: str) -> str:
+    clean = str(raw_url or "").strip().rstrip("/")
+    if clean.lower().endswith("/chat/completions"):
+        clean = clean[: -len("/chat/completions")].rstrip("/")
+    return clean
+
+
+def _parse_model_list(raw_models: str) -> List[str]:
+    out: List[str] = []
+    seen = set()
+    for part in str(raw_models or "").split(","):
+        slug = part.strip()
+        if slug and slug not in seen:
+            seen.add(slug)
+            out.append(slug)
+    return out
+
+
+def _detect_provider_label(base_url: str) -> str:
+    low = str(base_url or "").lower()
+    if "openrouter.ai" in low:
+        return "OpenRouter"
+    if "generativelanguage.googleapis.com" in low:
+        return "Gemini"
+    if "api.openai.com" in low:
+        return "OpenAI"
+    if "groq.com" in low:
+        return "Groq"
+    if "127.0.0.1" in low or "localhost" in low:
+        return "LLM Lokal"
+    return "LLM"
+
+
 def get_llm_config() -> Dict[str, Any]:
     enabled_raw = _read_setting("ENABLE_LLM_EXPLAINER", "true").lower()
-    base_url = _read_setting("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = _read_setting("LLM_MODEL", "gpt-4o-mini") or "gpt-4o-mini"
-    api_key = _read_setting("LLM_API_KEY", "") or _read_setting("OPENAI_API_KEY", "")
-    if api_key.startswith("YOUR_"):
+    explicit_base_url = _normalize_llm_base_url(_read_setting("LLM_BASE_URL", ""))
+    explicit_model = _read_setting("LLM_MODEL", "")
+    fallback_models_raw = _read_setting("LLM_FALLBACK_MODELS", "")
+    site_url = _read_setting("LLM_SITE_URL", "")
+    app_title = _read_setting("LLM_APP_TITLE", "UEBA Sentinel v3.0")
+
+    llm_key = _read_setting("LLM_API_KEY", "")
+    openrouter_key = _read_setting("OPENROUTER_API_KEY", "")
+    openai_key = _read_setting("OPENAI_API_KEY", "")
+    for cand in (llm_key, openrouter_key, openai_key):
+        if cand and not cand.startswith("YOUR_"):
+            api_key = cand
+            break
+    else:
         api_key = ""
+
+    used_openrouter_key = bool(
+        (openrouter_key and api_key == openrouter_key)
+        or api_key.startswith("sk-or-")
+    )
+
+    if explicit_base_url and not (
+        used_openrouter_key and explicit_base_url == DEFAULT_OPENAI_BASE_URL
+    ):
+        base_url = explicit_base_url
+    elif used_openrouter_key:
+        base_url = DEFAULT_OPENROUTER_BASE_URL
+    else:
+        base_url = DEFAULT_OPENAI_BASE_URL
+
+    is_openrouter = "openrouter.ai" in base_url.lower()
+    if explicit_model:
+        model = explicit_model
+    elif is_openrouter:
+        model = DEFAULT_OPENROUTER_MODEL
+    else:
+        model = DEFAULT_OPENAI_MODEL
+
+    fallback_models = [m for m in _parse_model_list(fallback_models_raw) if m != model]
 
     try:
         timeout_sec = max(2.0, min(20.0, float(_read_setting("LLM_TIMEOUT_SECONDS", "8.0"))))
@@ -63,9 +137,14 @@ def get_llm_config() -> Dict[str, Any]:
 
     return {
         "enabled": enabled_raw not in {"0", "false", "no", "off"},
-        "base_url": base_url or "https://api.openai.com/v1",
+        "base_url": base_url,
+        "provider_label": _detect_provider_label(base_url),
+        "is_openrouter": is_openrouter,
         "model": model,
+        "fallback_models": fallback_models,
         "api_key": api_key,
+        "site_url": site_url,
+        "app_title": app_title or "UEBA Sentinel v3.0",
         "timeout_seconds": timeout_sec,
         "cooldown_seconds": cooldown_sec,
     }
@@ -92,24 +171,29 @@ def pseudonymize_internal_ips(text: str) -> str:
     return IP_IN_TEXT_RE.sub(_mask_match, str(text or ""))
 
 
-def _summarize_llm_error(exc: Exception) -> str:
+def _summarize_llm_error(exc: Exception, provider_label: str = "LLM") -> str:
     """Mengubah error mentah API LLM menjadi keterangan ringkas yang mudah dibaca analis."""
     err_txt = str(exc or "").strip()
     low = err_txt.lower()
+    label = provider_label or "LLM"
     if "unsupported_country_region_territory" in low or ("403" in low and "region" in low):
-        return "Wilayah VPS tidak didukung API OpenAI · HTTP 403"
+        return f"Wilayah VPS tidak didukung API {label} · HTTP 403"
     if "401" in low or "invalid_api_key" in low or "incorrect api key" in low:
-        return "API Key LLM tidak valid · HTTP 401"
+        return f"API Key {label} tidak valid · HTTP 401"
+    if "402" in low or "insufficient credits" in low or "more credits" in low:
+        return f"Saldo/kredit {label} tidak mencukupi · HTTP 402"
+    if "404" in low or "no endpoints found" in low or "model_not_found" in low:
+        return f"Model LLM tidak ditemukan di {label} · HTTP 404"
     if "429" in low or "rate_limit" in low or "insufficient_quota" in low:
-        return "Kuota atau batas permintaan LLM tercapai · HTTP 429"
+        return f"Kuota atau batas permintaan {label} tercapai · HTTP 429"
     if "timeout" in low or "timed out" in low:
-        return "Koneksi API LLM timeout"
+        return f"Koneksi API {label} timeout"
     if "connection" in low or "name resolution" in low:
-        return "Endpoint LLM tidak terjangkau"
+        return f"Endpoint {label} tidak terjangkau"
     m_code = re.search(r"\bHTTP\s+(\d{3})\b", err_txt, re.IGNORECASE)
     if m_code:
-        return f"Gangguan layanan LLM · {m_code.group(0).upper()}"
-    return "Layanan LLM tidak tersedia"
+        return f"Gangguan layanan {label} · {m_code.group(0).upper()}"
+    return f"Layanan {label} tidak tersedia"
 
 
 def _build_deterministic_fallback(
@@ -169,13 +253,38 @@ def _build_deterministic_fallback(
     return "\n".join(lines)
 
 
+def _extract_choice_text(message_obj: Dict[str, Any]) -> str:
+    raw_content = (message_obj or {}).get("content")
+    if isinstance(raw_content, str):
+        return raw_content.strip()
+    if isinstance(raw_content, list):
+        parts: List[str] = []
+        for item in raw_content:
+            if isinstance(item, dict) and item.get("text"):
+                parts.append(str(item["text"]))
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _should_retry_with_fallback_model(exc: Exception) -> bool:
+    low = str(exc or "").lower()
+    # Auth/kredit/region error berlaku global di akun provider, tidak perlu ulang model lain
+    if any(tok in low for tok in ("http 401", "http 402", "unsupported_country_region_territory")):
+        return False
+    return True
+
+
 def _call_openai_compatible(
     *,
     cfg: Dict[str, Any],
     user_payload: Dict[str, Any],
     untrusted_evidence: Dict[str, Any],
+    model_override: Optional[str] = None,
 ) -> Optional[str]:
     endpoint = f"{cfg['base_url']}/chat/completions"
+    model_name = (model_override or cfg["model"]).strip()
     system_prompt = (
         "Anda adalah Senior SOC Read-Only Forensic Investigator untuk sistem UEBA Sentinel.\n"
         "ATURAN KETAT:\n"
@@ -192,14 +301,22 @@ def _call_openai_compatible(
         f"<trusted_soc_context>\n{json.dumps(user_payload, ensure_ascii=False)}\n</trusted_soc_context>\n\n"
         f"<untrusted_telemetry_evidence>\n{json.dumps(untrusted_evidence, ensure_ascii=False)}\n</untrusted_telemetry_evidence>"
     )
+    headers: Dict[str, str] = {
+        "Content-Type": "application/json",
+    }
+    if cfg.get("api_key"):
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+    if cfg.get("is_openrouter"):
+        if cfg.get("site_url"):
+            headers["HTTP-Referer"] = cfg["site_url"]
+        if cfg.get("app_title"):
+            headers["X-Title"] = cfg["app_title"]
+
     resp = requests.post(
         endpoint,
-        headers={
-            "Authorization": f"Bearer {cfg['api_key']}",
-            "Content-Type": "application/json",
-        },
+        headers=headers,
         json={
-            "model": cfg["model"],
+            "model": model_name,
             "temperature": 0.1,
             "max_tokens": 420,
             "messages": [
@@ -215,7 +332,7 @@ def _call_openai_compatible(
     choices = body.get("choices") or []
     if not choices:
         return None
-    content = str(((choices[0] or {}).get("message") or {}).get("content") or "").strip()
+    content = _extract_choice_text((choices[0] or {}).get("message") or {})
     return content[:1600] if content else None
 
 
@@ -262,7 +379,8 @@ def investigate_and_explain_alert(
         return txt, "replay_bypass"
 
     cfg = get_llm_config()
-    if not cfg["enabled"] or not cfg["api_key"]:
+    is_local_llm = cfg.get("provider_label") == "LLM Lokal"
+    if not cfg["enabled"] or (not cfg["api_key"] and not is_local_llm):
         txt = _build_deterministic_fallback(
             agent_id=agent_id,
             user_id=user_id,
@@ -276,7 +394,7 @@ def investigate_and_explain_alert(
         )
         return txt, "deterministic_fallback"
 
-    cache_key = (str(agent_id), str(user_id).lower(), src, sev)
+    cache_key = (str(agent_id), str(user_id).lower(), src, f"{sev}|{cfg['base_url']}|{cfg['model']}")
     now_ts = time.time()
     if cfg["cooldown_seconds"] > 0:
         with _COOLDOWN_LOCK:
@@ -318,27 +436,36 @@ def investigate_and_explain_alert(
         ],
     }
 
-    try:
-        ai_text = _call_openai_compatible(
-            cfg=cfg,
-            user_payload=trusted_ctx,
-            untrusted_evidence=untrusted_ev,
-        )
-        if not ai_text:
-            raise RuntimeError("Respons LLM kosong.")
-        with _COOLDOWN_LOCK:
-            _EXPLANATION_CACHE[cache_key] = (now_ts, ai_text)
-        return ai_text, f"llm:{cfg['model']}"
-    except Exception as exc:
-        fallback_txt = _build_deterministic_fallback(
-            agent_id=agent_id,
-            user_id=user_id,
-            profile_baseline=profile_baseline,
-            pred=pred,
-            mitre_techniques=mitre_techniques,
-            forensic=scrubbed_fe,
-            context=context,
-            playbook=playbook,
-            note_tag=f"Analisis Deterministik ({_summarize_llm_error(exc)})",
-        )
-        return fallback_txt, "deterministic_fallback"
+    models_to_try = [cfg["model"], *(cfg.get("fallback_models") or [])]
+    last_exc: Optional[Exception] = None
+    for idx, candidate_model in enumerate(models_to_try):
+        try:
+            ai_text = _call_openai_compatible(
+                cfg=cfg,
+                user_payload=trusted_ctx,
+                untrusted_evidence=untrusted_ev,
+                model_override=candidate_model,
+            )
+            if not ai_text:
+                raise RuntimeError("Respons LLM kosong.")
+            with _COOLDOWN_LOCK:
+                _EXPLANATION_CACHE[cache_key] = (now_ts, ai_text)
+            return ai_text, f"llm:{candidate_model}"
+        except Exception as exc:
+            last_exc = exc
+            if idx < len(models_to_try) - 1 and _should_retry_with_fallback_model(exc):
+                continue
+            break
+
+    fallback_txt = _build_deterministic_fallback(
+        agent_id=agent_id,
+        user_id=user_id,
+        profile_baseline=profile_baseline,
+        pred=pred,
+        mitre_techniques=mitre_techniques,
+        forensic=scrubbed_fe,
+        context=context,
+        playbook=playbook,
+        note_tag=f"Analisis Deterministik ({_summarize_llm_error(last_exc or RuntimeError('unknown'), cfg.get('provider_label', 'LLM'))})",
+    )
+    return fallback_txt, "deterministic_fallback"

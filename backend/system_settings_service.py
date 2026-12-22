@@ -54,6 +54,9 @@ CONNECTIVITY_ENV_ALLOWLIST = (
     "ENABLE_LLM_EXPLAINER",
     "LLM_BASE_URL",
     "LLM_MODEL",
+    "LLM_FALLBACK_MODELS",
+    "LLM_SITE_URL",
+    "LLM_APP_TITLE",
 )
 
 # Secret .env yang boleh dirotasi secara write-only
@@ -62,6 +65,7 @@ SECRET_ENV_ALLOWLIST = (
     "UEBA_DEPLOY_KEY",
     "WAZUH_API_PASS",
     "TELEGRAM_BOT_TOKEN",
+    "OPENROUTER_API_KEY",
     "OPENAI_API_KEY",
     "LLM_API_KEY",
     "GEMINI_API_KEY",
@@ -114,17 +118,25 @@ ENV_KEY_DEFINITIONS = [
         "show_fingerprint_only": False,
     },
     {
+        "env_var": "OPENROUTER_API_KEY",
+        "label": "OpenRouter API Key (Multi-Model)",
+        "scope": "Read-Only Forensic Investigator via OpenRouter (auto-route openrouter.ai/api/v1)",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
         "env_var": "OPENAI_API_KEY",
-        "label": "OpenAI API Key (gpt-4o-mini)",
-        "scope": "Read-Only Forensic Investigator (Default OpenAI)",
+        "label": "OpenAI API Key (Opsional)",
+        "scope": "Read-Only Forensic Investigator (Endpoint OpenAI)",
         "mutable_via_ui": True,
         "default_lab_value": None,
         "show_fingerprint_only": False,
     },
     {
         "env_var": "LLM_API_KEY",
-        "label": "Custom OpenAI-Compatible API Key (Opsional)",
-        "scope": "Override Key bila memakai LLM_BASE_URL Non-OpenAI",
+        "label": "Custom OpenAI-Compatible API Key (Prioritas Utama)",
+        "scope": "Override Key untuk OpenRouter, Groq, Gemini OpenAI-Compat, atau Endpoint Kustom",
         "mutable_via_ui": True,
         "default_lab_value": None,
         "show_fingerprint_only": False,
@@ -288,7 +300,7 @@ def validate_connectivity_updates(raw: Dict[str, Any]) -> Dict[str, str]:
         if key not in raw or raw[key] is None:
             continue
         val = _sanitize_env_value(raw[key])
-        if key in {"WAZUH_API_URL", "PUBLIC_API_BASE_URL", "LLM_BASE_URL"} and val:
+        if key in {"WAZUH_API_URL", "PUBLIC_API_BASE_URL", "LLM_BASE_URL", "LLM_SITE_URL"} and val:
             parsed = urlparse(val)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 raise ValueError(f"{key} harus berupa URL http:// atau https:// yang valid.")
@@ -316,6 +328,9 @@ def get_connectivity_settings(env_path: Path = ENV_FILE_PATH) -> Dict[str, Any]:
         "ENABLE_LLM_EXPLAINER": llm_enabled_raw not in {"0", "false", "no", "off"},
         "LLM_BASE_URL": env_map.get("LLM_BASE_URL", "https://api.openai.com/v1"),
         "LLM_MODEL": env_map.get("LLM_MODEL", "gpt-4o-mini"),
+        "LLM_FALLBACK_MODELS": env_map.get("LLM_FALLBACK_MODELS", ""),
+        "LLM_SITE_URL": env_map.get("LLM_SITE_URL", ""),
+        "LLM_APP_TITLE": env_map.get("LLM_APP_TITLE", "UEBA Sentinel v3.0"),
     }
 
 

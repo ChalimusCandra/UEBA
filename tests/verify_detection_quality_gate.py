@@ -9,6 +9,7 @@ Automated Quality Gate Verification v3.0:
 """
 
 import json
+import os
 import py_compile
 import sys
 import tempfile
@@ -3309,6 +3310,175 @@ def run_stage4b_maturity_drift_and_ui_checks(engine: UEBAInferenceEngine) -> Lis
     return checks
 
 
+def run_priority3_checks() -> List[Tuple[str, bool, str]]:
+    """Prioritas 3: Dynamic authorized_keys auditd, Multi-Provider OpenRouter LLM, & Offline Config Auto-Switch."""
+    from unittest.mock import MagicMock, patch
+    from backend.deploy_generator import render_linux_bootstrap_script
+    import backend.llm_explainer as _llm_mod
+
+    checks: List[Tuple[str, bool, str]] = []
+
+    # 1. Dynamic authorized_keys di deploy_generator.py (bebas hardcode lin_user01..03)
+    sh_txt = render_linux_bootstrap_script(
+        agent_name="LIN-NEW-02",
+        manager_ip="100.64.0.10",
+        group_name="linux-group",
+        timezone_name="Asia/Makassar",
+        authd_pass="",
+    )
+    ak_ok = (
+        "authorized_keys" in sh_txt
+        and "/etc/passwd" in sh_txt
+        and "_uid >= 1000 && _uid != 65534" in sh_txt
+        and "auid>=1000 -F auid!=4294967295" in sh_txt
+        and "lin_user01" not in sh_txt
+        and "lin_user02" not in sh_txt
+        and "lin_user03" not in sh_txt
+        and "${_home}/.ssh/authorized_keys" in sh_txt
+    )
+    # Pastikan tidak ada sisa '{{' atau '}}' hasil salah escape f-string
+    ak_ok = ak_ok and "${{_home}}" not in sh_txt and "${_home}" in sh_txt
+    checks.append((
+        "P3-01_dynamic_authorized_keys_auditd",
+        ak_ok,
+        f"has_loop={'/etc/passwd' in sh_txt} has_ak={'authorized_keys' in sh_txt} clean_var={'${_home}' in sh_txt}",
+    ))
+
+    # 2. Multi-Provider / OpenRouter LLM config + fallback model retry + fail-fast 401
+    orig_env_path = _llm_mod.ENV_PATH
+    with tempfile.TemporaryDirectory() as td:
+        fake_env = Path(td) / ".env"
+        fake_env.write_text("", encoding="utf-8")
+        _llm_mod.ENV_PATH = fake_env
+        try:
+            env_or = {
+                "ENABLE_LLM_EXPLAINER": "true",
+                "OPENROUTER_API_KEY": "sk-or-v1-testkey123",
+                "LLM_BASE_URL": "",
+                "LLM_MODEL": "meta-llama/llama-3.3-70b-instruct:free",
+                "LLM_FALLBACK_MODELS": "google/gemini-2.0-flash-001, openai/gpt-4o-mini",
+                "LLM_SITE_URL": "https://ueba-vmuz.netlify.app",
+                "LLM_APP_TITLE": "UEBA Sentinel Test",
+                "LLM_COOLDOWN_SECONDS": "0",
+            }
+            with patch.dict(os.environ, env_or, clear=False):
+                os.environ.pop("LLM_API_KEY", None)
+                os.environ.pop("OPENAI_API_KEY", None)
+                cfg = _llm_mod.get_llm_config()
+
+                # Normalisasi suffix /chat/completions
+                norm_url = _llm_mod._normalize_llm_base_url("https://openrouter.ai/api/v1/chat/completions/")
+
+                # Simulasi retry model fallback: model #1 -> 404, model #2 -> 200 dengan list content + cek header OpenRouter
+                call_log: List[Tuple[str, Dict[str, str], str]] = []
+
+                def _fake_post(url, headers=None, json=None, timeout=None):
+                    call_log.append((url, dict(headers or {}), str((json or {}).get("model") or "")))
+                    resp = MagicMock()
+                    if len(call_log) == 1:
+                        resp.status_code = 404
+                        resp.text = "model not found"
+                        return resp
+                    resp.status_code = 200
+                    resp.json.return_value = {
+                        "choices": [{"message": {"content": [{"type": "text", "text": "Analisis OpenRouter OK."}]}}]
+                    }
+                    return resp
+
+                with patch.object(_llm_mod.requests, "post", side_effect=_fake_post), patch.object(
+                    _llm_mod, "fetch_read_only_forensic_context", return_value={"entity_profile": {}, "recent_windows": [], "cross_agent_elevated": []}
+                ):
+                    txt_ok, mode_ok = _llm_mod.investigate_and_explain_alert(
+                        agent_id="WIN-TEST-OR",
+                        user_id="budi",
+                        profile_baseline="General_Staff",
+                        window_start="2026-12-22T10:00:00+08:00",
+                        pred={"hybrid_ensemble": {"combined_risk_score": 85.0, "severity": "WARNING", "detection_source": "TEST"}, "explainability_mad": []},
+                        mitre_techniques=[],
+                        forensic={"sample_command_lines": ["whoami /all"], "triggered_wazuh_rules": []},
+                        enable_llm_explainer=True,
+                    )
+
+                # Fail-fast pada HTTP 401 (tidak mencoba model fallback)
+                auth_calls = 0
+
+                def _fake_401(url, headers=None, json=None, timeout=None):
+                    nonlocal auth_calls
+                    auth_calls += 1
+                    resp = MagicMock()
+                    resp.status_code = 401
+                    resp.text = "invalid api key"
+                    return resp
+
+                with patch.object(_llm_mod.requests, "post", side_effect=_fake_401), patch.object(
+                    _llm_mod, "fetch_read_only_forensic_context", return_value={"entity_profile": {}, "recent_windows": [], "cross_agent_elevated": []}
+                ):
+                    txt_401, mode_401 = _llm_mod.investigate_and_explain_alert(
+                        agent_id="WIN-TEST-OR",
+                        user_id="budi",
+                        profile_baseline="General_Staff",
+                        window_start="2026-12-22T11:00:00+08:00",
+                        pred={"hybrid_ensemble": {"combined_risk_score": 85.0, "severity": "WARNING", "detection_source": "TEST"}, "explainability_mad": []},
+                        mitre_techniques=[],
+                        forensic={"sample_command_lines": ["whoami /all"], "triggered_wazuh_rules": []},
+                        enable_llm_explainer=True,
+                    )
+
+                err_402 = _llm_mod._summarize_llm_error(RuntimeError("HTTP 402: insufficient credits"), "OpenRouter")
+                err_404 = _llm_mod._summarize_llm_error(RuntimeError("HTTP 404: model not found"), "OpenRouter")
+
+            llm_ok = (
+                cfg["is_openrouter"] is True
+                and cfg["base_url"] == "https://openrouter.ai/api/v1"
+                and cfg["provider_label"] == "OpenRouter"
+                and cfg["model"] == "meta-llama/llama-3.3-70b-instruct:free"
+                and cfg["fallback_models"] == ["google/gemini-2.0-flash-001", "openai/gpt-4o-mini"]
+                and norm_url == "https://openrouter.ai/api/v1"
+                and len(call_log) == 2
+                and call_log[1][2] == "google/gemini-2.0-flash-001"
+                and call_log[1][1].get("HTTP-Referer") == "https://ueba-vmuz.netlify.app"
+                and call_log[1][1].get("X-Title") == "UEBA Sentinel Test"
+                and txt_ok == "Analisis OpenRouter OK."
+                and mode_ok == "llm:google/gemini-2.0-flash-001"
+                and auth_calls == 1
+                and mode_401 == "deterministic_fallback"
+                and "OpenRouter" in txt_401
+                and "402" in err_402
+                and "404" in err_404
+            )
+            checks.append((
+                "P3-02_llm_openrouter_and_fallback_models",
+                llm_ok,
+                f"provider={cfg['provider_label']} mode={mode_ok} retries={len(call_log)} auth401_calls={auth_calls}",
+            ))
+        finally:
+            _llm_mod.ENV_PATH = orig_env_path
+
+    # 3. Offline readiness frontend config auto-switch & launcher labels
+    fe_cfg = (ROOT_DIR / "frontend" / "config.js").read_text(encoding="utf-8")
+    dp_cfg = (ROOT_DIR / "deploy-portal" / "config.js").read_text(encoding="utf-8")
+    fe_html = (ROOT_DIR / "frontend" / "index.html").read_text(encoding="utf-8")
+    bat_txt = (ROOT_DIR / "start_soc_system.bat").read_text(encoding="utf-8")
+    off_ok = (
+        "http://127.0.0.1:8000/api/v1" in fe_cfg
+        and "https://manager.tailcbb0f7.ts.net/api/v1" in fe_cfg
+        and "http://127.0.0.1:8000/api/v1" in dp_cfg
+        and "https://manager.tailcbb0f7.ts.net/api/v1" in dp_cfg
+        and 'id="set-llm-fallback-models"' in fe_html
+        and "llm-preset-btn" in fe_html
+        and "Login JWT" in bat_txt
+        and "https://cdn." not in fe_html
+        and "fonts.googleapis.com" not in fe_html
+    )
+    checks.append((
+        "P3-03_offline_config_auto_switch_and_ui_ids",
+        off_ok,
+        f"fe_local={'127.0.0.1:8000' in fe_cfg} dp_local={'127.0.0.1:8000' in dp_cfg} jwt_bat={'Login JWT' in bat_txt}",
+    ))
+
+    return checks
+
+
 def main() -> int:
     engine = UEBAInferenceEngine()
     engine.load()
@@ -3324,6 +3494,7 @@ def main() -> int:
     export_checks = run_dataset_export_pipeline_checks(engine)
     suite_d_checks = run_approve_learn_suite_d_checks(engine)
     stage4b_checks = run_stage4b_maturity_drift_and_ui_checks(engine)
+    p3_checks = run_priority3_checks()
 
     print("=== [1] SYNTAX & CONFIG INTEGRITY ===")
     for name, ok, detail in cfg_checks:
@@ -3367,6 +3538,7 @@ def main() -> int:
     export_ok = all(ok for _, ok, _ in export_checks)
     suite_d_ok = all(ok for _, ok, _ in suite_d_checks)
     stage4b_ok = all(ok for _, ok, _ in stage4b_checks)
+    p3_ok = all(ok for _, ok, _ in p3_checks)
 
     print("\n=== [5] WINDOWS UNAUTHENTICATED 4625 BUCKETING ===")
     for name, ok, detail in unauth_checks:
@@ -3396,6 +3568,10 @@ def main() -> int:
     for name, ok, detail in stage4b_checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
 
+    print("\n=== [12] PRIORITAS 3 - DYNAMIC AUDITD, OPENROUTER LLM & OFFLINE READINESS ===")
+    for name, ok, detail in p3_checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+
     fpr_pct = (fp_fails / len(suite_a)) * 100.0
     tpr_pct = (tp_passes / len(suite_b)) * 100.0
     print("\n=== QUALITY GATE SUMMARY ===")
@@ -3410,7 +3586,8 @@ def main() -> int:
         f"Dynamic Prod Users = {'PASS' if dyn_ok else 'FAIL'} | "
         f"Dataset Export ML = {'PASS' if export_ok else 'FAIL'} | "
         f"Approve & Learn Suite D = {'PASS' if suite_d_ok else 'FAIL'} | "
-        f"Stage 4B Mature/Drift/UI = {'PASS' if stage4b_ok else 'FAIL'}"
+        f"Stage 4B Mature/Drift/UI = {'PASS' if stage4b_ok else 'FAIL'} | "
+        f"Prioritas 3 = {'PASS' if p3_ok else 'FAIL'}"
     )
 
     overall_ok = (
@@ -3425,6 +3602,7 @@ def main() -> int:
         and export_ok
         and suite_d_ok
         and stage4b_ok
+        and p3_ok
     )
     return 0 if overall_ok else 1
 
