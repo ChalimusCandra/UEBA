@@ -144,6 +144,10 @@ class ForensicEvidence(BaseModel):
     observed_processes: List[str] = Field(default_factory=list)
     observed_targets: List[str] = Field(default_factory=list)
     parent_child_pairs: List[str] = Field(default_factory=list)
+    observed_original_filenames: List[str] = Field(default_factory=list)
+    observed_file_hashes: List[str] = Field(default_factory=list)
+    hard_evasion_lolbin_count: Optional[int] = Field(default=None, ge=0)
+    ambiguous_temp_exec_count: Optional[int] = Field(default=None, ge=0)
 
 
 ProfileBaselineType = Literal[
@@ -323,6 +327,7 @@ class MitreTechnique(BaseModel):
     name: str
     tactic: str
     matched_indicator: str
+    guard_tier: Optional[str] = None
 
 
 TriageStatusType = Literal[
@@ -474,7 +479,12 @@ class ColabPullTokenRequest(BaseModel):
 # TAHAP 4A: Skema Approve & Learn (Scoped Allowlist + Entity Profile Learning)
 # ==============================================================================
 
-_OVERLY_BROAD_PATHS = frozenset({"c:\\", "c:/", "c:", "/", "\\", "."})
+_OVERLY_BROAD_PATHS = frozenset({
+    "c:\\", "c:/", "c:", "/", "\\", ".",
+    "\\appdata\\local\\temp", "\\appdata\\local\\temp\\",
+    "/appdata/local/temp", "/appdata/local/temp/",
+    "c:\\users", "c:\\users\\",
+})
 _BARE_GENERIC_SHELLS = frozenset({
     "cmd.exe", "cmd", "powershell.exe", "powershell", "pwsh.exe", "pwsh",
     "bash", "sh", "zsh", "/bin/sh", "/bin/bash",
@@ -522,8 +532,15 @@ class MatchCriteriaInput(BaseModel):
         if self.parent_process:
             self.parent_process = self.parent_process.lower()
 
-        if self.target_path_prefix and self.target_path_prefix.lower() in _OVERLY_BROAD_PATHS:
-            raise ValueError("target_path_prefix terlalu luas (tidak boleh root drive '/' atau 'C:\\').")
+        if self.target_path_prefix:
+            tp_norm = self.target_path_prefix.lower().replace("/", "\\").rstrip("\\")
+            if self.target_path_prefix.lower() in _OVERLY_BROAD_PATHS or tp_norm in {
+                "\\appdata\\local\\temp",
+                "c:\\windows\\temp",
+                "\\windows\\temp",
+                "\\temp",
+            } or tp_norm.endswith("\\appdata\\local\\temp"):
+                raise ValueError("target_path_prefix terlalu luas (tidak boleh root drive atau root direktori Temp).")
 
         if not self.user_id and not self.profile_baseline:
             raise ValueError("Wajib menyertakan user_id atau profile_baseline pada match_criteria.")
@@ -553,6 +570,11 @@ class MatchCriteriaInput(BaseModel):
 
         if attr_count < 3:
             raise ValueError("Scoped Allowlist wajib mengikat minimal 3 atribut spesifik (anti-wildcard).")
+        if self.target_path_prefix and "\\appdata\\local\\temp\\" in self.target_path_prefix.lower().replace("/", "\\"):
+            if attr_count < 4:
+                raise ValueError(
+                    "Scoped Allowlist di bawah subfolder \\AppData\\Local\\Temp\\ wajib mengikat minimal 4 atribut spesifik."
+                )
         return self
 
 

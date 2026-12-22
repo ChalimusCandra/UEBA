@@ -412,6 +412,9 @@ WINDOWS_PLUMBING_PROCS = {
     "trustedinstaller.exe",
     "compattelrunner.exe",
     "mousocoreworker.exe",
+    "identity_helper.exe",
+    "bravecrashhandler.exe",
+    "bravecrashhandler64.exe",
 }
 
 WINDOWS_LINEAGE_RISKY_PARENTS = {
@@ -884,15 +887,101 @@ _BROWSER_INTERNAL_HELPER_FLAGS = (
     "--type=crashpad-handler",
     "--type=renderer",
     "--type=gpu-process",
+    "--type=zygote",
+    "-contentproc",
 )
 
+_UNIVERSAL_HELPER_KNOWN_PROCS = frozenset({
+    "msedge.exe",
+    "chrome.exe",
+    "brave.exe",
+    "firefox.exe",
+    "msedgewebview2.exe",
+    "identity_helper.exe",
+})
 
-def _is_browser_internal_helper(proc_name: str, cmd_line: str) -> bool:
-    """Menyaring subproses internal helper Chromium/Edge agar tidak memenuhi sample_command_lines."""
-    if proc_name not in {"msedge.exe", "chrome.exe"}:
+_REG_SHELL_OR_LOLBIN_PARENTS = frozenset({
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "mshta.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "certutil.exe",
+    "bitsadmin.exe",
+    "wmic.exe",
+})
+
+_REG_SAFE_UNINSTALL_VAL_RE = re.compile(
+    r"(?i)\breg(?:\.exe)?\s+add\s+\"?hkcu\\software\\microsoft\\windows\\currentversion\\uninstall\\[^\"\\\r\n\s]+(?:\"|\s)\s*(?:.*?\s)?/v\s+\"?(?:displayversion|displayname|publisher|estimatedsize|installdate|nomodify|norepair|helplink|urlinfoabout|versionmajor|versionminor)\"?(?:\s|$)"
+)
+
+_REG_DANGEROUS_KEY_RE = re.compile(
+    r"(?i)(?:\\currentversion\\run\b|\\currentversion\\runonce\b|\\clsid\\|\\inprocserver32\\|"
+    r"\\localserver32\\|\\shell\\open\\command\\|\\image file execution options\\|"
+    r"\\currentcontrolset\\services\\|/v\s+\"?(?:uninstallstring|quietuninstallstring|modifypath)\"?\b|"
+    r"\breg(?:\.exe)?\s+(?:save|export|dump)\b)"
+)
+
+_REG_SAFE_CLASSES_PROTOCOL_RE = re.compile(
+    r"(?i)\breg(?:\.exe)?\s+add\s+\"?hkcu\\software\\classes\\[a-z0-9_.\-]+(?:\\defaulticon)?\"?(?:\s|$)"
+)
+
+_LOLBIN_ORIGINAL_FILENAMES = frozenset({
+    "powershell.exe",
+    "pwsh.exe",
+    "certutil.exe",
+    "mshta.exe",
+    "bitsadmin.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "installutil.exe",
+    "wmic.exe",
+    "cscript.exe",
+    "wscript.exe",
+})
+
+
+def _is_benign_reg_metadata_cmd(cmd_line: str, parent_name: str = "") -> bool:
+    """
+    Klasifikasi kelas registri universal (Pilar 2):
+    - Mengizinkan metadata informasi Uninstall non-eksekusi & registrasi URL protocol non-CLSID
+      di HKCU\\Software\\Classes\\<app> dari parent non-shell/non-LOLBin.
+    - Menolak mutlak Run/RunOnce/CLSID/InprocServer32/shell\\open\\command/UninstallString/IFEO.
+    """
+    low = str(cmd_line or "").strip().lower()
+    if not low:
         return False
+    if _REG_DANGEROUS_KEY_RE.search(low):
+        return False
+    if parent_name and parent_name.lower() in _REG_SHELL_OR_LOLBIN_PARENTS:
+        return False
+    if _REG_SAFE_UNINSTALL_VAL_RE.search(low):
+        return True
+    if _REG_SAFE_CLASSES_PROTOCOL_RE.search(low):
+        return True
+    return False
+
+
+def _is_browser_internal_helper(proc_name: str, cmd_line: str, parent_name: str = "") -> bool:
+    """
+    Menyaring subproses internal helper Chromium/Electron/Gecko secara universal
+    (parent == child + flag sandbox, plus daftar helper desktop dikenal) agar tidak memenuhi sample_command_lines.
+    """
+    p_low = str(proc_name or "").strip().lower()
+    par_low = str(parent_name or "").strip().lower()
     low = str(cmd_line or "").lower()
-    return any(flag in low for flag in _BROWSER_INTERNAL_HELPER_FLAGS)
+    has_sandbox_flag = any(flag in low for flag in _BROWSER_INTERNAL_HELPER_FLAGS)
+    # Aturan arsitektural universal: self-spawned Chromium/Electron/Gecko sandbox helper
+    if par_low and p_low and par_low == p_low and has_sandbox_flag:
+        return True
+    if p_low == "firefox.exe" and "--backgroundtask" in low and "defaultagent" in low:
+        return True
+    if p_low in _UNIVERSAL_HELPER_KNOWN_PROCS and has_sandbox_flag:
+        return True
+    return False
 
 
 @dataclass
@@ -1359,7 +1448,15 @@ class CrossOSCollector:
         meta_store = self.state.setdefault("open_bucket_meta", {})
         mkey = self._bucket_meta_key(bucket)
         if mkey not in meta_store:
-            meta_store[mkey] = {"parent_child_pairs": [], "usb_devices": [], "usb_device_connected": False}
+            meta_store[mkey] = {
+                "parent_child_pairs": [],
+                "usb_devices": [],
+                "usb_device_connected": False,
+                "hard_evasion_lolbin_count": 0,
+                "ambiguous_temp_exec_count": 0,
+                "observed_original_filenames": [],
+                "observed_file_hashes": [],
+            }
         return meta_store[mkey]
 
     def _track_known_linux_user(self, agent_id: str, username: str) -> None:
@@ -1990,12 +2087,27 @@ class CrossOSCollector:
         if eid in {"4688", "1"}:
             parent_raw = str(ev.get("parentImage") or ev.get("parentProcessName") or "").strip()
             parent_name = Path(parent_raw.replace("\\", "/")).name.lower() if parent_raw else ""
+            meta = self._get_bucket_meta(bucket)
             if proc_name:
                 bucket.add_unique(bucket.commands_or_procs, proc_name)
                 if parent_name:
                     pair = f"{parent_name}->{proc_name}"
-                    meta = self._get_bucket_meta(bucket)
                     bucket.add_unique(meta["parent_child_pairs"], pair)
+            # Ekstraksi metadata aktual Sysmon EID 1 (Opsi A: OriginalFileName anti-masquerading, Hashes=SHA256)
+            orig_fname_raw = str(ev.get("originalFileName") or ev.get("OriginalFileName") or "").strip()
+            orig_fname_base = Path(orig_fname_raw.replace("\\", "/")).name.lower() if orig_fname_raw else ""
+            if orig_fname_base and orig_fname_base != "-":
+                bucket.add_unique(meta.setdefault("observed_original_filenames", []), orig_fname_base)
+            hashes_raw = str(ev.get("hashes") or ev.get("Hashes") or "").strip()
+            if hashes_raw and hashes_raw != "-":
+                sha_m = re.search(r"SHA256=([A-Fa-f0-9]{64})", hashes_raw)
+                hash_tok = f"SHA256={sha_m.group(1).upper()}" if sha_m else hashes_raw[:80]
+                bucket.add_unique(meta.setdefault("observed_file_hashes", []), hash_tok)
+            is_masqueraded_lolbin = bool(
+                orig_fname_base
+                and orig_fname_base in _LOLBIN_ORIGINAL_FILENAMES
+                and orig_fname_base != proc_name
+            )
             cmd_lower = cmd_line.lower()
             is_priority = False
             is_suspicious_lineage = bool(
@@ -2005,6 +2117,8 @@ class CrossOSCollector:
             is_recon_proc = False
             if proc_name == "cmd.exe":
                 is_recon_proc = bool(_WIN_CMD_RISKY_ARGS_RE.search(cmd_line))
+            elif proc_name == "reg.exe":
+                is_recon_proc = not _is_benign_reg_metadata_cmd(cmd_line, parent_name=parent_name)
             elif proc_name in WINDOWS_RECON_ADMIN_PROCS:
                 is_recon_proc = True
             if is_recon_proc:
@@ -2019,19 +2133,38 @@ class CrossOSCollector:
             ):
                 bucket.archive_or_nonbrowser_net_count += 1
                 is_priority = True
-            is_temp_win = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
-            if proc_name in WINDOWS_LOLBINS or _ENCODED_CMD_RE.search(cmd_line) or is_temp_win or is_suspicious_lineage:
+            img_low_win = image_raw.lower()
+            is_appdata_temp_win = "\\appdata\\local\\temp\\" in img_low_win
+            is_users_public_win = "\\users\\public\\" in img_low_win
+            is_other_temp_win = ("\\temp\\" in img_low_win) and not is_appdata_temp_win
+            is_temp_win = is_appdata_temp_win or is_users_public_win or is_other_temp_win
+            is_hard_evasion = bool(
+                proc_name in WINDOWS_LOLBINS
+                or is_masqueraded_lolbin
+                or (orig_fname_base in _LOLBIN_ORIGINAL_FILENAMES and orig_fname_base not in {"powershell.exe", "pwsh.exe"})
+                or _ENCODED_CMD_RE.search(cmd_line)
+                or is_suspicious_lineage
+                or is_users_public_win
+            )
+            if is_hard_evasion:
                 bucket.encoded_or_lolbin_count += 1
+                meta["hard_evasion_lolbin_count"] = int(meta.get("hard_evasion_lolbin_count", 0)) + 1
+                is_priority = True
+            elif is_appdata_temp_win or is_other_temp_win:
+                # Pisahkan metadata forensik tanpa mengubah kontrak 18F ML (encoded_or_lolbin_count tetap terisi)
+                bucket.encoded_or_lolbin_count += 1
+                meta["ambiguous_temp_exec_count"] = int(meta.get("ambiguous_temp_exec_count", 0)) + 1
                 is_priority = True
             for m_ip in _IPV4_RE.findall(cmd_line):
                 if m_ip not in _LOOPBACK_IPS:
                     bucket.add_unique(bucket.targets, m_ip)
-            sample_line = (
-                f"Sysmon EID 1 Suspicious Lineage {parent_name} -> {proc_name}: {cmd_line}"
-                if is_suspicious_lineage
-                else cmd_line
-            )
-            if is_suspicious_lineage or not _is_browser_internal_helper(proc_name, cmd_line):
+            if is_suspicious_lineage:
+                sample_line = f"Sysmon EID 1 Suspicious Lineage {parent_name} -> {proc_name}: {cmd_line}"
+            elif is_masqueraded_lolbin:
+                sample_line = f"Sysmon EID 1 Masqueraded LOLBin OriginalFileName={orig_fname_base}: {cmd_line}"
+            else:
+                sample_line = cmd_line
+            if is_suspicious_lineage or is_masqueraded_lolbin or not _is_browser_internal_helper(proc_name, cmd_line, parent_name=parent_name):
                 bucket.add_command_sample(sample_line, self.scrubbers, priority=is_priority)
             return
 
@@ -2084,6 +2217,8 @@ class CrossOSCollector:
             compact_sb = re.sub(r"\s+", " ", sb_text)[:240]
             bucket.add_unique(bucket.commands_or_procs, "powershell.exe")
             bucket.encoded_or_lolbin_count += 1
+            meta_4104 = self._get_bucket_meta(bucket)
+            meta_4104["hard_evasion_lolbin_count"] = int(meta_4104.get("hard_evasion_lolbin_count", 0)) + 1
             for um in _URL_HOST_RE.findall(sb_text):
                 host_tok = um.lower()
                 if host_tok not in _LOOPBACK_IPS:
@@ -2389,6 +2524,31 @@ class CrossOSCollector:
             if str(pair).strip()
         ]
 
+        obs_orig_fnames = [
+            str(x).strip().lower()
+            for x in (bucket_meta.get("observed_original_filenames") or [])[:30]
+            if str(x).strip()
+        ]
+        obs_file_hashes = [
+            str(x).strip()
+            for x in (bucket_meta.get("observed_file_hashes") or [])[:30]
+            if str(x).strip()
+        ]
+        fe_payload: Dict[str, Any] = {
+            "sample_command_lines": cmds_combined,
+            "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
+            "credentials_redacted": bucket.credentials_redacted,
+            "auth_context": auth_ctx,
+            "observed_processes": obs_procs,
+            "observed_targets": obs_targets,
+            "parent_child_pairs": obs_pairs,
+            "observed_original_filenames": obs_orig_fnames,
+            "observed_file_hashes": obs_file_hashes,
+        }
+        if bucket.os_type == "windows":
+            fe_payload["hard_evasion_lolbin_count"] = int(bucket_meta.get("hard_evasion_lolbin_count", 0))
+            fe_payload["ambiguous_temp_exec_count"] = int(bucket_meta.get("ambiguous_temp_exec_count", 0))
+
         payload = {
             "window_start": bucket.window_start,
             "window_end": bucket.window_end,
@@ -2400,15 +2560,7 @@ class CrossOSCollector:
             "profile_source": getattr(bucket, "profile_source", "auto_default"),
             "host": bucket.agent_id,
             "features": features,
-            "forensic_evidence": {
-                "sample_command_lines": cmds_combined,
-                "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
-                "credentials_redacted": bucket.credentials_redacted,
-                "auth_context": auth_ctx,
-                "observed_processes": obs_procs,
-                "observed_targets": obs_targets,
-                "parent_child_pairs": obs_pairs,
-            },
+            "forensic_evidence": fe_payload,
             "trigger_alert": True,
         }
         return payload, new_vocab

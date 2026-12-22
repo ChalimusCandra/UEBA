@@ -148,7 +148,7 @@ def map_forensic_to_mitre(
     bf_threshold = float(policies.get("failed_count_brute_force_threshold", 3))
 
     matched: List[Dict[str, str]] = []
-    seen_ids = set()
+    seen_idx: Dict[str, int] = {}
 
     arch_val = float(
         feats.get(
@@ -171,14 +171,26 @@ def map_forensic_to_mitre(
             # USB storage biasa tanpa aktivitas staging/arsip/akses ditolak tidak boleh memicu T1052.001 (Celah #5)
             continue
         indicator = _rule_matches_corpus(rule, corpus, cmd_lines=cmds, rule_ids=rule_ids)
-        if indicator and tech_id not in seen_ids:
-            seen_ids.add(tech_id)
-            matched.append({
-                "technique_id": tech_id,
-                "name": str(rule["name"]),
-                "tactic": str(rule["tactic"]),
-                "matched_indicator": indicator,
-            })
+        if not indicator:
+            continue
+        rule_tier = str(rule.get("guard_tier") or "hard").strip().lower()
+        if rule_tier not in {"hard", "context_sensitive"}:
+            rule_tier = "hard"
+        entry = {
+            "technique_id": tech_id,
+            "name": str(rule["name"]),
+            "tactic": str(rule["tactic"]),
+            "matched_indicator": indicator,
+            "guard_tier": rule_tier,
+        }
+        if tech_id not in seen_idx:
+            seen_idx[tech_id] = len(matched)
+            matched.append(entry)
+        elif rule_tier == "hard" and matched[seen_idx[tech_id]].get("guard_tier") != "hard":
+            # Fail-safe: jika Tier-1 hard dan Tier-2 context_sensitive sama-sama cocok, hard selalu menang.
+            matched[seen_idx[tech_id]] = entry
+
+    seen_ids = set(seen_idx.keys())
 
     # Pemetaan kondisional untuk perintah dual-use polos `whoami` / `id` (Revisi 1 Palantir ADS)
     if resolved_os == "windows" and "T1087" not in seen_ids and any(_BARE_WHOAMI_RE.search(c) for c in cmds):

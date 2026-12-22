@@ -157,18 +157,52 @@ def check_hard_mitre_guard(
     op_policy = rules_registry.get_policies()
     non_bypassable = {str(x).strip().upper() for x in al_policy.get("non_bypassable_mitre", [])}
     forbidden_lolbins = [str(x).strip().lower() for x in al_policy.get("forbidden_lolbins", []) if str(x).strip()]
+    lolbin_orig_names = {
+        str(x).strip().lower()
+        for x in (
+            al_policy.get("lolbin_original_filenames")
+            or [
+                "powershell.exe", "pwsh.exe", "certutil.exe", "mshta.exe",
+                "bitsadmin.exe", "rundll32.exe", "regsvr32.exe", "installutil.exe",
+                "wmic.exe", "cscript.exe", "wscript.exe",
+            ]
+        )
+        if str(x).strip()
+    }
     bf_th = float(op_policy.get("failed_count_brute_force_threshold", 3))
 
     reasons: List[str] = []
     fe = forensic_evidence or {}
     feats = features_dict or {}
+    obs_procs = [_basename_lower(p) for p in (fe.get("observed_processes") or []) if str(p).strip()]
+    raw_procs_lower = [str(p).strip().lower() for p in (fe.get("observed_processes") or []) if str(p).strip()]
+    obs_targets = [str(t).strip().lower() for t in (fe.get("observed_targets") or []) if str(t).strip()]
+    obs_orig_fnames = [str(x).strip().lower() for x in (fe.get("observed_original_filenames") or []) if str(x).strip()]
+    cmd_lines = [str(c).strip() for c in (fe.get("sample_command_lines") or []) if str(c).strip()]
 
+    # Deteksi indikator hard Tier-1 pada command line (fail-safe untuk pemisahan 2-tier T1059.001)
+    _tier1_hard_tokens = (
+        "frombase64string", "downloadstring", "invoke-expression",
+        "iex ", "iex(", "|iex", "-windowstyle hidden",
+        "http://", "https://", "mshta", "bitsadmin", "certutil",
+        "mimikatz", "procdump", "\\users\\public\\",
+    )
+    has_tier1_hard_cmd = any(
+        re.search(r"(?i)(?:^|\s)-(?:enc|encodedcommand)(?:\s|$)", cmd)
+        or any(tok in cmd.lower() for tok in _tier1_hard_tokens)
+        for cmd in cmd_lines
+    )
+
+    # Lapis 1: Non-Bypassable MITRE (pengecualian sempit HANYA T1059.001 dengan guard_tier=context_sensitive)
     for m in mitre_techniques or []:
         if not isinstance(m, dict):
             continue
         tid = str(m.get("technique_id") or "").strip().upper()
         tid_base = tid.split(".")[0]
+        m_tier = str(m.get("guard_tier") or "hard").strip().lower()
         if tid and (tid in non_bypassable or tid_base in non_bypassable):
+            if tid == "T1059.001" and m_tier == "context_sensitive" and not has_tier1_hard_cmd:
+                continue
             reasons.append(f"MITRE:{tid}")
 
     failed_val = float(
@@ -195,14 +229,24 @@ def check_hard_mitre_guard(
     persist_val = float(feats.get("persistence_or_account_mod_count", 0) or 0)
     if persist_val >= 1:
         reasons.append(f"PERSISTENCE_MOD:{int(persist_val)}")
-    evasion_val = float(feats.get("encoded_or_lolbin_count", feats.get("exec_from_temp_or_obfuscated_count", 0)) or 0)
-    if evasion_val >= 1:
-        reasons.append(f"EVASION_LOLBIN:{int(evasion_val)}")
 
-    obs_procs = [_basename_lower(p) for p in (fe.get("observed_processes") or []) if str(p).strip()]
-    raw_procs_lower = [str(p).strip().lower() for p in (fe.get("observed_processes") or []) if str(p).strip()]
-    obs_targets = [str(t).strip().lower() for t in (fe.get("observed_targets") or []) if str(t).strip()]
-    cmd_lines = [str(c).strip() for c in (fe.get("sample_command_lines") or []) if str(c).strip()]
+    # Anti-masquerading LOLBin via metadata Sysmon EID 1 OriginalFileName (Opsi A)
+    has_masqueraded_lolbin = False
+    for orig_fn in obs_orig_fnames:
+        orig_base = _basename_lower(orig_fn)
+        if orig_base in lolbin_orig_names:
+            if orig_base not in {"powershell.exe", "pwsh.exe"} or orig_base not in obs_procs:
+                has_masqueraded_lolbin = True
+                reasons.append(f"MASQUERADED_LOLBIN:{orig_base}")
+
+    # Lapis 2: EVASION_LOLBIN berbasis rincian forensik hard_evasion_lolbin_count (fallback fail-safe ke encoded_or_lolbin_count)
+    evasion_val = float(feats.get("encoded_or_lolbin_count", feats.get("exec_from_temp_or_obfuscated_count", 0)) or 0)
+    raw_hard_ev = fe.get("hard_evasion_lolbin_count")
+    if raw_hard_ev is not None:
+        if float(raw_hard_ev) >= 1:
+            reasons.append(f"EVASION_LOLBIN:{int(float(raw_hard_ev))}")
+    elif evasion_val >= 1:
+        reasons.append(f"EVASION_LOLBIN:{int(evasion_val)}")
 
     for lol in forbidden_lolbins:
         if lol in obs_procs or f"{lol}.exe" in obs_procs or any(
@@ -213,11 +257,38 @@ def check_hard_mitre_guard(
     if any(re.search(r"(?i)(?:^|\s)-(?:enc|encodedcommand)(?:\s|$)", cmd) for cmd in cmd_lines):
         reasons.append("ENCODED_POWERSHELL")
 
-    temp_exec_markers = ("/dev/shm/", "/tmp/", "/var/tmp/", "\\temp\\", "\\users\\public\\")
-    if any(any(mk in rp for mk in temp_exec_markers) for rp in raw_procs_lower) or any(
-        re.search(
-            r"(?i)(?:/dev/shm/|/tmp/|/var/tmp/|/etc/shadow|\\restricted\\|lsass\.exe|mimikatz|(?:\\temp\\|\\users\\public\\)[^\\/\s\"']+\.(?:exe|ps1|bat|cmd|vbs|py|sh)\b)",
-            txt,
+    # Lapis 3: FORBIDDEN_PATH_OR_CREDENTIAL_MARKER dengan pengecualian sempit bersyarat untuk \AppData\Local\Temp\<subfolder>\
+    always_forbidden_proc_markers = ("/dev/shm/", "/tmp/", "/var/tmp/", "\\users\\public\\")
+    allow_appdata_temp_narrow = (
+        str(os_type or "windows").strip().lower() == "windows"
+        and raw_hard_ev is not None
+        and float(raw_hard_ev) == 0
+        and not has_masqueraded_lolbin
+        and not any(r.startswith("MITRE:") or r.startswith("FORBIDDEN_LOLBIN:") for r in reasons)
+    )
+    if any(any(mk in rp for mk in always_forbidden_proc_markers) for rp in raw_procs_lower):
+        reasons.append("FORBIDDEN_PATH_OR_CREDENTIAL_MARKER")
+    elif not allow_appdata_temp_narrow and any("\\temp\\" in rp for rp in raw_procs_lower):
+        reasons.append("FORBIDDEN_PATH_OR_CREDENTIAL_MARKER")
+    elif allow_appdata_temp_narrow and any("\\temp\\" in rp and "\\appdata\\local\\temp\\" not in rp for rp in raw_procs_lower):
+        reasons.append("FORBIDDEN_PATH_OR_CREDENTIAL_MARKER")
+
+    _cred_and_public_re = re.compile(
+        r"(?i)(?:/dev/shm/|/tmp/|/var/tmp/|/etc/shadow|/etc/sudoers|authorized_keys|"
+        r"\\restricted\\|\\users\\public\\|lsass\.exe|mimikatz|ntds\.dit|\bsam\b)"
+    )
+    _other_temp_exec_re = re.compile(
+        r"(?i)(?<!\\appdata\\local)\\temp\\[^\\/\s\"']+\.(?:exe|ps1|bat|cmd|vbs|py|sh)\b"
+    )
+    _any_temp_exec_re = re.compile(
+        r"(?i)(?:\\temp\\|\\users\\public\\)[^\\/\s\"']+\.(?:exe|ps1|bat|cmd|vbs|py|sh)\b"
+    )
+    if any(
+        _cred_and_public_re.search(txt)
+        or (
+            _other_temp_exec_re.search(txt)
+            if allow_appdata_temp_narrow
+            else _any_temp_exec_re.search(txt)
         )
         for txt in (cmd_lines + obs_targets)
     ):
@@ -340,7 +411,7 @@ def apply_scoped_allowlist_post_eval(
         crit_target = _norm_target_path(crit.get("target_path_prefix") or "")
         if crit_target:
             target_matched = any(t.startswith(crit_target) for t in obs_targets)
-            if not target_matched and not obs_targets:
+            if not target_matched:
                 target_matched = any(crit_target in _norm_target_path(c) for c in cmd_lines)
             if not target_matched:
                 continue
@@ -1006,7 +1077,30 @@ class UEBAInferenceEngine:
         if persist_val >= 1:
             risk += 45.0 + min(25.0, (persist_val - 1) * 12.0)
             triggered_hi.append(persist_key)
-        if evasion_val >= 1:
+
+        # Behavior-Chain Gating (Pilar 1 & Opsi A): eksekusi %TEMP% non-LOLBin tunggal tanpa sinyal Kelas A
+        # ditahan di zona observasi NOTICE (~68.0), bukan melonjak ke CRITICAL 95.00.
+        raw_hard_ev = fe.get("hard_evasion_lolbin_count")
+        raw_ambig_temp = fe.get("ambiguous_temp_exec_count")
+        ambiguous_temp_only = (
+            tier_os == "windows_v3"
+            and evasion_val >= 1
+            and raw_hard_ev is not None
+            and int(raw_hard_ev) == 0
+            and raw_ambig_temp is not None
+            and int(raw_ambig_temp) >= 1
+            and not mitre_list
+            and not has_critical_rule
+            and sens_val == 0
+            and failed_val < bf_threshold
+            and persist_val == 0
+            and arch_val == 0
+            and novel_ip_val == 0
+            and not triggered_hi
+        )
+        if ambiguous_temp_only:
+            risk = max(risk, 68.0)
+        elif evasion_val >= 1:
             risk += 48.0 + min(25.0, (evasion_val - 1) * 12.0)
             triggered_hi.append(evasion_key)
         # Novelty Tier (2D Gating): unseen_process_count / unseen_command_count sendirian
@@ -1022,6 +1116,10 @@ class UEBAInferenceEngine:
                 risk += 6.0
             elif admin_routine_applied and (recon_val >= 1 or priv_val >= 1):
                 risk += 4.0
+
+        if ambiguous_temp_only:
+            # Tahan di pita NOTICE (65.0-78.4) agar tetap teramati & dapat dipelajari via Approve & Learn
+            risk = min(74.0, max(68.0, risk))
 
         unique_tactics = sorted({
             str(m.get("tactic") or "").strip()
