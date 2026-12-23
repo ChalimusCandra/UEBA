@@ -180,18 +180,36 @@ def check_hard_mitre_guard(
     obs_orig_fnames = [str(x).strip().lower() for x in (fe.get("observed_original_filenames") or []) if str(x).strip()]
     cmd_lines = [str(c).strip() for c in (fe.get("sample_command_lines") or []) if str(c).strip()]
 
-    # Deteksi indikator hard Tier-1 pada command line (fail-safe untuk pemisahan 2-tier T1059.001)
+    # Deteksi indikator hard Tier-1 pada command line (fail-safe untuk pemisahan 2-tier T1059.001).
+    # -WindowStyle Hidden berdiri sendiri pada probe lokal bersih AI IDE masuk Tier-2 context_sensitive;
+    # hanya mengunci Tier-1 hard apabila berpasangan dengan indikator berbahaya/network cradle/path berisiko.
     _tier1_hard_tokens = (
         "frombase64string", "downloadstring", "invoke-expression",
-        "iex ", "iex(", "|iex", "-windowstyle hidden",
+        "invoke-webrequest", "net.webclient",
+        "iex ", "iex(", "|iex",
         "http://", "https://", "mshta", "bitsadmin", "certutil",
         "mimikatz", "procdump", "\\users\\public\\",
     )
-    has_tier1_hard_cmd = any(
-        re.search(r"(?i)(?:^|\s)-(?:enc|encodedcommand)(?:\s|$)", cmd)
-        or any(tok in cmd.lower() for tok in _tier1_hard_tokens)
-        for cmd in cmd_lines
-    )
+    _tier1_hidden_combo_tokens = _tier1_hard_tokens + ("\\temp\\",)
+    _iwr_irm_re = re.compile(r"(?i)(?<![a-z0-9_\\/.-])(?:iwr|irm)(?![a-z0-9_.-])")
+    _enc_flag_re = re.compile(r"(?i)(?:^|\s)-(?:enc|encodedcommand)(?:\s|$)")
+    _hidden_flag_re = re.compile(r"(?i)-w(?:indowstyle)?\s+hidden\b")
+
+    def _cmd_has_tier1_hard(cmd_str: str) -> bool:
+        clow = cmd_str.lower()
+        has_direct_hard = (
+            bool(_enc_flag_re.search(cmd_str))
+            or bool(_iwr_irm_re.search(cmd_str))
+            or any(tok in clow for tok in _tier1_hard_tokens)
+        )
+        if has_direct_hard:
+            return True
+        if _hidden_flag_re.search(cmd_str):
+            if any(tok in clow for tok in _tier1_hidden_combo_tokens):
+                return True
+        return False
+
+    has_tier1_hard_cmd = any(_cmd_has_tier1_hard(cmd) for cmd in cmd_lines)
 
     # Lapis 1: Non-Bypassable MITRE (pengecualian sempit HANYA T1059.001 dengan guard_tier=context_sensitive)
     for m in mitre_techniques or []:

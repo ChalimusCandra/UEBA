@@ -293,11 +293,14 @@
         "name": "PowerShell / Command Interpreter",
         "tactic": "Execution",
         "guard_tier": "hard",
-        "keywords": ["frombase64string", "downloadstring", "invoke-expression", "-windowstyle hidden", "mshta", "bitsadmin"],
+        "keywords": ["frombase64string", "downloadstring", "invoke-expression", "invoke-webrequest", "net.webclient", "mshta", "bitsadmin"],
         "wazuh_rules": ["92032"],
-        "regex_patterns": ["(?:^|\\s)-(?:enc|encodedcommand)(?:\\s|$)"],
+        "regex_patterns": [
+          "(?:^|\\s)-(?:enc|encodedcommand)(?:\\s|$)",
+          "(?<![a-z0-9_\\\\/.-])(?:iwr|irm)(?![a-z0-9_.-])"
+        ],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "PowerShell ScriptBlock (EID 4104)"],
-        "falsepositives": ["Parameter PowerShell normal seperti Out-File -Encoding UTF8 dihindari dengan word-boundary regex"],
+        "falsepositives": ["Parameter PowerShell normal seperti Out-File -Encoding UTF8 dan -Confirm:$false dihindari dengan word-boundary regex"],
         "blind_spots": ["Obfuskasi tingkat string splitting berat di luar cakupan kata kunci"]
       },
       {
@@ -306,7 +309,7 @@
         "tactic": "Execution",
         "guard_tier": "hard",
         "keywords": ["powershell", "cmd.exe"],
-        "required_any_context": ["whoami", "net user", "net localgroup", "schtasks", "reg add", "certutil", "curl.exe", "invoke-webrequest", "hidden", "base64", "encoded", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
+        "required_any_context": ["whoami", "net user", "net localgroup", "schtasks", "reg add", "certutil", "curl.exe", "invoke-webrequest", "net.webclient", "base64", "encoded", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
         "falsepositives": ["Skrip otomasi terotorisasi; cmd.exe polos atau mkdir/ping tidak memicu"],
         "blind_spots": ["Eksekusi skrip interaktif langsung tanpa argumen baris perintah awal"]
@@ -318,7 +321,7 @@
         "guard_tier": "context_sensitive",
         "keywords": ["powershell"],
         "required_any_context": ["-executionpolicy bypass -file", "bypass -file"],
-        "exclude_patterns": ["-enc", "-encodedcommand", "frombase64string", "downloadstring", "invoke-expression", "iex ", "iex(", "|iex", "-windowstyle hidden", "http://", "https://", "mshta", "bitsadmin", "certutil", "mimikatz", "procdump", "\\users\\public\\"],
+        "exclude_patterns": ["-enc", "-encodedcommand", "frombase64string", "downloadstring", "invoke-expression", "invoke-webrequest", "net.webclient", "iex ", "iex(", "|iex", "-windowstyle hidden", "http://", "https://", "mshta", "bitsadmin", "certutil", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
         "data_sources": ["Process: Process Creation (EID 1/4688)"],
         "falsepositives": ["Wrapper skrip lokal dari AI coding agent atau otomasi developer yang dapat dipelajari via Approve & Learn 4 atribut"],
         "blind_spots": ["Payload berbahaya di dalam isi skrip .ps1 tetap ditangani EID 4104 & SACL/EDR"]
@@ -334,6 +337,30 @@
         "data_sources": ["Process: Process Creation (EID 1/4688)"],
         "falsepositives": ["Pola lokal -ExecutionPolicy Bypass -File ditangani Tier-2 context_sensitive"],
         "blind_spots": ["Bypass tanpa flag -File tetap diperlakukan sebagai Tier-1 hard"]
+      },
+      {
+        "technique_id": "T1059.001",
+        "name": "PowerShell / Command Interpreter (Local AI IDE Hidden Probe)",
+        "tactic": "Execution",
+        "guard_tier": "context_sensitive",
+        "keywords": ["powershell"],
+        "required_any_context": ["-noprofile -noninteractive -windowstyle hidden"],
+        "exclude_patterns": ["-enc", "-encodedcommand", "frombase64string", "downloadstring", "invoke-expression", "invoke-webrequest", "net.webclient", "iex ", "iex(", "|iex", "http://", "https://", "mshta", "bitsadmin", "certutil", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)"],
+        "falsepositives": ["Probe terminal latar belakang bersih milik AI IDE / VS Code (Antigravity IDE, Cursor, Claude Code) yang dapat dipelajari via Approve & Learn 4 atribut"],
+        "blind_spots": ["Kombinasi Hidden dengan obfuskasi, network cradle, atau path berisiko tetap terkunci Tier-1 hard"]
+      },
+      {
+        "technique_id": "T1059.001",
+        "name": "PowerShell / Command Interpreter (Hidden Context)",
+        "tactic": "Execution",
+        "guard_tier": "hard",
+        "keywords": ["powershell", "cmd.exe"],
+        "required_any_context": ["-windowstyle hidden", "hidden"],
+        "exclude_patterns": ["-noprofile -noninteractive -windowstyle hidden"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)"],
+        "falsepositives": ["Probe lokal bersih AI IDE (-NoProfile -NonInteractive -WindowStyle Hidden) ditangani Tier-2 context_sensitive"],
+        "blind_spots": ["Argumen -WindowStyle Hidden tanpa profil probe IDE bersih tetap diperlakukan sebagai Tier-1 hard"]
       },
       {
         "technique_id": "T1053.005",
