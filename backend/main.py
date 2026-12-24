@@ -124,7 +124,13 @@ from backend.inference_engine import (
     apply_scoped_allowlist_post_eval,
     build_context_flags,
 )
-from backend.llm_explainer import get_llm_config, investigate_and_explain_alert
+from backend.llm_explainer import (
+    clear_llm_cache,
+    fetch_available_llm_models,
+    get_llm_config,
+    investigate_and_explain_alert,
+    test_llm_connection,
+)
 from backend.mitre_mapper import map_forensic_to_mitre
 from backend.playbook_recommender import build_response_playbook
 from backend.rules_registry import rules_registry
@@ -135,6 +141,7 @@ from backend.schemas import (
     ApproveAndLearnRequest,
     ColabPullTokenRequest,
     ConnectivitySettingsUpdateRequest,
+    LlmTestRequest,
     DeployTokenRequest,
     EvaluateRequest,
     EvaluateResponse,
@@ -1835,6 +1842,7 @@ def patch_connectivity_settings(
     try:
         validated = validate_connectivity_updates(raw_dict)
         changed = update_env_vars(validated, allowed_keys=CONNECTIVITY_ENV_ALLOWLIST, env_path=ENV_FILE_PATH)
+        clear_llm_cache()
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
@@ -1855,6 +1863,39 @@ def patch_connectivity_settings(
         "updated_keys": changed,
         "connectivity": build_settings_overview(env_path=ENV_FILE_PATH, db_path=DB_PATH)["connectivity"],
     }
+
+
+@app.post("/api/v1/system/settings/llm/test")
+def test_llm_integration(
+    payload: Optional[LlmTestRequest] = None,
+    raw_actor: str = Depends(verify_super_admin),
+):
+    req = payload or LlmTestRequest()
+    result = test_llm_connection(
+        override_base_url=req.LLM_BASE_URL,
+        override_model=req.LLM_MODEL,
+        override_fallback_models=req.LLM_FALLBACK_MODELS,
+    )
+    actor = _actor_label(raw_actor)
+    insert_audit_log(
+        actor=actor,
+        action="TEST_LLM_API",
+        target=str(result.get("provider_label") or "llm"),
+        summary=str(result.get("detail") or "Uji koneksi LLM API")[:240],
+        details={
+            "connected": bool(result.get("connected")),
+            "model_used": result.get("model_used"),
+            "status_code": result.get("status_code"),
+            "latency_ms": result.get("latency_ms"),
+        },
+        db_path=DB_PATH,
+    )
+    return result
+
+
+@app.get("/api/v1/system/settings/llm/models", dependencies=[Depends(verify_super_admin)])
+def list_llm_models(base_url: Optional[str] = Query(default=None, max_length=256)):
+    return fetch_available_llm_models(override_base_url=base_url)
 
 
 @app.patch("/api/v1/system/settings/preferences")
@@ -1932,6 +1973,7 @@ def rotate_environment_secrets(
             raise HTTPException(status_code=422, detail=f"Secret '{k}' minimal harus 8 karakter.")
     try:
         changed = update_env_vars(non_empty, allowed_keys=SECRET_ENV_ALLOWLIST, env_path=ENV_FILE_PATH)
+        clear_llm_cache()
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:

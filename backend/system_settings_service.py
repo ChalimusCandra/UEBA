@@ -69,6 +69,7 @@ SECRET_ENV_ALLOWLIST = (
     "OPENAI_API_KEY",
     "LLM_API_KEY",
     "GEMINI_API_KEY",
+    "GROQ_API_KEY",
 )
 
 # Parameter kritis yang selalu dikunci di sisi server
@@ -144,7 +145,15 @@ ENV_KEY_DEFINITIONS = [
     {
         "env_var": "GEMINI_API_KEY",
         "label": "Gemini API Key (Opsional)",
-        "scope": "AI Alert Summarization Engine",
+        "scope": "Read-Only Forensic Investigator via Google Gemini (generativelanguage.googleapis.com)",
+        "mutable_via_ui": True,
+        "default_lab_value": None,
+        "show_fingerprint_only": False,
+    },
+    {
+        "env_var": "GROQ_API_KEY",
+        "label": "Groq API Key (Opsional)",
+        "scope": "Read-Only Forensic Investigator via Groq (api.groq.com/openai/v1)",
         "mutable_via_ui": True,
         "default_lab_value": None,
         "show_fingerprint_only": False,
@@ -317,6 +326,10 @@ def get_connectivity_settings(env_path: Path = ENV_FILE_PATH) -> Dict[str, Any]:
     env_map = _read_effective_env_map(env_path)
     verify_raw = env_map.get("WAZUH_VERIFY_SSL", "false").lower()
     llm_enabled_raw = env_map.get("ENABLE_LLM_EXPLAINER", "true").lower()
+    # Provider-aware default dari llm_explainer agar UI menampilkan provider & key yang benar
+    from backend.llm_explainer import get_llm_public_status
+
+    llm_status = get_llm_public_status()
     return {
         "WAZUH_API_URL": env_map.get("WAZUH_API_URL", ""),
         "WAZUH_API_USER": env_map.get("WAZUH_API_USER", "wazuh-wui"),
@@ -326,11 +339,12 @@ def get_connectivity_settings(env_path: Path = ENV_FILE_PATH) -> Dict[str, Any]:
         "TELEGRAM_CHAT_ID": env_map.get("TELEGRAM_CHAT_ID", ""),
         "PUBLIC_API_BASE_URL": env_map.get("PUBLIC_API_BASE_URL", ""),
         "ENABLE_LLM_EXPLAINER": llm_enabled_raw not in {"0", "false", "no", "off"},
-        "LLM_BASE_URL": env_map.get("LLM_BASE_URL", "https://api.openai.com/v1"),
-        "LLM_MODEL": env_map.get("LLM_MODEL", "gpt-4o-mini"),
+        "LLM_BASE_URL": env_map.get("LLM_BASE_URL") or llm_status["base_url"],
+        "LLM_MODEL": env_map.get("LLM_MODEL") or llm_status["model"],
         "LLM_FALLBACK_MODELS": env_map.get("LLM_FALLBACK_MODELS", ""),
         "LLM_SITE_URL": env_map.get("LLM_SITE_URL", ""),
         "LLM_APP_TITLE": env_map.get("LLM_APP_TITLE", "UEBA Sentinel v3.0"),
+        "LLM_PROVIDER_STATUS": llm_status,
     }
 
 

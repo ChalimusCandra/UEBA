@@ -4988,6 +4988,153 @@ function formatSystemEndpointError(res, data) {
   return (data && data.detail) || `HTTP ${res?.status || "?"}`;
 }
 
+const LLM_PROVIDER_CATALOG = {
+  openrouter: {
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    keyEnv: "OPENROUTER_API_KEY",
+    defaultModel: "openai/gpt-4o-mini",
+    models: [
+      { id: "openai/gpt-4o-mini", label: "GPT-4o mini (OpenRouter)" },
+      { id: "openai/gpt-4.1-mini", label: "GPT-4.1 mini (OpenRouter)" },
+      { id: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (OpenRouter)" },
+      { id: "google/gemini-2.5-pro", label: "Gemini 2.5 Pro (OpenRouter)" },
+      { id: "anthropic/claude-3.5-haiku", label: "Claude 3.5 Haiku (OpenRouter)" },
+      { id: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B (OpenRouter)" }
+    ]
+  },
+  openai: {
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    keyEnv: "OPENAI_API_KEY",
+    defaultModel: "gpt-4o-mini",
+    models: [
+      { id: "gpt-4o-mini", label: "GPT-4o mini" },
+      { id: "gpt-4.1-mini", label: "GPT-4.1 mini" },
+      { id: "gpt-4o", label: "GPT-4o" }
+    ]
+  },
+  gemini: {
+    label: "Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    keyEnv: "GEMINI_API_KEY",
+    defaultModel: "gemini-2.5-flash",
+    models: [
+      { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash" },
+      { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+      { id: "gemini-2.0-flash", label: "Gemini 2.0 Flash" }
+    ]
+  },
+  groq: {
+    label: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    keyEnv: "GROQ_API_KEY",
+    defaultModel: "llama-3.3-70b-versatile",
+    models: [
+      { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B Versatile" },
+      { id: "llama-3.1-8b-instant", label: "Llama 3.1 8B Instant" }
+    ]
+  },
+  ollama: {
+    label: "Ollama Lokal",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    keyEnv: "OPTIONAL_LOCAL",
+    defaultModel: "llama3.2",
+    models: [
+      { id: "llama3.2", label: "Llama 3.2 (Lokal)" },
+      { id: "qwen2.5:7b", label: "Qwen 2.5 7B (Lokal)" }
+    ]
+  },
+  custom: {
+    label: "Custom",
+    baseUrl: "",
+    keyEnv: "LLM_API_KEY",
+    defaultModel: "",
+    models: []
+  }
+};
+
+function detectLlmProviderFromUrl(rawUrl) {
+  const low = String(rawUrl || "").toLowerCase();
+  if (low.includes("openrouter.ai")) return "openrouter";
+  if (low.includes("generativelanguage.googleapis.com")) return "gemini";
+  if (low.includes("api.openai.com")) return "openai";
+  if (low.includes("groq.com")) return "groq";
+  if (low.includes("127.0.0.1") || low.includes("localhost")) return "ollama";
+  return "custom";
+}
+
+function populateLlmModelSelect(provKey, currentModel, liveModels = null) {
+  const sel = document.getElementById("set-llm-model-select");
+  if (!sel) return;
+  const cat = LLM_PROVIDER_CATALOG[provKey] || LLM_PROVIDER_CATALOG.custom;
+  const items = Array.isArray(liveModels) && liveModels.length > 0 ? liveModels : cat.models;
+  sel.innerHTML = "";
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = items.length > 0
+    ? `-- Pilih model ${cat.label} (${items.length} tersedia) --`
+    : "-- Ketik slug model manual di bawah --";
+  sel.appendChild(placeholder);
+  const seen = new Set();
+  items.forEach(m => {
+    const id = String(m.id || "").trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = m.label && m.label !== id ? `${m.label} · ${id}` : id;
+    if (m.is_free) opt.textContent += " [FREE]";
+    sel.appendChild(opt);
+  });
+  if (currentModel && !seen.has(currentModel)) {
+    const customOpt = document.createElement("option");
+    customOpt.value = currentModel;
+    customOpt.textContent = `${currentModel} (aktif saat ini)`;
+    sel.appendChild(customOpt);
+  }
+  sel.value = currentModel || "";
+}
+
+function updateLlmKeyBadge(rawUrl) {
+  const badge = document.getElementById("llm-active-key-badge");
+  if (!badge) return;
+  const provKey = detectLlmProviderFromUrl(rawUrl);
+  const cat = LLM_PROVIDER_CATALOG[provKey] || LLM_PROVIDER_CATALOG.custom;
+  const pkeys = state.llmProviderKeys || {};
+  if (provKey === "ollama") {
+    badge.textContent = "Provider lokal: tidak wajib API Key (opsional via LLM_API_KEY).";
+    badge.className = "text-xs text-emerald-700 font-medium";
+    return;
+  }
+  const primarySet = Boolean(pkeys[cat.keyEnv]);
+  const overrideSet = Boolean(pkeys.LLM_API_KEY);
+  if (primarySet) {
+    badge.textContent = `Key aktif untuk ${cat.label}: ${cat.keyEnv} (Terpasang)`;
+    badge.className = "text-xs text-emerald-700 font-medium";
+  } else if (overrideSet) {
+    badge.textContent = `Key aktif untuk ${cat.label}: LLM_API_KEY (Override Terpasang)`;
+    badge.className = "text-xs text-blue-700 font-medium";
+  } else {
+    badge.textContent = `Key untuk ${cat.label} (${cat.keyEnv}) belum diatur — tambahkan di Manajemen API Key.`;
+    badge.className = "text-xs text-amber-700 font-medium";
+  }
+}
+
+function applyLlmProviderSelection(provKey, modelOverride = null, urlOverride = null) {
+  const cat = LLM_PROVIDER_CATALOG[provKey] || LLM_PROVIDER_CATALOG.custom;
+  const urlEl = document.getElementById("set-llm-base-url");
+  const modelEl = document.getElementById("set-llm-model");
+  const provEl = document.getElementById("set-llm-provider");
+  if (provEl) provEl.value = provKey;
+  const nextUrl = urlOverride !== null ? urlOverride : cat.baseUrl;
+  if (urlEl && nextUrl) urlEl.value = nextUrl;
+  const nextModel = modelOverride !== null ? modelOverride : cat.defaultModel;
+  if (modelEl && nextModel) modelEl.value = nextModel;
+  populateLlmModelSelect(provKey, modelEl ? modelEl.value.trim() : nextModel);
+  updateLlmKeyBadge(urlEl ? urlEl.value.trim() : nextUrl);
+}
+
 async function loadSystemSettings() {
   try {
     const res = await apiFetch(`${API_BASE}/system/settings?audit_limit=25`);
@@ -5048,9 +5195,17 @@ async function loadSystemSettings() {
     setVal("set-tg-chat", conn.TELEGRAM_CHAT_ID || "");
     setVal("set-pub-api", conn.PUBLIC_API_BASE_URL || "");
     setVal("set-llm-enabled", conn.ENABLE_LLM_EXPLAINER === false ? "false" : "true");
-    setVal("set-llm-model", conn.LLM_MODEL || "gpt-4o-mini");
-    setVal("set-llm-base-url", conn.LLM_BASE_URL || "https://api.openai.com/v1");
+    const llmStatus = conn.LLM_PROVIDER_STATUS || {};
+    state.llmProviderKeys = llmStatus.provider_keys || {};
+    const resolvedBaseUrl = conn.LLM_BASE_URL || llmStatus.base_url || "https://openrouter.ai/api/v1";
+    const resolvedModel = conn.LLM_MODEL || llmStatus.model || "";
+    setVal("set-llm-base-url", resolvedBaseUrl);
+    setVal("set-llm-model", resolvedModel);
     setVal("set-llm-fallback-models", conn.LLM_FALLBACK_MODELS || "");
+    const provKey = detectLlmProviderFromUrl(resolvedBaseUrl);
+    setVal("set-llm-provider", provKey);
+    populateLlmModelSelect(provKey, resolvedModel);
+    updateLlmKeyBadge(resolvedBaseUrl);
 
     const prefs = data.ui_preferences || {};
     applyRuntimePreferences(prefs);
@@ -5129,16 +5284,113 @@ function bindSettingsHandlers() {
     }
   });
 
+  document.getElementById("set-llm-provider")?.addEventListener("change", e => {
+    const provKey = e.target.value || "custom";
+    applyLlmProviderSelection(provKey);
+    const label = (LLM_PROVIDER_CATALOG[provKey] || {}).label || provKey;
+    showToast(`Provider ${label} dipilih — klik Tes Koneksi LLM atau Simpan Konektivitas.`, "info");
+  });
+
+  document.getElementById("set-llm-model-select")?.addEventListener("change", e => {
+    const val = (e.target.value || "").trim();
+    const modelEl = document.getElementById("set-llm-model");
+    if (val && modelEl) modelEl.value = val;
+  });
+
+  document.getElementById("set-llm-base-url")?.addEventListener("input", e => {
+    const urlVal = (e.target.value || "").trim();
+    const provKey = detectLlmProviderFromUrl(urlVal);
+    const provEl = document.getElementById("set-llm-provider");
+    if (provEl && provEl.value !== provKey) {
+      provEl.value = provKey;
+      const curModel = (document.getElementById("set-llm-model")?.value || "").trim();
+      populateLlmModelSelect(provKey, curModel);
+    }
+    updateLlmKeyBadge(urlVal);
+  });
+
+  document.getElementById("btn-goto-api-keys-llm")?.addEventListener("click", () => {
+    document.querySelector('.nav-link[data-view="apikeys"]')?.click();
+  });
+
   document.querySelectorAll(".llm-preset-btn").forEach(btn => {
     btn.addEventListener("click", () => {
       const urlVal = btn.getAttribute("data-llm-url") || "";
       const modelVal = btn.getAttribute("data-llm-model") || "";
-      const urlEl = document.getElementById("set-llm-base-url");
-      const modelEl = document.getElementById("set-llm-model");
-      if (urlEl && urlVal) urlEl.value = urlVal;
-      if (modelEl && modelVal) modelEl.value = modelVal;
+      const provKey = btn.getAttribute("data-llm-provider") || detectLlmProviderFromUrl(urlVal);
+      applyLlmProviderSelection(provKey, modelVal, urlVal);
       showToast(`Preset provider ${btn.textContent.trim()} dimuat (klik Simpan Konektivitas).`, "info");
     });
+  });
+
+  document.getElementById("btn-fetch-llm-models")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-fetch-llm-models");
+    const urlVal = (document.getElementById("set-llm-base-url")?.value || "").trim();
+    const curModel = (document.getElementById("set-llm-model")?.value || "").trim();
+    const provKey = detectLlmProviderFromUrl(urlVal);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Memuat...";
+    }
+    try {
+      const qs = urlVal ? `?base_url=${encodeURIComponent(urlVal)}` : "";
+      const res = await apiFetch(`${API_BASE}/system/settings/llm/models${qs}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (Array.isArray(data.models) && data.models.length > 0) {
+        populateLlmModelSelect(provKey, curModel, data.models);
+        showToast(data.detail || `${data.models.length} model berhasil dimuat.`, "success");
+      } else {
+        showToast(data.detail || "Tidak ada daftar model yang dikembalikan provider.", "warning");
+      }
+    } catch (err) {
+      showToast(`Gagal memuat daftar model: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Muat Model Live";
+      }
+    }
+  });
+
+  document.getElementById("btn-test-llm")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-test-llm");
+    const box = document.getElementById("llm-test-result");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Menguji LLM...";
+    }
+    try {
+      const payload = {
+        LLM_BASE_URL: (document.getElementById("set-llm-base-url")?.value || "").trim() || undefined,
+        LLM_MODEL: (document.getElementById("set-llm-model")?.value || "").trim() || undefined,
+        LLM_FALLBACK_MODELS: (document.getElementById("set-llm-fallback-models")?.value || "").trim()
+      };
+      const res = await apiFetch(`${API_BASE}/system/settings/llm/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (box) {
+        box.classList.remove("hidden", "bg-emerald-50", "border-emerald-200", "text-emerald-800", "bg-red-50", "border-red-200", "text-red-800");
+        if (data.connected) {
+          box.classList.add("bg-emerald-50", "border-emerald-200", "text-emerald-800");
+        } else {
+          box.classList.add("bg-red-50", "border-red-200", "text-red-800");
+        }
+        box.textContent = data.detail || (data.connected ? "Terhubung ke LLM." : "Koneksi LLM gagal.");
+      }
+      showToast(data.connected ? `LLM ${data.provider_label} terhubung (${data.model_used}).` : `Uji LLM gagal: ${data.provider_label}.`, data.connected ? "success" : "error");
+    } catch (err) {
+      showToast(`Uji koneksi LLM gagal: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Tes Koneksi LLM";
+      }
+    }
   });
 
   document.getElementById("form-settings-connectivity")?.addEventListener("submit", async e => {
@@ -5146,6 +5398,9 @@ function bindSettingsHandlers() {
     const btn = document.getElementById("btn-save-connectivity");
     if (btn) btn.disabled = true;
     try {
+      const baseUrlVal = (document.getElementById("set-llm-base-url")?.value || "").trim();
+      const provKey = detectLlmProviderFromUrl(baseUrlVal || "https://openrouter.ai/api/v1");
+      const cat = LLM_PROVIDER_CATALOG[provKey] || LLM_PROVIDER_CATALOG.openrouter;
       const payload = {
         WAZUH_API_URL: (document.getElementById("set-wazuh-url")?.value || "").trim(),
         WAZUH_API_USER: (document.getElementById("set-wazuh-user")?.value || "").trim(),
@@ -5155,8 +5410,8 @@ function bindSettingsHandlers() {
         TELEGRAM_CHAT_ID: (document.getElementById("set-tg-chat")?.value || "").trim(),
         PUBLIC_API_BASE_URL: (document.getElementById("set-pub-api")?.value || "").trim(),
         ENABLE_LLM_EXPLAINER: document.getElementById("set-llm-enabled")?.value !== "false",
-        LLM_MODEL: (document.getElementById("set-llm-model")?.value || "").trim() || "gpt-4o-mini",
-        LLM_BASE_URL: (document.getElementById("set-llm-base-url")?.value || "").trim() || "https://api.openai.com/v1",
+        LLM_MODEL: (document.getElementById("set-llm-model")?.value || "").trim() || cat.defaultModel,
+        LLM_BASE_URL: baseUrlVal || cat.baseUrl,
         LLM_FALLBACK_MODELS: (document.getElementById("set-llm-fallback-models")?.value || "").trim()
       };
       const res = await apiFetch(`${API_BASE}/system/settings/connectivity`, {

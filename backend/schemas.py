@@ -406,6 +406,13 @@ class ConnectivitySettingsUpdateRequest(BaseModel):
     LLM_APP_TITLE: Optional[str] = Field(default=None, max_length=80)
 
 
+class LlmTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    LLM_BASE_URL: Optional[str] = Field(default=None, max_length=256)
+    LLM_MODEL: Optional[str] = Field(default=None, max_length=160)
+    LLM_FALLBACK_MODELS: Optional[str] = Field(default=None, max_length=400)
+
+
 class UiPreferencesUpdateRequest(BaseModel):
     auto_refresh_ms: Optional[int] = Field(default=None, ge=5000, le=300000)
     live_sync_interval_ms: Optional[int] = Field(default=None, ge=10000, le=300000)

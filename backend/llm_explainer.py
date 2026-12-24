@@ -20,6 +20,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import requests
 from dotenv import dotenv_values
@@ -47,8 +48,55 @@ def _read_setting(key: str, default: str = "") -> str:
 
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_OLLAMA_MODEL = "llama3.2"
+
+_TRUSTED_PROVIDER_HOSTS = frozenset(
+    {
+        "openrouter.ai",
+        "api.openai.com",
+        "generativelanguage.googleapis.com",
+        "api.groq.com",
+        "127.0.0.1",
+        "localhost",
+    }
+)
+
+_POPULAR_MODEL_HINTS = (
+    "openai/gpt-4o-mini",
+    "openai/gpt-4.1-mini",
+    "openai/gpt-4o",
+    "google/gemini-2.5-flash",
+    "google/gemini-2.5-pro",
+    "anthropic/claude-3.5-haiku",
+    "anthropic/claude-sonnet-4",
+    "meta-llama/llama-3.3-70b-instruct",
+    "gpt-4o-mini",
+    "gpt-4.1-mini",
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "llama-3.3-70b-versatile",
+)
+
+
+def clear_llm_cache() -> None:
+    """Membersihkan cache penjelasan AI agar pergantian provider/model langsung berlaku."""
+    with _COOLDOWN_LOCK:
+        _EXPLANATION_CACHE.clear()
+
+
+def _clean_secret(val: str) -> str:
+    s = str(val or "").strip()
+    if not s or s.startswith("YOUR_"):
+        return ""
+    return s
 
 
 def _normalize_llm_base_url(raw_url: str) -> str:
@@ -84,46 +132,145 @@ def _detect_provider_label(base_url: str) -> str:
     return "LLM"
 
 
-def get_llm_config() -> Dict[str, Any]:
+def _default_model_for_base_url(base_url: str) -> str:
+    label = _detect_provider_label(base_url)
+    if label == "OpenRouter":
+        return DEFAULT_OPENROUTER_MODEL
+    if label == "Gemini":
+        return DEFAULT_GEMINI_MODEL
+    if label == "Groq":
+        return DEFAULT_GROQ_MODEL
+    if label == "LLM Lokal":
+        return DEFAULT_OLLAMA_MODEL
+    return DEFAULT_OPENAI_MODEL
+
+
+def _select_provider_key(
+    base_url: str,
+    keys: Dict[str, str],
+) -> Tuple[str, str]:
+    """Memilih API key yang cocok dengan provider tujuan tanpa mencampur key lintas provider."""
+    label = _detect_provider_label(base_url)
+    llm_key = keys["LLM_API_KEY"]
+
+    def _safe_llm_override(allow_prefixes: Tuple[str, ...] = (), deny_prefixes: Tuple[str, ...] = ()) -> str:
+        if not llm_key:
+            return ""
+        if deny_prefixes and any(llm_key.startswith(p) for p in deny_prefixes):
+            return ""
+        if allow_prefixes and not any(llm_key.startswith(p) for p in allow_prefixes):
+            return ""
+        return llm_key
+
+    if label == "OpenRouter":
+        if keys["OPENROUTER_API_KEY"]:
+            return keys["OPENROUTER_API_KEY"], "OPENROUTER_API_KEY"
+        if _safe_llm_override(deny_prefixes=("AIza", "gsk_")):
+            return llm_key, "LLM_API_KEY"
+        return "", "OPENROUTER_API_KEY"
+
+    if label == "Gemini":
+        if keys["GEMINI_API_KEY"]:
+            return keys["GEMINI_API_KEY"], "GEMINI_API_KEY"
+        if _safe_llm_override(deny_prefixes=("sk-or-", "gsk_")):
+            return llm_key, "LLM_API_KEY"
+        return "", "GEMINI_API_KEY"
+
+    if label == "Groq":
+        if keys["GROQ_API_KEY"]:
+            return keys["GROQ_API_KEY"], "GROQ_API_KEY"
+        if _safe_llm_override(deny_prefixes=("sk-or-", "AIza")):
+            return llm_key, "LLM_API_KEY"
+        return "", "GROQ_API_KEY"
+
+    if label == "OpenAI":
+        if keys["OPENAI_API_KEY"]:
+            return keys["OPENAI_API_KEY"], "OPENAI_API_KEY"
+        if _safe_llm_override(deny_prefixes=("sk-or-", "AIza", "gsk_")):
+            return llm_key, "LLM_API_KEY"
+        return "", "OPENAI_API_KEY"
+
+    if label == "LLM Lokal":
+        if llm_key:
+            return llm_key, "LLM_API_KEY"
+        return "", "OPTIONAL_LOCAL"
+
+    # Endpoint kustom OpenAI-compatible
+    for kname in ("LLM_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY"):
+        if keys[kname]:
+            return keys[kname], kname
+    return "", "LLM_API_KEY"
+
+
+def _is_auth_target_allowed(candidate_url: str, saved_base_url: str) -> bool:
+    """Mencegah pengiriman API key ke host sembarang (guard SSRF) saat test/list model."""
+    parsed = urlparse(str(candidate_url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if host in _TRUSTED_PROVIDER_HOSTS:
+        return True
+    saved_parsed = urlparse(str(saved_base_url or "").strip())
+    saved_host = (saved_parsed.hostname or "").strip().lower()
+    return bool(saved_host and host == saved_host)
+
+
+def get_llm_config(
+    *,
+    override_base_url: Optional[str] = None,
+    override_model: Optional[str] = None,
+    override_fallback_models: Optional[str] = None,
+) -> Dict[str, Any]:
     enabled_raw = _read_setting("ENABLE_LLM_EXPLAINER", "true").lower()
-    explicit_base_url = _normalize_llm_base_url(_read_setting("LLM_BASE_URL", ""))
-    explicit_model = _read_setting("LLM_MODEL", "")
-    fallback_models_raw = _read_setting("LLM_FALLBACK_MODELS", "")
+    saved_base_url = _normalize_llm_base_url(_read_setting("LLM_BASE_URL", ""))
+    explicit_base_url = (
+        _normalize_llm_base_url(override_base_url)
+        if override_base_url is not None and str(override_base_url).strip() != ""
+        else saved_base_url
+    )
+    explicit_model = (
+        str(override_model).strip()
+        if override_model is not None and str(override_model).strip() != ""
+        else _read_setting("LLM_MODEL", "")
+    )
+    fallback_models_raw = (
+        str(override_fallback_models)
+        if override_fallback_models is not None
+        else _read_setting("LLM_FALLBACK_MODELS", "")
+    )
     site_url = _read_setting("LLM_SITE_URL", "")
     app_title = _read_setting("LLM_APP_TITLE", "UEBA Sentinel v3.0")
 
-    llm_key = _read_setting("LLM_API_KEY", "")
-    openrouter_key = _read_setting("OPENROUTER_API_KEY", "")
-    openai_key = _read_setting("OPENAI_API_KEY", "")
-    for cand in (llm_key, openrouter_key, openai_key):
-        if cand and not cand.startswith("YOUR_"):
-            api_key = cand
-            break
-    else:
-        api_key = ""
+    keys = {
+        "LLM_API_KEY": _clean_secret(_read_setting("LLM_API_KEY", "")),
+        "OPENROUTER_API_KEY": _clean_secret(_read_setting("OPENROUTER_API_KEY", "")),
+        "OPENAI_API_KEY": _clean_secret(_read_setting("OPENAI_API_KEY", "")),
+        "GEMINI_API_KEY": _clean_secret(_read_setting("GEMINI_API_KEY", "")),
+        "GROQ_API_KEY": _clean_secret(_read_setting("GROQ_API_KEY", "")),
+    }
 
-    used_openrouter_key = bool(
-        (openrouter_key and api_key == openrouter_key)
-        or api_key.startswith("sk-or-")
-    )
-
-    if explicit_base_url and not (
-        used_openrouter_key and explicit_base_url == DEFAULT_OPENAI_BASE_URL
-    ):
+    if explicit_base_url:
         base_url = explicit_base_url
-    elif used_openrouter_key:
+        # Compat guard: bila user hanya mengisi OPENROUTER_API_KEY namun LLM_BASE_URL masih default OpenAI
+        if (
+            override_base_url is None
+            and base_url == DEFAULT_OPENAI_BASE_URL
+            and not keys["OPENAI_API_KEY"]
+            and (keys["OPENROUTER_API_KEY"] or keys["LLM_API_KEY"].startswith("sk-or-"))
+        ):
+            base_url = DEFAULT_OPENROUTER_BASE_URL
+    elif keys["OPENROUTER_API_KEY"] or keys["LLM_API_KEY"].startswith("sk-or-"):
         base_url = DEFAULT_OPENROUTER_BASE_URL
+    elif keys["GEMINI_API_KEY"] or keys["LLM_API_KEY"].startswith("AIza"):
+        base_url = DEFAULT_GEMINI_BASE_URL
+    elif keys["GROQ_API_KEY"] or keys["LLM_API_KEY"].startswith("gsk_"):
+        base_url = DEFAULT_GROQ_BASE_URL
     else:
         base_url = DEFAULT_OPENAI_BASE_URL
 
+    api_key, api_key_source = _select_provider_key(base_url, keys)
     is_openrouter = "openrouter.ai" in base_url.lower()
-    if explicit_model:
-        model = explicit_model
-    elif is_openrouter:
-        model = DEFAULT_OPENROUTER_MODEL
-    else:
-        model = DEFAULT_OPENAI_MODEL
-
+    model = explicit_model if explicit_model else _default_model_for_base_url(base_url)
     fallback_models = [m for m in _parse_model_list(fallback_models_raw) if m != model]
 
     try:
@@ -138,15 +285,33 @@ def get_llm_config() -> Dict[str, Any]:
     return {
         "enabled": enabled_raw not in {"0", "false", "no", "off"},
         "base_url": base_url,
+        "saved_base_url": saved_base_url or base_url,
         "provider_label": _detect_provider_label(base_url),
         "is_openrouter": is_openrouter,
         "model": model,
         "fallback_models": fallback_models,
         "api_key": api_key,
+        "api_key_source": api_key_source,
+        "provider_keys": {k: bool(v) for k, v in keys.items()},
         "site_url": site_url,
         "app_title": app_title or "UEBA Sentinel v3.0",
         "timeout_seconds": timeout_sec,
         "cooldown_seconds": cooldown_sec,
+    }
+
+
+def get_llm_public_status() -> Dict[str, Any]:
+    """Ringkasan non-secret status LLM aktif untuk ditampilkan di Web Dashboard."""
+    cfg = get_llm_config()
+    return {
+        "enabled": cfg["enabled"],
+        "provider_label": cfg["provider_label"],
+        "base_url": cfg["base_url"],
+        "model": cfg["model"],
+        "fallback_models": cfg["fallback_models"],
+        "api_key_source": cfg["api_key_source"],
+        "key_configured": bool(cfg["api_key"]) or cfg["provider_label"] == "LLM Lokal",
+        "provider_keys": cfg["provider_keys"],
     }
 
 
@@ -182,6 +347,8 @@ def _summarize_llm_error(exc: Exception, provider_label: str = "LLM") -> str:
         return f"API Key {label} tidak valid · HTTP 401"
     if "402" in low or "insufficient credits" in low or "more credits" in low:
         return f"Saldo/kredit {label} tidak mencukupi · HTTP 402"
+    if "data policy" in low or ("404" in low and ("privacy" in low or "guardrail" in low or "data_collection" in low)):
+        return f"Kebijakan privasi/data policy {label} memblokir endpoint model · HTTP 404"
     if "404" in low or "no endpoints found" in low or "model_not_found" in low:
         return f"Model LLM tidak ditemukan di {label} · HTTP 404"
     if "429" in low or "rate_limit" in low or "insufficient_quota" in low:
@@ -469,3 +636,213 @@ def investigate_and_explain_alert(
         note_tag=f"Analisis Deterministik ({_summarize_llm_error(last_exc or RuntimeError('unknown'), cfg.get('provider_label', 'LLM'))})",
     )
     return fallback_txt, "deterministic_fallback"
+
+
+def _build_llm_headers(cfg: Dict[str, Any], include_auth: bool = True) -> Dict[str, str]:
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    if include_auth and cfg.get("api_key"):
+        headers["Authorization"] = f"Bearer {cfg['api_key']}"
+    if cfg.get("is_openrouter"):
+        if cfg.get("site_url"):
+            headers["HTTP-Referer"] = cfg["site_url"]
+        if cfg.get("app_title"):
+            headers["X-Title"] = cfg["app_title"]
+    return headers
+
+
+def test_llm_connection(
+    *,
+    override_base_url: Optional[str] = None,
+    override_model: Optional[str] = None,
+    override_fallback_models: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Menguji koneksi LLM secara langsung (read-only ping) tanpa mengekspos API key."""
+    cfg = get_llm_config(
+        override_base_url=override_base_url,
+        override_model=override_model,
+        override_fallback_models=override_fallback_models,
+    )
+    provider = cfg["provider_label"]
+    base_url = cfg["base_url"]
+    key_source = cfg["api_key_source"]
+    is_local = provider == "LLM Lokal"
+
+    if not cfg["api_key"] and not is_local:
+        return {
+            "connected": False,
+            "provider_label": provider,
+            "base_url": base_url,
+            "model_used": cfg["model"],
+            "used_fallback": False,
+            "api_key_source": key_source,
+            "latency_ms": 0.0,
+            "status_code": None,
+            "detail": f"API Key {key_source} belum diisi untuk provider {provider}. Tambahkan di menu Manajemen API Key.",
+            "raw_error_hint": "missing_api_key",
+        }
+
+    include_auth = _is_auth_target_allowed(base_url, cfg["saved_base_url"])
+    if not include_auth:
+        return {
+            "connected": False,
+            "provider_label": provider,
+            "base_url": base_url,
+            "model_used": cfg["model"],
+            "used_fallback": False,
+            "api_key_source": key_source,
+            "latency_ms": 0.0,
+            "status_code": None,
+            "detail": "Untuk keamanan SSRF, uji koneksi ke host kustom hanya diizinkan setelah URL disimpan terlebih dahulu.",
+            "raw_error_hint": "untrusted_unsaved_host",
+        }
+
+    headers = _build_llm_headers(cfg, include_auth=include_auth)
+    endpoint = f"{base_url}/chat/completions"
+    models_to_try = [cfg["model"], *(cfg.get("fallback_models") or [])]
+
+    t0 = time.perf_counter()
+    last_status: Optional[int] = None
+    last_err_text = ""
+    attempts: List[str] = []
+
+    for idx, model_name in enumerate(models_to_try):
+        try:
+            resp = requests.post(
+                endpoint,
+                headers=headers,
+                json={
+                    "model": model_name,
+                    "temperature": 0.0,
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "Balas tepat dengan satu kata: OK"}],
+                },
+                timeout=cfg["timeout_seconds"],
+            )
+            last_status = resp.status_code
+            if resp.status_code == 200:
+                body = resp.json()
+                choices = body.get("choices") or []
+                reply = _extract_choice_text((choices[0] or {}).get("message") or {}) if choices else ""
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                fb_note = f" (fallback dari {cfg['model']})" if idx > 0 else ""
+                return {
+                    "connected": True,
+                    "provider_label": provider,
+                    "base_url": base_url,
+                    "model_used": model_name,
+                    "used_fallback": idx > 0,
+                    "api_key_source": key_source,
+                    "latency_ms": latency_ms,
+                    "status_code": 200,
+                    "detail": f"Terhubung ke {provider} · model '{model_name}'{fb_note} · respons '{(reply or 'OK')[:40]}' ({latency_ms} ms).",
+                    "raw_error_hint": "",
+                }
+            snippet = resp.text.replace(cfg["api_key"], "***")[:240] if cfg["api_key"] else resp.text[:240]
+            last_err_text = f"HTTP {resp.status_code}: {snippet}"
+            attempts.append(f"{model_name} -> HTTP {resp.status_code}")
+            if not _should_retry_with_fallback_model(RuntimeError(last_err_text)):
+                break
+        except Exception as exc:
+            err_s = str(exc)
+            if cfg["api_key"]:
+                err_s = err_s.replace(cfg["api_key"], "***")
+            last_err_text = err_s[:240]
+            attempts.append(f"{model_name} -> ERR")
+            break
+
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    summary = _summarize_llm_error(RuntimeError(last_err_text or "unknown"), provider)
+    hint = ""
+    if cfg["is_openrouter"] and "/" not in cfg["model"]:
+        hint = " Slug OpenRouter wajib memakai prefix vendor, misalnya 'openai/gpt-4o-mini' atau 'google/gemini-2.5-flash'."
+    elif "data policy" in last_err_text.lower() or "privacy" in last_err_text.lower():
+        hint = " Periksa pengaturan Privacy / Data Policy & Allowed Providers di dashboard akun OpenRouter Anda."
+    return {
+        "connected": False,
+        "provider_label": provider,
+        "base_url": base_url,
+        "model_used": cfg["model"],
+        "used_fallback": False,
+        "api_key_source": key_source,
+        "latency_ms": latency_ms,
+        "status_code": last_status,
+        "detail": f"{summary}.{hint} Detail: {last_err_text} | Percobaan: {', '.join(attempts)}",
+        "raw_error_hint": last_err_text,
+    }
+
+
+def fetch_available_llm_models(override_base_url: Optional[str] = None) -> Dict[str, Any]:
+    """Mengambil daftar model live dari endpoint OpenAI-compatible ({base_url}/models)."""
+    cfg = get_llm_config(override_base_url=override_base_url)
+    provider = cfg["provider_label"]
+    base_url = cfg["base_url"]
+    is_local = provider == "LLM Lokal"
+    include_auth = _is_auth_target_allowed(base_url, cfg["saved_base_url"])
+
+    if not include_auth:
+        return {
+            "provider_label": provider,
+            "base_url": base_url,
+            "key_configured": bool(cfg["api_key"]) or is_local,
+            "models": [],
+            "detail": "Untuk keamanan SSRF, daftar model host kustom hanya bisa dimuat setelah URL disimpan.",
+        }
+
+    # OpenRouter /models bersifat publik (bisa dimuat meski key belum terisi), provider lain butuh key
+    if not cfg["api_key"] and not is_local and not cfg["is_openrouter"]:
+        return {
+            "provider_label": provider,
+            "base_url": base_url,
+            "key_configured": False,
+            "models": [],
+            "detail": f"API Key {cfg['api_key_source']} belum diatur untuk memuat model live {provider}.",
+        }
+
+    headers = _build_llm_headers(cfg, include_auth=bool(cfg["api_key"]))
+    try:
+        resp = requests.get(f"{base_url}/models", headers=headers, timeout=cfg["timeout_seconds"])
+        if resp.status_code != 200:
+            snippet = resp.text.replace(cfg["api_key"], "***")[:160] if cfg["api_key"] else resp.text[:160]
+            return {
+                "provider_label": provider,
+                "base_url": base_url,
+                "key_configured": bool(cfg["api_key"]) or is_local,
+                "models": [],
+                "detail": f"Gagal memuat daftar model dari {provider}: HTTP {resp.status_code} ({snippet}).",
+            }
+        data = resp.json()
+        raw_items = data.get("data") if isinstance(data, dict) else []
+        parsed_models: List[Dict[str, Any]] = []
+        seen = set()
+        for item in raw_items or []:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if mid.startswith("models/"):
+                mid = mid[len("models/"):]
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            name = str(item.get("name") or mid).strip()
+            parsed_models.append({"id": mid, "label": name, "is_free": mid.endswith(":free")})
+
+        popular_rank = {slug: i for i, slug in enumerate(_POPULAR_MODEL_HINTS)}
+        parsed_models.sort(key=lambda m: (0 if m["id"] in popular_rank else 1, popular_rank.get(m["id"], 999), m["id"]))
+        return {
+            "provider_label": provider,
+            "base_url": base_url,
+            "key_configured": bool(cfg["api_key"]) or is_local,
+            "models": parsed_models[:200],
+            "detail": f"Berhasil memuat {min(len(parsed_models), 200)} model aktif dari {provider} (total {len(parsed_models)}).",
+        }
+    except Exception as exc:
+        err_s = str(exc)
+        if cfg["api_key"]:
+            err_s = err_s.replace(cfg["api_key"], "***")
+        return {
+            "provider_label": provider,
+            "base_url": base_url,
+            "key_configured": bool(cfg["api_key"]) or is_local,
+            "models": [],
+            "detail": f"Tidak dapat menghubungi {provider}/models: {err_s[:160]}.",
+        }
