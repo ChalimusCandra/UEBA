@@ -4994,6 +4994,8 @@ function formatSystemEndpointError(res, data) {
   return (data && data.detail) || `HTTP ${res?.status || "?"}`;
 }
 
+let llmProviderKeys = {};
+
 const LLM_PROVIDER_CATALOG = {
   openrouter: {
     label: "OpenRouter",
@@ -5107,7 +5109,7 @@ function updateLlmKeyBadge(rawUrl) {
   if (!badge) return;
   const provKey = detectLlmProviderFromUrl(rawUrl);
   const cat = LLM_PROVIDER_CATALOG[provKey] || LLM_PROVIDER_CATALOG.custom;
-  const pkeys = state.llmProviderKeys || {};
+  const pkeys = llmProviderKeys || {};
   if (provKey === "ollama") {
     badge.textContent = "Provider lokal: tidak wajib API Key (opsional via LLM_API_KEY).";
     badge.className = "text-xs text-emerald-700 font-medium";
@@ -5202,7 +5204,7 @@ async function loadSystemSettings() {
     setVal("set-pub-api", conn.PUBLIC_API_BASE_URL || "");
     setVal("set-llm-enabled", conn.ENABLE_LLM_EXPLAINER === false ? "false" : "true");
     const llmStatus = conn.LLM_PROVIDER_STATUS || {};
-    state.llmProviderKeys = llmStatus.provider_keys || {};
+    llmProviderKeys = llmStatus.provider_keys || {};
     const resolvedBaseUrl = conn.LLM_BASE_URL || llmStatus.base_url || "https://openrouter.ai/api/v1";
     const resolvedModel = conn.LLM_MODEL || llmStatus.model || "";
     setVal("set-llm-base-url", resolvedBaseUrl);

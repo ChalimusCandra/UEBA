@@ -146,6 +146,8 @@ class ForensicEvidence(BaseModel):
     parent_child_pairs: List[str] = Field(default_factory=list)
     observed_original_filenames: List[str] = Field(default_factory=list)
     observed_file_hashes: List[str] = Field(default_factory=list)
+    observed_companies: List[str] = Field(default_factory=list)
+    observed_products: List[str] = Field(default_factory=list)
     hard_evasion_lolbin_count: Optional[int] = Field(default=None, ge=0)
     ambiguous_temp_exec_count: Optional[int] = Field(default=None, ge=0)
 
