@@ -1456,6 +1456,8 @@ class CrossOSCollector:
                 "ambiguous_temp_exec_count": 0,
                 "observed_original_filenames": [],
                 "observed_file_hashes": [],
+                "observed_companies": [],
+                "observed_products": [],
             }
         return meta_store[mkey]
 
@@ -2093,7 +2095,7 @@ class CrossOSCollector:
                 if parent_name:
                     pair = f"{parent_name}->{proc_name}"
                     bucket.add_unique(meta["parent_child_pairs"], pair)
-            # Ekstraksi metadata aktual Sysmon EID 1 (Opsi A: OriginalFileName anti-masquerading, Hashes=SHA256)
+            # Ekstraksi metadata aktual Sysmon EID 1 (Opsi A: OriginalFileName anti-masquerading, Hashes=SHA256, Company & Product audit-only)
             orig_fname_raw = str(ev.get("originalFileName") or ev.get("OriginalFileName") or "").strip()
             orig_fname_base = Path(orig_fname_raw.replace("\\", "/")).name.lower() if orig_fname_raw else ""
             if orig_fname_base and orig_fname_base != "-":
@@ -2103,6 +2105,12 @@ class CrossOSCollector:
                 sha_m = re.search(r"SHA256=([A-Fa-f0-9]{64})", hashes_raw)
                 hash_tok = f"SHA256={sha_m.group(1).upper()}" if sha_m else hashes_raw[:80]
                 bucket.add_unique(meta.setdefault("observed_file_hashes", []), hash_tok)
+            company_raw = str(ev.get("company") or ev.get("Company") or "").strip()
+            if company_raw and company_raw not in {"-", "?"}:
+                bucket.add_unique(meta.setdefault("observed_companies", []), company_raw[:80])
+            product_raw = str(ev.get("product") or ev.get("Product") or "").strip()
+            if product_raw and product_raw not in {"-", "?"}:
+                bucket.add_unique(meta.setdefault("observed_products", []), product_raw[:80])
             is_masqueraded_lolbin = bool(
                 orig_fname_base
                 and orig_fname_base in _LOLBIN_ORIGINAL_FILENAMES
@@ -2534,6 +2542,16 @@ class CrossOSCollector:
             for x in (bucket_meta.get("observed_file_hashes") or [])[:30]
             if str(x).strip()
         ]
+        obs_companies = [
+            str(x).strip()[:80]
+            for x in (bucket_meta.get("observed_companies") or [])[:30]
+            if str(x).strip()
+        ]
+        obs_products = [
+            str(x).strip()[:80]
+            for x in (bucket_meta.get("observed_products") or [])[:30]
+            if str(x).strip()
+        ]
         fe_payload: Dict[str, Any] = {
             "sample_command_lines": cmds_combined,
             "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
@@ -2544,6 +2562,8 @@ class CrossOSCollector:
             "parent_child_pairs": obs_pairs,
             "observed_original_filenames": obs_orig_fnames,
             "observed_file_hashes": obs_file_hashes,
+            "observed_companies": obs_companies,
+            "observed_products": obs_products,
         }
         if bucket.os_type == "windows":
             fe_payload["hard_evasion_lolbin_count"] = int(bucket_meta.get("hard_evasion_lolbin_count", 0))
