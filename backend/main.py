@@ -29,6 +29,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request, Security
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
@@ -344,6 +345,29 @@ app = FastAPI(
 
 raw_cors = os.getenv("CORS_ALLOWED_ORIGINS", "*").strip()
 cors_origins = ["*"] if raw_cors == "*" else [o.strip() for o in raw_cors.split(",") if o.strip()]
+
+class _SelectiveGZipMiddleware:
+    """Aktifkan gzip untuk respons JSON API (termasuk /telemetry/timeline) tanpa menyentuh stream ZIP/.gz."""
+
+    _SKIP_PREFIXES = ("/api/v1/system/raw-backups/", "/api/v1/datasets/")
+
+    def __init__(self, asgi_app, minimum_size: int = 1024):
+        self._raw_app = asgi_app
+        self._gzip_app = GZipMiddleware(asgi_app, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = str(scope.get("path") or "")
+            if any(path.startswith(p) for p in self._SKIP_PREFIXES):
+                await self._raw_app(scope, receive, send)
+                return
+            await self._gzip_app(scope, receive, send)
+            return
+        await self._raw_app(scope, receive, send)
+
+
+# Pasang gzip di dalam CORSMiddleware (urutan LIFO Starlette) agar header CORS tetap utuh.
+app.add_middleware(_SelectiveGZipMiddleware, minimum_size=1024)
 
 app.add_middleware(
     CORSMiddleware,

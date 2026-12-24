@@ -3348,7 +3348,11 @@ function computeClientTriageSummary(items) {
   };
 }
 
+let timelineInFlight = false;
+
 async function fetchTimeline() {
+  if (timelineInFlight) return;
+  timelineInFlight = true;
   try {
     const res = await apiFetch(`${API_BASE}/telemetry/timeline?model=all&limit=300`);
     if (!res.ok) return;
@@ -3360,6 +3364,8 @@ async function fetchTimeline() {
     applyAllFiltersAndRedraw(false);
   } catch (e) {
     console.error("Failed fetching timeline:", e);
+  } finally {
+    timelineInFlight = false;
   }
 }
 
