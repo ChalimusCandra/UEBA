@@ -3476,6 +3476,113 @@ def run_priority3_checks() -> List[Tuple[str, bool, str]]:
         f"fe_local={'127.0.0.1:8000' in fe_cfg} dp_local={'127.0.0.1:8000' in dp_cfg} jwt_bat={'Login JWT' in bat_txt}",
     ))
 
+    # 4. Optimasi Prompt & Payload Dynamic LLM Explainer (anti-parroting, pre-translation, temperature=0.2, max_tokens=320)
+    captured_payloads: List[Dict[str, Any]] = []
+
+    def _capture_llm_post(url, headers=None, json=None, timeout=None):
+        captured_payloads.append(dict(json or {}))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": (
+                        "- **Apa yang terjadi:** Akun `andra` di `WIN-NEW-04` menjalankan `SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE`.\n"
+                        "- **Kenapa ini mencurigakan:** Tugas terjadwal sering dipakai untuk persistensi, namun akun masih `PROFILING`.\n"
+                        "- **Cek cepat sekarang:**\n"
+                        "  1. Periksa asal task `UbtFrameworkService`.\n"
+                        "  2. Jika resmi Acer, tandai `/fp`."
+                    )
+                }
+            }]
+        }
+        return resp
+
+    ctx_prof = {
+        "entity_profile": {"baseline_status": "PROFILING", "clean_window_count": 36, "quarantined_window_count": 46, "observation_days": 7},
+        "recent_windows": [{"severity_level": "NORMAL"}, {"severity_level": "CRITICAL"}],
+        "cross_agent_elevated": [],
+    }
+    ctx_mat = {
+        "entity_profile": {"baseline_status": "MATURE", "clean_window_count": 80, "quarantined_window_count": 1, "observation_days": 14},
+        "recent_windows": [],
+        "cross_agent_elevated": [],
+    }
+    pred_sample = {
+        "hybrid_ensemble": {"combined_risk_score": 99.5, "severity": "CRITICAL", "detection_source": "TEST"},
+        "explainability_mad": [
+            {"feature": "total_events", "observed_value": 76.0, "profile_median": 18.0, "robust_z_score": 48.83},
+            {"feature": "unseen_process_count", "observed_value": 18.0, "profile_median": 0.0, "robust_z_score": 36.0},
+        ],
+    }
+    mitre_sample = [{"technique_id": "T1053.005", "name": "Scheduled Task/Job", "tactic": "Persistence"}]
+    fe_sample = {
+        "sample_command_lines": ["SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE"],
+        "triggered_wazuh_rules": ["67027"],
+    }
+    orig_env_path2 = _llm_mod.ENV_PATH
+    with tempfile.TemporaryDirectory() as td2:
+        fake_env2 = Path(td2) / ".env"
+        fake_env2.write_text("", encoding="utf-8")
+        _llm_mod.ENV_PATH = fake_env2
+        try:
+            with patch.dict(os.environ, {
+                "ENABLE_LLM_EXPLAINER": "true",
+                "OPENROUTER_API_KEY": "sk-or-v1-testprompt",
+                "LLM_BASE_URL": "https://openrouter.ai/api/v1",
+                "LLM_MODEL": "openai/gpt-4o-mini",
+                "LLM_COOLDOWN_SECONDS": "0",
+            }, clear=False), patch.object(
+                _llm_mod.requests, "post", side_effect=_capture_llm_post
+            ), patch.object(
+                _llm_mod, "fetch_read_only_forensic_context", return_value=ctx_prof
+            ):
+                os.environ.pop("LLM_MAX_TOKENS", None)
+                ai_txt, ai_mode = _llm_mod.investigate_and_explain_alert(
+                    agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff",
+                    window_start="2026-12-25T10:00:00+08:00", pred=pred_sample,
+                    mitre_techniques=mitre_sample, forensic=fe_sample, enable_llm_explainer=True,
+                )
+            with patch.dict(os.environ, {"LLM_MAX_TOKENS": "512"}, clear=False):
+                cfg_override = _llm_mod.get_llm_config()
+        finally:
+            _llm_mod.ENV_PATH = orig_env_path2
+
+    sent = captured_payloads[0] if captured_payloads else {}
+    sent_msgs = sent.get("messages") or [{}, {}]
+    sys_p = str((sent_msgs[0] or {}).get("content") or "")
+    usr_p = str((sent_msgs[1] or {}).get("content") or "")
+    fb_prof = _build_deterministic_fallback(
+        agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff",
+        pred=pred_sample, mitre_techniques=mitre_sample, forensic=fe_sample,
+        context=ctx_prof, playbook=None, note_tag="Analisis Deterministik",
+    )
+    mat_human = _llm_mod._format_baseline_status_human(ctx_mat["entity_profile"])
+    opt_ok = (
+        ai_mode == "llm:openai/gpt-4o-mini"
+        and sent.get("temperature") == 0.2
+        and sent.get("max_tokens") == 320
+        and cfg_override.get("max_tokens") == 512
+        and "<untrusted_telemetry_evidence>" in sys_p
+        and "CONTOH KELUARAN YANG DIHARAPKAN" in sys_p
+        and "JANGAN mengulang angka mentah" in sys_p
+        and "Total aktivitas: 76 kejadian dalam 1 jam (kebiasaan normal sekitar 18)" in usr_p
+        and "PROFILING (36 jendela bersih; 46 jendela ditahan/karantina dalam 7 hari" in usr_p
+        and "SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE" in usr_p
+        and "z_score" not in usr_p.lower()
+        and "robust_z_score" not in usr_p.lower()
+        and "MATURE (" in mat_human and "sudah stabil" in mat_human
+        and "Apa yang terjadi:" in fb_prof
+        and "SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE" in fb_prof
+        and "PROFILING" in fb_prof
+        and "UbtFrameworkService" in ai_txt
+    )
+    checks.append((
+        "P3-04_llm_prompt_pretranslation_and_fallback",
+        opt_ok,
+        f"temp={sent.get('temperature')} max_tok={sent.get('max_tokens')} ov={cfg_override.get('max_tokens')} no_z={'z_score' not in usr_p.lower()}",
+    ))
+
     return checks
 
 
