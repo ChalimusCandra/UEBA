@@ -161,11 +161,39 @@ def format_critical_alert_message(
     else:
         rules_text = "- Tidak ada aturan spesifik"
 
-    cmds = [str(c).strip() for c in (forensic.get("sample_command_lines", []) or []) if str(c).strip()][:3]
-    if cmds:
-        cmd_block = "\n".join(_esc(c[:140]) for c in cmds)
+    attr_cmds = [a for a in (forensic.get("attributed_commands", []) or []) if isinstance(a, dict)]
+    cmd_chains = forensic.get("command_chains") or {}
+    chain_summary = str(cmd_chains.get("chain_summary") or "").strip()
+    omitted_routine = int(forensic.get("routine_commands_omitted_count") or 0)
+    win_mins = int(forensic.get("window_minutes") or 60)
+    win_label = "1 jam" if win_mins == 60 else f"{win_mins} menit"
+
+    chain_html = ""
+    if attr_cmds:
+        lbl_map = {"DANGEROUS": "BERBAHAYA", "AMBIGUOUS": "AMBIGU", "NOVEL": "BARU"}
+        attr_rows = []
+        for ac in attr_cmds[:4]:
+            tag = lbl_map.get(str(ac.get("risk_level") or "NOVEL").upper(), "INFO")
+            c_txt = str(ac.get("cmd") or ac.get("process") or "").strip()[:120]
+            dr_list = [str(d) for d in (ac.get("score_drivers") or [])[:2]]
+            dr_suffix = f" ({', '.join(dr_list)})" if dr_list else ""
+            attr_rows.append(f"[{tag}] {c_txt}{dr_suffix}")
+        cmd_block = _esc("\n".join(attr_rows))
+        cmd_title = f"Perintah Pemicu Skor ({win_label})"
+        meta_notes: List[str] = []
+        if chain_summary:
+            meta_notes.append(f"<i>Rantai: {_esc(chain_summary[:180])}</i>")
+        if omitted_routine > 0:
+            meta_notes.append(f"<i>+ {omitted_routine} aktivitas rutin lain tidak menaikkan skor risiko</i>")
+        if meta_notes:
+            chain_html = "\n" + "\n".join(meta_notes)
     else:
-        cmd_block = "(Tidak ada sampel perintah)"
+        cmd_title = "Perintah Terminal"
+        cmds = [str(c).strip() for c in (forensic.get("sample_command_lines", []) or []) if str(c).strip()][:3]
+        if cmds:
+            cmd_block = "\n".join(_esc(c[:140]) for c in cmds)
+        else:
+            cmd_block = "(Tidak ada sampel perintah)"
 
     triage_footer = (
         f"<code>/ack {alert_id}</code> — Tandai sedang diinvestigasi\n"
@@ -200,8 +228,8 @@ def format_critical_alert_message(
         f"{mad_text}\n\n"
         f"<b>Aturan Wazuh</b>\n"
         f"{rules_text}\n\n"
-        f"<b>Perintah Terminal</b>\n"
-        f"<pre>{cmd_block}</pre>"
+        f"<b>{_esc(cmd_title)}</b>\n"
+        f"<pre>{cmd_block}</pre>{chain_html}"
         f"{ai_block}"
         f"{playbook_block}\n\n"
         f"<b>Tindak Lanjut</b>\n"

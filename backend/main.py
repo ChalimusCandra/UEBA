@@ -123,6 +123,7 @@ from backend.deploy_generator import (
 from backend.inference_engine import (
     UEBAInferenceEngine,
     apply_scoped_allowlist_post_eval,
+    apply_two_hop_attribution,
     build_context_flags,
 )
 from backend.llm_explainer import (
@@ -1063,6 +1064,14 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
     ens_score = pred["hybrid_ensemble"]["combined_risk_score"]
     xgb_score = pred["xgboost"]["risk_score"]
     mitre_techniques = map_forensic_to_mitre(forensic_dict, features_dict, ens_sev, os_type=os_type)
+    # Two-Hop Deterministic Command Attribution (tidak mengubah vektor 18F maupun skor deteksi)
+    forensic_dict = apply_two_hop_attribution(
+        pred=pred,
+        mitre_techniques=mitre_techniques,
+        forensic_evidence=forensic_dict,
+        os_type=os_type,
+        max_commands=15,
+    )
 
     active_allowlist = get_active_allowlist_rules_for_eval(
         agent_id=agent_id,
@@ -1315,6 +1324,12 @@ def get_telemetry_timeline(
         os_type=clean_os,
         db_path=DB_PATH,
     )
+    # Jaga payload list timeline tetap ringan (maks 6 attributed_commands per baris)
+    for rec in records:
+        fe_item = rec.get("forensic_evidence")
+        if isinstance(fe_item, dict) and isinstance(fe_item.get("attributed_commands"), list):
+            if len(fe_item["attributed_commands"]) > 6:
+                fe_item["attributed_commands"] = fe_item["attributed_commands"][:6]
     return {
         "status": "success",
         "selected_model": model,

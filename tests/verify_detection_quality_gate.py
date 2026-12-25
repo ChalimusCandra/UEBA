@@ -3476,6 +3476,113 @@ def run_priority3_checks() -> List[Tuple[str, bool, str]]:
         f"fe_local={'127.0.0.1:8000' in fe_cfg} dp_local={'127.0.0.1:8000' in dp_cfg} jwt_bat={'Login JWT' in bat_txt}",
     ))
 
+    # 4. Optimasi Prompt & Payload Dynamic LLM Explainer (anti-parroting, pre-translation, temperature=0.2, max_tokens=320)
+    captured_payloads: List[Dict[str, Any]] = []
+
+    def _capture_llm_post(url, headers=None, json=None, timeout=None):
+        captured_payloads.append(dict(json or {}))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": (
+                        "- **Apa yang terjadi:** Akun `andra` di `WIN-NEW-04` menjalankan `SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE`.\n"
+                        "- **Kenapa ini mencurigakan:** Tugas terjadwal sering dipakai untuk persistensi, namun akun masih `PROFILING`.\n"
+                        "- **Cek cepat sekarang:**\n"
+                        "  1. Periksa asal task `UbtFrameworkService`.\n"
+                        "  2. Jika resmi Acer, tandai `/fp`."
+                    )
+                }
+            }]
+        }
+        return resp
+
+    ctx_prof = {
+        "entity_profile": {"baseline_status": "PROFILING", "clean_window_count": 36, "quarantined_window_count": 46, "observation_days": 7},
+        "recent_windows": [{"severity_level": "NORMAL"}, {"severity_level": "CRITICAL"}],
+        "cross_agent_elevated": [],
+    }
+    ctx_mat = {
+        "entity_profile": {"baseline_status": "MATURE", "clean_window_count": 80, "quarantined_window_count": 1, "observation_days": 14},
+        "recent_windows": [],
+        "cross_agent_elevated": [],
+    }
+    pred_sample = {
+        "hybrid_ensemble": {"combined_risk_score": 99.5, "severity": "CRITICAL", "detection_source": "TEST"},
+        "explainability_mad": [
+            {"feature": "total_events", "observed_value": 76.0, "profile_median": 18.0, "robust_z_score": 48.83},
+            {"feature": "unseen_process_count", "observed_value": 18.0, "profile_median": 0.0, "robust_z_score": 36.0},
+        ],
+    }
+    mitre_sample = [{"technique_id": "T1053.005", "name": "Scheduled Task/Job", "tactic": "Persistence"}]
+    fe_sample = {
+        "sample_command_lines": ["SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE"],
+        "triggered_wazuh_rules": ["67027"],
+    }
+    orig_env_path2 = _llm_mod.ENV_PATH
+    with tempfile.TemporaryDirectory() as td2:
+        fake_env2 = Path(td2) / ".env"
+        fake_env2.write_text("", encoding="utf-8")
+        _llm_mod.ENV_PATH = fake_env2
+        try:
+            with patch.dict(os.environ, {
+                "ENABLE_LLM_EXPLAINER": "true",
+                "OPENROUTER_API_KEY": "sk-or-v1-testprompt",
+                "LLM_BASE_URL": "https://openrouter.ai/api/v1",
+                "LLM_MODEL": "openai/gpt-4o-mini",
+                "LLM_COOLDOWN_SECONDS": "0",
+            }, clear=False), patch.object(
+                _llm_mod.requests, "post", side_effect=_capture_llm_post
+            ), patch.object(
+                _llm_mod, "fetch_read_only_forensic_context", return_value=ctx_prof
+            ):
+                os.environ.pop("LLM_MAX_TOKENS", None)
+                ai_txt, ai_mode = _llm_mod.investigate_and_explain_alert(
+                    agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff",
+                    window_start="2026-12-25T10:00:00+08:00", pred=pred_sample,
+                    mitre_techniques=mitre_sample, forensic=fe_sample, enable_llm_explainer=True,
+                )
+            with patch.dict(os.environ, {"LLM_MAX_TOKENS": "512"}, clear=False):
+                cfg_override = _llm_mod.get_llm_config()
+        finally:
+            _llm_mod.ENV_PATH = orig_env_path2
+
+    sent = captured_payloads[0] if captured_payloads else {}
+    sent_msgs = sent.get("messages") or [{}, {}]
+    sys_p = str((sent_msgs[0] or {}).get("content") or "")
+    usr_p = str((sent_msgs[1] or {}).get("content") or "")
+    fb_prof = _build_deterministic_fallback(
+        agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff",
+        pred=pred_sample, mitre_techniques=mitre_sample, forensic=fe_sample,
+        context=ctx_prof, playbook=None, note_tag="Analisis Deterministik",
+    )
+    mat_human = _llm_mod._format_baseline_status_human(ctx_mat["entity_profile"])
+    opt_ok = (
+        ai_mode == "llm:openai/gpt-4o-mini"
+        and sent.get("temperature") == 0.2
+        and sent.get("max_tokens") == 320
+        and cfg_override.get("max_tokens") == 512
+        and "<untrusted_telemetry_evidence>" in sys_p
+        and "CONTOH KELUARAN YANG DIHARAPKAN" in sys_p
+        and "JANGAN mengulang angka mentah" in sys_p
+        and "Total aktivitas: 76 kejadian dalam 1 jam (kebiasaan normal sekitar 18)" in usr_p
+        and "PROFILING (36 jendela bersih; 46 jendela ditahan/karantina dalam 7 hari" in usr_p
+        and "SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE" in usr_p
+        and "z_score" not in usr_p.lower()
+        and "robust_z_score" not in usr_p.lower()
+        and "MATURE (" in mat_human and "sudah stabil" in mat_human
+        and "Apa yang terjadi:" in fb_prof
+        and "SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE" in fb_prof
+        and "PROFILING" in fb_prof
+        and "UbtFrameworkService" in ai_txt
+    )
+    checks.append((
+        "P3-04_llm_prompt_pretranslation_and_fallback",
+        opt_ok,
+        f"temp={sent.get('temperature')} max_tok={sent.get('max_tokens')} ov={cfg_override.get('max_tokens')} no_z={'z_score' not in usr_p.lower()}",
+    ))
+
     return checks
 
 
@@ -3995,6 +4102,227 @@ def run_dynamic_generalization_checks(engine: UEBAInferenceEngine) -> List[Tuple
     return checks
 
 
+def run_two_hop_attribution_checks(engine: UEBAInferenceEngine) -> List[Tuple[str, bool, str]]:
+    """Two-Hop Deterministic Command Attribution & Rekonstruksi Rantai Perintah (ATTR-01 s/d ATTR-05)."""
+    import time as _time
+    import pandas as _pd
+    from collector.collector_wazuh import CrossOSCollector
+    from backend.inference_engine import apply_two_hop_attribution, compute_xgb_tree_contribs
+    from backend.llm_explainer import _build_deterministic_fallback, _build_pretranslated_user_message
+    from backend.schemas import ForensicEvidence
+    from backend.telegram_service import format_critical_alert_message
+
+    checks: List[Tuple[str, bool, str]] = []
+
+    # ATTR-01: 50 perintah rutin + 1 SCHTASKS.exe + 1 biner %TEMP% (plus secret wajib disensor)
+    with tempfile.TemporaryDirectory() as td:
+        col = CrossOSCollector(state_path=Path(td) / "s.json", rules_path=ROOT_DIR / "config" / "ueba_rules.json")
+        for i in range(50):
+            total_sec = i * 3
+            col.ingest_line(json.dumps({
+                "timestamp": f"2026-12-25T10:{total_sec // 60:02d}:{total_sec % 60:02d}.000+0800",
+                "agent": {"id": "099", "name": "WIN-NEW-04"},
+                "rule": {"id": "67027", "level": 3},
+                "data": {"win": {
+                    "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                    "eventdata": {
+                        "user": "WIN-NEW-04\\andra",
+                        "image": "C:\\Program Files\\Git\\cmd\\git.exe",
+                        "parentImage": "C:\\Windows\\explorer.exe",
+                        "commandLine": "git.exe status",
+                    },
+                }},
+            }))
+        col.ingest_line(json.dumps({
+            "timestamp": "2026-12-25T10:14:02.000+0800",
+            "agent": {"id": "099", "name": "WIN-NEW-04"},
+            "rule": {"id": "67027", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                "eventdata": {
+                    "user": "WIN-NEW-04\\andra",
+                    "image": "C:\\Windows\\System32\\SCHTASKS.exe",
+                    "parentImage": "C:\\Program Files\\Acer\\AcerQAAgentSvis.exe",
+                    "processId": "8412",
+                    "parentProcessId": "3120",
+                    "commandLine": "SCHTASKS.exe /CHANGE /TN UbtFrameworkService /ENABLE /P SuperSecretPass123",
+                },
+            }},
+        }))
+        col.ingest_line(json.dumps({
+            "timestamp": "2026-12-25T10:14:15.000+0800",
+            "agent": {"id": "099", "name": "WIN-NEW-04"},
+            "rule": {"id": "67027", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                "eventdata": {
+                    "user": "WIN-NEW-04\\andra",
+                    "image": "C:\\Users\\andra\\AppData\\Local\\Temp\\GoogleUpdater\\GeminiSetup.exe",
+                    "parentImage": "C:\\Program Files\\Google\\GoogleUpdater.exe",
+                    "processId": "9024",
+                    "parentProcessId": "4410",
+                    "commandLine": "C:\\Users\\andra\\AppData\\Local\\Temp\\GoogleUpdater\\GeminiSetup.exe --silent",
+                },
+            }},
+        }))
+        bkey = next(iter(col.open_buckets.keys()))
+        p1, _ = col.build_evaluate_payload(col.open_buckets[bkey])
+        fe1_model = ForensicEvidence(**p1["forensic_evidence"])
+        m1 = map_forensic_to_mitre(fe1_model.model_dump(), p1["features"], "", os_type="windows")
+        r1 = engine.evaluate_windows_v3_profiling(
+            features_dict=p1["features"], profile_baseline="Privileged_Staff",
+            mitre_techniques=m1, forensic_evidence=fe1_model.model_dump(),
+        )
+        fe1_out = apply_two_hop_attribution(r1, m1, fe1_model.model_dump(), os_type="windows")
+        attr1 = fe1_out.get("attributed_commands") or []
+        all_cmds_txt = " ".join(str(x.get("cmd") or "") for x in attr1)
+        attr01_ok = (
+            len(attr1) == 2
+            and fe1_out.get("routine_commands_omitted_count") == 50
+            and attr1[0]["risk_level"] == "DANGEROUS"
+            and "T1053.005" in attr1[0]["mitre_ids"]
+            and attr1[1]["risk_level"] == "AMBIGUOUS"
+            and "SuperSecretPass123" not in all_cmds_txt
+            and fe1_out["command_chains"]["is_coordinated_chain"] is False
+            and len(fe1_out["command_chains"]["process_trees"]) == 2
+        )
+        checks.append((
+            "ATTR-01_signal_vs_noise_scrubber_and_pydantic",
+            attr01_ok,
+            f"attr={len(attr1)} omitted={fe1_out.get('routine_commands_omitted_count')} coord={fe1_out['command_chains']['is_coordinated_chain']} trees={len(fe1_out['command_chains']['process_trees'])}",
+        ))
+
+    # ATTR-02: Native TreeSHAP pred_contribs=True pada XGBoost < 50 ms
+    t0 = _time.perf_counter()
+    f_cols = list(engine.feature_columns)
+    x_row = _pd.DataFrame([{c: 0.0 for c in f_cols}])
+    if "total_events" in x_row.columns:
+        x_row.loc[0, "total_events"] = 120.0
+    if "failed_count" in x_row.columns:
+        x_row.loc[0, "failed_count"] = 10.0
+    contribs = compute_xgb_tree_contribs(engine.xgb_model, x_row, f_cols, top_k=3)
+    dt_ms = (_time.perf_counter() - t0) * 1000.0
+    attr02_ok = len(contribs) >= 1 and dt_ms < 50.0 and all("feature" in c and "contrib" in c for c in contribs)
+    checks.append((
+        "ATTR-02_xgb_native_treeshap_pred_contribs",
+        attr02_ok,
+        f"contribs={len(contribs)} top={contribs[0]['feature'] if contribs else '-'} lat={dt_ms:.2f}ms",
+    ))
+
+    # ATTR-03: Rantai terkoordinasi (WINWORD -> cmd -> powershell -enc + whoami /all) vs terpisah (Acer + GoogleUpdater)
+    fe_coord = {
+        "sample_command_lines": ["powershell.exe -EncodedCommand UwB0AGEAcgB0AA==", "whoami /all"],
+        "triggered_wazuh_rules": ["67027"],
+        "attributed_commands": [
+            {"ts": "10:01:00", "process": "powershell.exe", "parent": "cmd.exe", "cmd": "powershell.exe -EncodedCommand UwB0AGEAcgB0AA==", "triggered_features": ["encoded_or_lolbin_count", "hard_evasion_lolbin_count"], "risk_level": "DANGEROUS"},
+            {"ts": "10:02:00", "process": "whoami.exe", "parent": "powershell.exe", "cmd": "whoami /all", "triggered_features": ["recon_or_admin_cmd_count"], "risk_level": "AMBIGUOUS"},
+        ],
+        "command_chains": {"process_trees": [{"root": "winword.exe", "path": "winword.exe -> cmd.exe -> powershell.exe", "max_risk": "DANGEROUS", "mitre_ids": []}]},
+    }
+    m_coord = map_forensic_to_mitre(fe_coord, {"total_events": 10, "encoded_or_lolbin_count": 1, "recon_or_admin_cmd_count": 1}, "", os_type="windows")
+    r_coord = engine.evaluate_windows_v3_profiling(
+        features_dict={"total_events": 10, "encoded_or_lolbin_count": 1, "recon_or_admin_cmd_count": 1},
+        profile_baseline="General_Staff", mitre_techniques=m_coord, forensic_evidence=fe_coord,
+    )
+    out_coord = apply_two_hop_attribution(r_coord, m_coord, fe_coord, os_type="windows")
+    attr03_ok = (
+        out_coord["command_chains"]["is_coordinated_chain"] is True
+        and len(out_coord["command_chains"]["tactic_sequence"]) >= 2
+        and attr01_ok
+    )
+    checks.append((
+        "ATTR-03_coordinated_vs_separate_chains",
+        attr03_ok,
+        f"coord={out_coord['command_chains']['is_coordinated_chain']} tactics={len(out_coord['command_chains']['tactic_sequence'])} sum='{out_coord['command_chains']['chain_summary'][:60]}'",
+    ))
+
+    # ATTR-04: Backward compatibility untuk alert lama tanpa attributed_commands / command_chains
+    legacy_fe = {"sample_command_lines": ["whoami /all"], "triggered_wazuh_rules": ["67027"]}
+    legacy_pred = {
+        "isolation_forest": {"raw_score": 0.5, "risk_score": 80.0, "severity": "WARNING"},
+        "xgboost": {"risk_score": 80.0, "severity": "WARNING"},
+        "hybrid_ensemble": {"combined_risk_score": 80.0, "severity": "WARNING", "detection_source": "LEGACY_TEST"},
+        "explainability_mad": [{"feature": "total_events", "observed_value": 20.0, "profile_median": 10.0, "robust_z_score": 5.0}],
+    }
+    legacy_out = apply_two_hop_attribution(legacy_pred, [], legacy_fe, os_type="windows")
+    tg_legacy = format_critical_alert_message(
+        user_id="u1", profile_baseline="General_Staff", host="WIN-OLD",
+        pred=legacy_pred, mitre_techniques=[], forensic=legacy_fe, alert_id=1,
+    )
+    fb_legacy = _build_deterministic_fallback(
+        agent_id="WIN-OLD", user_id="u1", profile_baseline="General_Staff",
+        pred=legacy_pred, mitre_techniques=[], forensic=legacy_fe, context={}, playbook=None,
+    )
+    attr04_ok = (
+        legacy_out.get("attributed_commands") == []
+        and "whoami /all" in tg_legacy
+        and "whoami /all" in fb_legacy
+    )
+    checks.append((
+        "ATTR-04_legacy_backward_compatibility",
+        attr04_ok,
+        f"tg_ok={'whoami /all' in tg_legacy} fb_ok={'whoami /all' in fb_legacy}",
+    ))
+
+    # ATTR-05: Anti-boundary-split rolling cache ProcessGuid (14:58 -> 15:02) + label window_minutes=15
+    with tempfile.TemporaryDirectory() as td:
+        col5 = CrossOSCollector(state_path=Path(td) / "s5.json", rules_path=ROOT_DIR / "config" / "ueba_rules.json")
+        col5.ingest_line(json.dumps({
+            "timestamp": "2026-12-25T14:58:00.000+0800",
+            "agent": {"id": "099", "name": "WIN-NEW-04"},
+            "rule": {"id": "67027", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                "eventdata": {
+                    "user": "WIN-NEW-04\\andra",
+                    "image": "C:\\Program Files\\Microsoft Office\\WINWORD.EXE",
+                    "parentImage": "C:\\Windows\\explorer.exe",
+                    "processGuid": "{GUID-CROSS-BOUNDARY-1}",
+                    "commandLine": "WINWORD.EXE report.docx",
+                },
+            }},
+        }))
+        col5.ingest_line(json.dumps({
+            "timestamp": "2026-12-25T15:02:00.000+0800",
+            "agent": {"id": "099", "name": "WIN-NEW-04"},
+            "rule": {"id": "67027", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                "eventdata": {
+                    "user": "WIN-NEW-04\\andra",
+                    "image": "C:\\Windows\\System32\\powershell.exe",
+                    "parentProcessGuid": "{GUID-CROSS-BOUNDARY-1}",
+                    "commandLine": "powershell.exe -EncodedCommand UwB0AGEAcgB0AA==",
+                },
+            }},
+        }))
+        bkey15 = [k for k in col5.open_buckets.keys() if "T15:00:00" in k][0]
+        p15, _ = col5.build_evaluate_payload(col5.open_buckets[bkey15])
+        fe15 = dict(p15["forensic_evidence"], window_minutes=15)
+        tg15 = format_critical_alert_message(
+            user_id="andra", profile_baseline="Privileged_Staff", host="WIN-NEW-04",
+            pred=legacy_pred, mitre_techniques=[], forensic=fe15, alert_id=9,
+        )
+        usr15 = _build_pretranslated_user_message(
+            agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff", os_label="windows_v3",
+            window_start="2026-12-25T15:00:00+08:00", sev="CRITICAL", mitre_techniques=[],
+            mad_items=[], context={}, untrusted_evidence=fe15,
+        )
+        linked_parent = (fe15.get("attributed_commands") or [{}])[0].get("parent")
+        attr05_ok = (
+            linked_parent == "winword.exe"
+            and "15 menit" in tg15
+            and "15 menit" in usr15
+        )
+        checks.append((
+            "ATTR-05_cross_boundary_lineage_and_window_label",
+            attr05_ok,
+            f"linked_parent={linked_parent} tg_15m={'15 menit' in tg15} llm_15m={'15 menit' in usr15}",
+        ))
+
+    return checks
+
+
 def main() -> int:
     engine = UEBAInferenceEngine()
     engine.load()
@@ -4012,6 +4340,7 @@ def main() -> int:
     stage4b_checks = run_stage4b_maturity_drift_and_ui_checks(engine)
     p3_checks = run_priority3_checks()
     dg_checks = run_dynamic_generalization_checks(engine)
+    attr_checks = run_two_hop_attribution_checks(engine)
 
     print("=== [1] SYNTAX & CONFIG INTEGRITY ===")
     for name, ok, detail in cfg_checks:
@@ -4057,6 +4386,7 @@ def main() -> int:
     stage4b_ok = all(ok for _, ok, _ in stage4b_checks)
     p3_ok = all(ok for _, ok, _ in p3_checks)
     dg_ok = all(ok for _, ok, _ in dg_checks)
+    attr_ok = all(ok for _, ok, _ in attr_checks)
 
     print("\n=== [5] WINDOWS UNAUTHENTICATED 4625 BUCKETING ===")
     for name, ok, detail in unauth_checks:
@@ -4094,6 +4424,10 @@ def main() -> int:
     for name, ok, detail in dg_checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
 
+    print("\n=== [14] TWO-HOP COMMAND ATTRIBUTION & CHAINS (ATTR-01 s/d ATTR-05) ===")
+    for name, ok, detail in attr_checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
+
     fpr_pct = (fp_fails / len(suite_a)) * 100.0
     tpr_pct = (tp_passes / len(suite_b)) * 100.0
     print("\n=== QUALITY GATE SUMMARY ===")
@@ -4110,7 +4444,8 @@ def main() -> int:
         f"Approve & Learn Suite D = {'PASS' if suite_d_ok else 'FAIL'} | "
         f"Stage 4B Mature/Drift/UI = {'PASS' if stage4b_ok else 'FAIL'} | "
         f"Prioritas 3 = {'PASS' if p3_ok else 'FAIL'} | "
-        f"Dynamic Gen (DG) = {'PASS' if dg_ok else 'FAIL'}"
+        f"Dynamic Gen (DG) = {'PASS' if dg_ok else 'FAIL'} | "
+        f"Two-Hop Attr (ATTR) = {'PASS' if attr_ok else 'FAIL'}"
     )
 
     overall_ok = (
@@ -4127,6 +4462,7 @@ def main() -> int:
         and stage4b_ok
         and p3_ok
         and dg_ok
+        and attr_ok
     )
     return 0 if overall_ok else 1
 

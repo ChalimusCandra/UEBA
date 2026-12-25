@@ -150,6 +150,11 @@ class ForensicEvidence(BaseModel):
     observed_products: List[str] = Field(default_factory=list)
     hard_evasion_lolbin_count: Optional[int] = Field(default=None, ge=0)
     ambiguous_temp_exec_count: Optional[int] = Field(default=None, ge=0)
+    window_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
+    routine_commands_omitted_count: Optional[int] = Field(default=None, ge=0)
+    model_feature_drivers: Optional[Dict[str, Any]] = None
+    attributed_commands: List[Dict[str, Any]] = Field(default_factory=list)
+    command_chains: Optional[Dict[str, Any]] = None
 
 
 ProfileBaselineType = Literal[

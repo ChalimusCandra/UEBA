@@ -5,7 +5,7 @@ melalui UEBARulesRegistry (mendukung hot-reload dan pencocokan konteks argumen/t
 """
 
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from backend.rules_registry import rules_registry
 
@@ -266,3 +266,146 @@ def map_forensic_to_mitre(
         })
 
     return matched
+
+
+_TACTIC_STAGE_ORDER: Dict[str, int] = {
+    "Initial Access": 1,
+    "Execution": 2,
+    "Persistence": 3,
+    "Privilege Escalation": 4,
+    "Defense Evasion": 5,
+    "Credential Access": 6,
+    "Discovery": 7,
+    "Lateral Movement": 8,
+    "Collection": 9,
+    "Command and Control": 10,
+    "Exfiltration": 11,
+    "Impact": 12,
+}
+
+
+def map_single_command_to_mitre(
+    cmd_line: str,
+    os_type: str = "windows",
+    rule_ids: Optional[Set[str]] = None,
+) -> List[Dict[str, str]]:
+    """Memetakan 1 baris perintah spesifik ke teknik MITRE (prioritas guard_tier='hard')."""
+    txt = str(cmd_line or "").strip()
+    if not txt:
+        return []
+    resolved_os = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
+    active_rules = rules_registry.get_mitre_rules(resolved_os)
+    low = txt.lower()
+    active_rule_ids = {str(r).strip().lower() for r in (rule_ids or set()) if str(r).strip()}
+    matched: List[Dict[str, str]] = []
+    seen_idx: Dict[str, int] = {}
+
+    for rule in active_rules:
+        tech_id = str(rule["technique_id"])
+        # T1052.001 butuh koroborasi staging/arsip level jendela sehingga tidak dinilai dari 1 baris polos USB
+        if tech_id == "T1052.001":
+            continue
+        indicator = _rule_matches_corpus(rule, low, cmd_lines=[txt], rule_ids=active_rule_ids)
+        if not indicator:
+            continue
+        rule_tier = str(rule.get("guard_tier") or "hard").strip().lower()
+        if rule_tier not in {"hard", "context_sensitive"}:
+            rule_tier = "hard"
+        entry = {
+            "technique_id": tech_id,
+            "name": str(rule["name"]),
+            "tactic": str(rule["tactic"]),
+            "matched_indicator": indicator,
+            "guard_tier": rule_tier,
+        }
+        if tech_id not in seen_idx:
+            seen_idx[tech_id] = len(matched)
+            matched.append(entry)
+        elif rule_tier == "hard" and matched[seen_idx[tech_id]].get("guard_tier") != "hard":
+            matched[seen_idx[tech_id]] = entry
+    return matched
+
+
+def build_tactic_sequence_and_summary(
+    attributed_commands: List[Dict[str, Any]],
+    process_trees: List[Dict[str, Any]],
+    mitre_lookup: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Menyusun urutan taktik MITRE kronologis, status rantai terkoordinasi, dan ringkasan Bahasa Indonesia."""
+    id_to_tactic = dict(mitre_lookup or {})
+    seq_items: List[Dict[str, str]] = []
+    seen_seq: Set[Tuple[str, str, str]] = set()
+
+    sorted_cmds = sorted(
+        (c for c in (attributed_commands or []) if isinstance(c, dict)),
+        key=lambda x: str(x.get("ts") or ""),
+    )
+    for cmd_obj in sorted_cmds:
+        ts_val = str(cmd_obj.get("ts") or "")
+        proc_val = str(cmd_obj.get("process") or "")
+        for mid in cmd_obj.get("mitre_ids") or []:
+            mid_s = str(mid or "").strip()
+            if not mid_s:
+                continue
+            tac = id_to_tactic.get(mid_s, "Unknown")
+            key = (ts_val, mid_s, proc_val)
+            if key not in seen_seq:
+                seen_seq.add(key)
+                seq_items.append({
+                    "ts": ts_val,
+                    "tactic": tac,
+                    "mitre_id": mid_s,
+                    "process": proc_val,
+                })
+
+    seq_items.sort(key=lambda x: (x["ts"], _TACTIC_STAGE_ORDER.get(x["tactic"], 99), x["mitre_id"]))
+    unique_tactics: List[str] = []
+    for item in seq_items:
+        t = item["tactic"]
+        if t and t != "Unknown" and t not in unique_tactics:
+            unique_tactics.append(t)
+
+    trees = [tr for tr in (process_trees or []) if isinstance(tr, dict)]
+    has_connected_multi_hop_danger = any(
+        "->" in str(tr.get("path") or "")
+        and str(tr.get("max_risk") or "").upper() in {"DANGEROUS", "AMBIGUOUS"}
+        and (len(tr.get("mitre_ids") or []) >= 1 and len(str(tr.get("path") or "").split("->")) >= 2)
+        for tr in trees
+    )
+    # Rantai terkoordinasi bila >=2 taktik MITRE berbeda aktif, atau 1 pohon multi-hop (>=3 node) berbahaya
+    has_deep_danger_tree = any(
+        len([p for p in str(tr.get("path") or "").split("->") if p.strip()]) >= 3
+        and str(tr.get("max_risk") or "").upper() == "DANGEROUS"
+        for tr in trees
+    )
+    is_coordinated = len(unique_tactics) >= 2 or has_deep_danger_tree
+
+    tree_cnt = len(trees)
+    if is_coordinated and len(unique_tactics) >= 2:
+        tactic_arrow = " -> ".join(unique_tactics[:4])
+        chain_summary = (
+            f"Terdeteksi rantai terkoordinasi ({tree_cnt or 1} pohon proses) "
+            f"dengan {len(unique_tactics)} taktik MITRE berurutan ({tactic_arrow})."
+        )
+    elif is_coordinated and has_deep_danger_tree:
+        chain_summary = (
+            f"Terdeteksi 1 rantai proses multi-hop terhubung berbahaya "
+            f"({', '.join(unique_tactics) if unique_tactics else 'anomali perilaku'})."
+        )
+    elif tree_cnt >= 2:
+        t_txt = f"hanya {len(unique_tactics)} taktik MITRE aktif ({unique_tactics[0]})" if unique_tactics else "belum ada taktik MITRE terkonfirmasi"
+        chain_summary = f"Terdeteksi {tree_cnt} rantai proses terpisah (tidak saling berhubungan); {t_txt}."
+    elif tree_cnt == 1 and has_connected_multi_hop_danger:
+        t_txt = f"taktik {', '.join(unique_tactics)}" if unique_tactics else "anomali perilaku"
+        chain_summary = f"Terdeteksi 1 rantai proses terhubung ({trees[0].get('path', '')}); {t_txt}."
+    elif len(unique_tactics) == 1:
+        chain_summary = f"Aktivitas terbatas pada 1 taktik MITRE ({unique_tactics[0]})."
+    else:
+        chain_summary = "Tidak ditemukan rantai serangan terhubung dalam jendela ini."
+
+    return {
+        "process_trees": trees[:5],
+        "tactic_sequence": seq_items[:12],
+        "is_coordinated_chain": is_coordinated,
+        "chain_summary": chain_summary,
+    }

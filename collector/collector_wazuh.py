@@ -1266,6 +1266,140 @@ class CrossOSCollector:
         # Melacak PID proses Windows & akun aktif terakhir untuk atribusi EID 4104 / 6416
         self._win_pid_user_map: Dict[Tuple[str, str], Tuple[str, float]] = {}
         self._last_win_user_by_agent: Dict[str, Tuple[str, float]] = {}
+        # Rolling cache lineage (TTL 60 menit, maks 2000 entri) untuk anti-boundary-split pohon proses
+        self._lineage_cache: Dict[str, Tuple[str, str, float]] = {}
+
+    def _record_lineage(
+        self,
+        agent_id: str,
+        proc_name: str,
+        parent_name: str,
+        event_ts: float,
+        *,
+        pid: str = "",
+        ppid: str = "",
+        proc_guid: str = "",
+        parent_guid: str = "",
+    ) -> str:
+        """Simpan pemetaan proses->induk di rolling cache (TTL 3600s, cap 2000) & pulihkan nama induk bila kosong."""
+        resolved_parent = str(parent_name or "").strip().lower()
+        clean_proc = str(proc_name or "").strip().lower()
+        if not resolved_parent:
+            if parent_guid:
+                hit = self._lineage_cache.get(f"g:{agent_id}:{parent_guid.lower()}")
+                if hit and abs(event_ts - hit[2]) <= 3600.0:
+                    resolved_parent = hit[0]
+            if not resolved_parent and ppid and ppid not in {"0", "1"}:
+                hit = self._lineage_cache.get(f"p:{agent_id}:{ppid}")
+                if hit and abs(event_ts - hit[2]) <= 3600.0:
+                    resolved_parent = hit[0]
+        if len(self._lineage_cache) >= 2000:
+            cutoff = event_ts - 3600.0
+            stale = [k for k, v in self._lineage_cache.items() if v[2] < cutoff]
+            for k in stale[:500]:
+                self._lineage_cache.pop(k, None)
+            while len(self._lineage_cache) >= 2000:
+                self._lineage_cache.pop(next(iter(self._lineage_cache)), None)
+        if clean_proc:
+            if proc_guid:
+                self._lineage_cache[f"g:{agent_id}:{proc_guid.lower()}"] = (clean_proc, resolved_parent, event_ts)
+            if pid and pid not in {"0", "1"}:
+                self._lineage_cache[f"p:{agent_id}:{pid}"] = (clean_proc, resolved_parent, event_ts)
+        return resolved_parent
+
+    def _build_lineage_path(
+        self,
+        agent_id: str,
+        proc_name: str,
+        parent_name: str,
+        event_ts: float,
+        *,
+        ppid: str = "",
+        parent_guid: str = "",
+        max_depth: int = 5,
+    ) -> str:
+        """Rekonstruksi jalur rantai proses `root -> ... -> parent -> proc` dari rolling cache (maks 5 hop)."""
+        chain = [str(proc_name or "").strip()] if proc_name else []
+        cur_parent = str(parent_name or "").strip()
+        cur_guid = str(parent_guid or "").strip().lower()
+        cur_pid = str(ppid or "").strip()
+        seen = {c.lower() for c in chain}
+        for _ in range(max_depth - 1):
+            node = cur_parent
+            next_info = None
+            if cur_guid:
+                info = self._lineage_cache.get(f"g:{agent_id}:{cur_guid}")
+                if info and abs(event_ts - info[2]) <= 3600.0:
+                    node = node or info[0]
+                    next_info = info
+            if next_info is None and cur_pid and cur_pid not in {"0", "1"}:
+                info = self._lineage_cache.get(f"p:{agent_id}:{cur_pid}")
+                if info and abs(event_ts - info[2]) <= 3600.0:
+                    node = node or info[0]
+                    next_info = info
+            if not node or node.lower() in seen:
+                break
+            chain.append(node)
+            seen.add(node.lower())
+            if next_info and next_info[1] and next_info[1].lower() not in seen:
+                cur_parent = next_info[1]
+                cur_guid = ""
+                cur_pid = ""
+            else:
+                break
+        chain.reverse()
+        return " -> ".join(c for c in chain if c)
+
+    def _record_attr_candidate(
+        self,
+        bucket: WindowBucket,
+        *,
+        ts_str: str,
+        event_ts: float,
+        process: str,
+        parent: str,
+        pid: str = "",
+        ppid: str = "",
+        parent_guid: str = "",
+        cmd: str = "",
+        triggered_features: Optional[List[str]] = None,
+        risk_level: str = "ROUTINE",
+    ) -> None:
+        """Catat kandidat atribusi perintah berbatas memori (maks 30/bucket); pisahkan ROUTINE ke counter."""
+        meta = self._get_bucket_meta(bucket)
+        feats = [str(f) for f in (triggered_features or []) if str(f).strip()]
+        rlvl = str(risk_level or "ROUTINE").upper()
+        if not feats and rlvl == "ROUTINE":
+            meta["routine_commands_omitted_count"] = int(meta.get("routine_commands_omitted_count", 0)) + 1
+            return
+        scrubbed_cmd, was_redacted = scrub_text(str(cmd or ""), self.scrubbers)
+        if was_redacted:
+            bucket.credentials_redacted = True
+        chain_path = self._build_lineage_path(
+            bucket.agent_id,
+            process,
+            parent,
+            event_ts,
+            ppid=ppid,
+            parent_guid=parent_guid,
+            max_depth=5,
+        )
+        cands: List[Dict[str, Any]] = meta.setdefault("attr_candidates", [])
+        cands.append({
+            "ts": str(ts_str or ""),
+            "process": str(process or ""),
+            "parent": str(parent or ""),
+            "pid": str(pid or ""),
+            "ppid": str(ppid or ""),
+            "cmd": scrubbed_cmd[:220],
+            "risk_level": rlvl,
+            "triggered_features": list(dict.fromkeys(feats)),
+            "chain_path": chain_path,
+        })
+        if len(cands) > 30:
+            order = {"DANGEROUS": 0, "AMBIGUOUS": 1, "NOVEL": 2, "ROUTINE": 3}
+            cands.sort(key=lambda x: (order.get(str(x.get("risk_level") or "ROUTINE"), 9), -len(x.get("triggered_features") or []), str(x.get("ts") or "")))
+            del cands[30:]
 
     def _track_noise_parent_pid(self, agent_id: str, pid: str, event_ts: float, ttl_sec: float = 120.0) -> None:
         if not pid or pid == "0":
@@ -1674,6 +1808,8 @@ class CrossOSCollector:
                     bucket.add_unique(bucket.targets, t)
 
             is_priority = False
+            lin_feats_hit: List[str] = []
+            lin_risk = "ROUTINE"
 
             # Deteksi akses sensitif HANYA untuk utilitas pembaca/arsip user (bukan auth/PAM/sudo internal)
             if cmd_base not in LINUX_AUTH_PAM_BINARIES and (
@@ -1685,6 +1821,8 @@ class CrossOSCollector:
                 )
             ):
                 bucket.sensitive_file_access_count += 1
+                lin_feats_hit.append("sensitive_file_access_count")
+                lin_risk = "DANGEROUS"
                 is_priority = True
 
             # Deteksi persistensi & modifikasi akun
@@ -1693,6 +1831,8 @@ class CrossOSCollector:
             )
             if audit_key == "ueba_persist" or is_persist_cmd or any(pp in cmd_lower for pp in LINUX_PERSIST_PATHS):
                 bucket.persistence_or_account_mod_count += 1
+                lin_feats_hit.append("persistence_or_account_mod_count")
+                lin_risk = "DANGEROUS"
                 is_priority = True
 
             # Deteksi eksekusi dari temp (/tmp, /var/tmp, /dev/shm) atau obfuscation
@@ -1702,14 +1842,23 @@ class CrossOSCollector:
             )
             if audit_key == "ueba_temp_exec" or is_temp_exec or _OBFUSCATED_LINUX_RE.search(cmd_line):
                 bucket.exec_from_temp_or_obfuscated_count += 1
+                lin_feats_hit.append("exec_from_temp_or_obfuscated_count")
+                if lin_risk != "DANGEROUS":
+                    lin_risk = "DANGEROUS" if _OBFUSCATED_LINUX_RE.search(cmd_line) else "AMBIGUOUS"
                 is_priority = True
 
             if is_linux_recon(cmd_base, cmd_line):
                 bucket.shell_recon_count += 1
+                lin_feats_hit.append("shell_recon_count")
+                if lin_risk == "ROUTINE":
+                    lin_risk = "AMBIGUOUS"
                 is_priority = True
 
             if is_linux_archive_or_exfil(cmd_base, cmd_line):
                 bucket.archive_transfer_count += 1
+                lin_feats_hit.append("archive_transfer_count")
+                if lin_risk == "ROUTINE":
+                    lin_risk = "AMBIGUOUS"
                 if bucket.profile_baseline != "Linux_Sudoer_Admin":
                     is_priority = True
 
@@ -1723,7 +1872,23 @@ class CrossOSCollector:
                 ):
                     bucket.dedup_keys.append(sudo_dedup)
                     bucket.sudo_exec_count += 1
+                    lin_feats_hit.append("sudo_exec_count")
 
+            resolved_lin_parent = self._record_lineage(
+                agent_id, cmd_base, "", event_ts, pid=pid, ppid=ppid,
+            )
+            self._record_attr_candidate(
+                bucket,
+                ts_str=dt_local.strftime("%H:%M:%S"),
+                event_ts=event_ts,
+                process=cmd_base,
+                parent=resolved_lin_parent,
+                pid=pid,
+                ppid=ppid,
+                cmd=cmd_line,
+                triggered_features=lin_feats_hit,
+                risk_level=lin_risk,
+            )
             bucket.add_command_sample(cmd_line, self.scrubbers, priority=is_priority)
             return
 
@@ -2075,7 +2240,18 @@ class CrossOSCollector:
             obj = str(ev.get("objectName") or "").strip()
             if obj and not any(ig in obj.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
                 bucket.add_unique(bucket.targets, obj)
-            bucket.add_command_sample(f"EID {eid} ObjectAccess {obj}", self.scrubbers, priority=True)
+            sample_4663 = f"EID {eid} ObjectAccess {obj}".strip()
+            self._record_attr_candidate(
+                bucket,
+                ts_str=dt_local.strftime("%H:%M:%S"),
+                event_ts=dt_local.timestamp(),
+                process=proc_name or "object_access",
+                parent="",
+                cmd=sample_4663,
+                triggered_features=["object_access_denied_count"],
+                risk_level="DANGEROUS",
+            )
+            bucket.add_command_sample(sample_4663, self.scrubbers, priority=True)
             return
 
         if eid in {"4698", "4720", "4732", "7045", "13"}:
@@ -2083,12 +2259,38 @@ class CrossOSCollector:
             obj = str(ev.get("targetObject") or ev.get("taskName") or ev.get("serviceName") or ev.get("targetUserName") or "").strip()
             if obj:
                 bucket.add_unique(bucket.targets, obj)
-            bucket.add_command_sample(f"EID {eid} ({channel or 'win'}) Persistence/AccountMod {obj} {cmd_line}".strip(), self.scrubbers, priority=True)
+            sample_pers = f"EID {eid} ({channel or 'win'}) Persistence/AccountMod {obj} {cmd_line}".strip()
+            self._record_attr_candidate(
+                bucket,
+                ts_str=dt_local.strftime("%H:%M:%S"),
+                event_ts=dt_local.timestamp(),
+                process=proc_name or f"eid_{eid}",
+                parent="",
+                cmd=sample_pers,
+                triggered_features=["persistence_or_account_mod_count"],
+                risk_level="DANGEROUS",
+            )
+            bucket.add_command_sample(sample_pers, self.scrubbers, priority=True)
             return
 
         if eid in {"4688", "1"}:
             parent_raw = str(ev.get("parentImage") or ev.get("parentProcessName") or "").strip()
-            parent_name = Path(parent_raw.replace("\\", "/")).name.lower() if parent_raw else ""
+            parent_name_raw = Path(parent_raw.replace("\\", "/")).name.lower() if parent_raw else ""
+            win_pid = str(ev.get("processId") or ev.get("newProcessId") or "").strip()
+            win_ppid = str(ev.get("parentProcessId") or "").strip()
+            win_guid = str(ev.get("processGuid") or "").strip()
+            win_pguid = str(ev.get("parentProcessGuid") or "").strip()
+            win_ts = dt_local.timestamp()
+            parent_name = self._record_lineage(
+                agent_id,
+                proc_name,
+                parent_name_raw,
+                win_ts,
+                pid=win_pid,
+                ppid=win_ppid,
+                proc_guid=win_guid,
+                parent_guid=win_pguid,
+            )
             meta = self._get_bucket_meta(bucket)
             if proc_name:
                 bucket.add_unique(bucket.commands_or_procs, proc_name)
@@ -2118,6 +2320,8 @@ class CrossOSCollector:
             )
             cmd_lower = cmd_line.lower()
             is_priority = False
+            win_feats_hit: List[str] = []
+            win_risk = "ROUTINE"
             is_suspicious_lineage = bool(
                 parent_name in WINDOWS_LINEAGE_RISKY_PARENTS
                 and proc_name in WINDOWS_LINEAGE_RISKY_CHILDREN
@@ -2131,6 +2335,12 @@ class CrossOSCollector:
                 is_recon_proc = True
             if is_recon_proc:
                 bucket.recon_or_admin_cmd_count += 1
+                win_feats_hit.append("recon_or_admin_cmd_count")
+                if proc_name in {"schtasks.exe", "at.exe"}:
+                    win_feats_hit.append("persistence_or_account_mod_count")
+                    win_risk = "DANGEROUS"
+                elif win_risk == "ROUTINE":
+                    win_risk = "AMBIGUOUS"
                 is_priority = True
             is_archive_create = bool(_WIN_ARCHIVE_CREATE_RE.search(cmd_line))
             is_archive_staging = any(
@@ -2140,12 +2350,14 @@ class CrossOSCollector:
                 proc_name in WINDOWS_ARCHIVE_PROCS and (is_archive_create or is_archive_staging)
             ):
                 bucket.archive_or_nonbrowser_net_count += 1
+                win_feats_hit.append("archive_or_nonbrowser_net_count")
+                if win_risk == "ROUTINE":
+                    win_risk = "AMBIGUOUS"
                 is_priority = True
             img_low_win = image_raw.lower()
             is_appdata_temp_win = "\\appdata\\local\\temp\\" in img_low_win
             is_users_public_win = "\\users\\public\\" in img_low_win
             is_other_temp_win = ("\\temp\\" in img_low_win) and not is_appdata_temp_win
-            is_temp_win = is_appdata_temp_win or is_users_public_win or is_other_temp_win
             is_hard_evasion = bool(
                 proc_name in WINDOWS_LOLBINS
                 or is_masqueraded_lolbin
@@ -2157,11 +2369,16 @@ class CrossOSCollector:
             if is_hard_evasion:
                 bucket.encoded_or_lolbin_count += 1
                 meta["hard_evasion_lolbin_count"] = int(meta.get("hard_evasion_lolbin_count", 0)) + 1
+                win_feats_hit.extend(["encoded_or_lolbin_count", "hard_evasion_lolbin_count"])
+                win_risk = "DANGEROUS"
                 is_priority = True
             elif is_appdata_temp_win or is_other_temp_win:
                 # Pisahkan metadata forensik tanpa mengubah kontrak 18F ML (encoded_or_lolbin_count tetap terisi)
                 bucket.encoded_or_lolbin_count += 1
                 meta["ambiguous_temp_exec_count"] = int(meta.get("ambiguous_temp_exec_count", 0)) + 1
+                win_feats_hit.append("encoded_or_lolbin_count")
+                if win_risk != "DANGEROUS":
+                    win_risk = "AMBIGUOUS"
                 is_priority = True
             for m_ip in _IPV4_RE.findall(cmd_line):
                 if m_ip not in _LOOPBACK_IPS:
@@ -2173,7 +2390,22 @@ class CrossOSCollector:
             else:
                 sample_line = cmd_line
             if is_suspicious_lineage or is_masqueraded_lolbin or not _is_browser_internal_helper(proc_name, cmd_line, parent_name=parent_name):
+                self._record_attr_candidate(
+                    bucket,
+                    ts_str=dt_local.strftime("%H:%M:%S"),
+                    event_ts=win_ts,
+                    process=proc_name,
+                    parent=parent_name,
+                    pid=win_pid,
+                    ppid=win_ppid,
+                    parent_guid=win_pguid,
+                    cmd=sample_line,
+                    triggered_features=win_feats_hit,
+                    risk_level=win_risk,
+                )
                 bucket.add_command_sample(sample_line, self.scrubbers, priority=is_priority)
+            else:
+                meta["routine_commands_omitted_count"] = int(meta.get("routine_commands_omitted_count", 0)) + 1
             return
 
         if eid == "3":
@@ -2552,6 +2784,49 @@ class CrossOSCollector:
             for x in (bucket_meta.get("observed_products") or [])[:30]
             if str(x).strip()
         ]
+        raw_attr = list(bucket_meta.get("attr_candidates") or [])
+        omitted_cnt = int(bucket_meta.get("routine_commands_omitted_count", 0))
+        tree_map: Dict[str, Dict[str, Any]] = {}
+        attr_out: List[Dict[str, Any]] = []
+        risk_rank = {"DANGEROUS": 0, "AMBIGUOUS": 1, "NOVEL": 2}
+        for c in raw_attr:
+            if not isinstance(c, dict):
+                continue
+            rlvl = str(c.get("risk_level") or "NOVEL").upper()
+            if rlvl == "ROUTINE":
+                omitted_cnt += 1
+                continue
+            c_path = scrub_text(str(c.get("chain_path") or ""), self.scrubbers)[0]
+            if c_path and "->" in c_path:
+                root_tok = c_path.split("->", 1)[0].strip()
+                prev = tree_map.get(c_path)
+                if prev is None:
+                    tree_map[c_path] = {
+                        "root": root_tok,
+                        "path": c_path,
+                        "max_risk": rlvl,
+                        "mitre_ids": [],
+                    }
+                elif risk_rank.get(rlvl, 9) < risk_rank.get(prev["max_risk"], 9):
+                    prev["max_risk"] = rlvl
+            attr_out.append({
+                "ts": str(c.get("ts") or ""),
+                "process": str(c.get("process") or ""),
+                "parent": str(c.get("parent") or ""),
+                "pid": str(c.get("pid") or ""),
+                "ppid": str(c.get("ppid") or ""),
+                "cmd": scrub_text(str(c.get("cmd") or ""), self.scrubbers)[0][:220],
+                "risk_level": rlvl,
+                "triggered_features": list(c.get("triggered_features") or []),
+                "mitre_ids": [],
+                "score_drivers": [],
+            })
+        attr_out.sort(key=lambda x: (risk_rank.get(x["risk_level"], 9), -len(x["triggered_features"]), x["ts"]))
+        pruned_trees = sorted(
+            tree_map.values(),
+            key=lambda tr: (risk_rank.get(tr["max_risk"], 9), -len(tr["path"].split("->"))),
+        )[:5]
+
         fe_payload: Dict[str, Any] = {
             "sample_command_lines": cmds_combined,
             "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
@@ -2564,6 +2839,10 @@ class CrossOSCollector:
             "observed_file_hashes": obs_file_hashes,
             "observed_companies": obs_companies,
             "observed_products": obs_products,
+            "window_minutes": 60,
+            "routine_commands_omitted_count": omitted_cnt,
+            "attributed_commands": attr_out[:15],
+            "command_chains": {"process_trees": pruned_trees},
         }
         if bucket.os_type == "windows":
             fe_payload["hard_evasion_lolbin_count"] = int(bucket_meta.get("hard_evasion_lolbin_count", 0))

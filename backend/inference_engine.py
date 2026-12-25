@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import joblib
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 from xgboost import XGBClassifier
 
 from backend.rules_registry import rules_registry
@@ -922,6 +923,7 @@ class UEBAInferenceEngine:
             feature_columns=cols,
             mad_stats=bundle["mad_stats"],
         )
+        xgb_top_contribs = compute_xgb_tree_contribs(bundle["xgb_model"], X_df, cols, top_k=3)
         s_ens, src, guard_active = self._compute_adaptive_gate(
             s_if,
             s_xgb,
@@ -953,6 +955,7 @@ class UEBAInferenceEngine:
                 "risk_score": s_xgb,
                 "severity": self.classify_severity(s_xgb),
                 "decision_boundary": self.classify_xgb_boundary(s_xgb),
+                "xgb_top_contribs": xgb_top_contribs,
             },
             "hybrid_ensemble": {
                 "combined_risk_score": s_ens,
@@ -1211,6 +1214,7 @@ class UEBAInferenceEngine:
                 "risk_score": s_ens if mitre_list else 0.0,
                 "severity": sev if mitre_list else "NORMAL",
                 "decision_boundary": "COLD_START_GUARD" if mitre_list else "NOT_TRAINED_YET",
+                "xgb_top_contribs": [],
             },
             "hybrid_ensemble": {
                 "combined_risk_score": s_ens,
@@ -1219,6 +1223,10 @@ class UEBAInferenceEngine:
                 "is_compromised": s_ens >= 78.5,
                 "benign_guard_active": False,
                 "high_impact_features_triggered": triggered_hi,
+                "cold_start_triggers": list(dict.fromkeys(
+                    [str(m.get("technique_id") or "") for m in mitre_list if isinstance(m, dict) and m.get("technique_id")]
+                    + list(triggered_hi)
+                )),
                 "unique_tactic_count": unique_tactic_count,
                 "mitre_tactics": unique_tactics,
             },
@@ -1369,3 +1377,183 @@ class UEBAInferenceEngine:
                 "explainability_mad": mad_top3,
             })
         return results
+
+
+def compute_xgb_tree_contribs(
+    xgb_model: Any,
+    X_df: pd.DataFrame,
+    feature_names: List[str],
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Menghitung kontribusi lokal Native TreeSHAP (pred_contribs=True) tanpa pustaka shap eksternal."""
+    if xgb_model is None or X_df is None or X_df.empty:
+        return []
+    try:
+        booster = xgb_model.get_booster() if hasattr(xgb_model, "get_booster") else xgb_model
+        dmat = xgb.DMatrix(X_df[feature_names], feature_names=feature_names)
+        contribs = booster.predict(dmat, pred_contribs=True)
+        if contribs is None or len(contribs) == 0:
+            return []
+        row = contribs[0]
+        feat_vals = list(zip(feature_names, [float(v) for v in row[: len(feature_names)]]))
+        positives = sorted(
+            ((name, val) for name, val in feat_vals if val > 0.0),
+            key=lambda kv: kv[1],
+            reverse=True,
+        )[:top_k]
+        if not positives:
+            positives = sorted(feat_vals, key=lambda kv: abs(kv[1]), reverse=True)[:top_k]
+        return [{"feature": name, "contrib": round(val, 4)} for name, val in positives]
+    except Exception:
+        return []
+
+
+def apply_two_hop_attribution(
+    pred: Dict[str, Any],
+    mitre_techniques: List[Dict[str, Any]],
+    forensic_evidence: Dict[str, Any],
+    os_type: str = "windows",
+    max_commands: int = 15,
+) -> Dict[str, Any]:
+    """
+    Two-Hop Deterministic Command Attribution:
+    - Lompatan 1: ekstrak fitur pendorong dari MAD Top-3, XGBoost TreeSHAP, & Cold-Start Trigger Ledger.
+    - Lompatan 2: gabungkan (deterministic join) dengan attributed_commands dari collector + pemetaan MITRE per baris.
+    """
+    from backend.mitre_mapper import build_tactic_sequence_and_summary, map_single_command_to_mitre
+
+    fe = dict(forensic_evidence or {})
+    ens = pred.get("hybrid_ensemble") or {}
+    xgb_d = pred.get("xgboost") or {}
+    mad_list = (pred.get("explainability_mad") or [])[:3]
+    xgb_contribs = (xgb_d.get("xgb_top_contribs") or [])[:3]
+    cs_triggers = list(ens.get("cold_start_triggers") or ens.get("high_impact_features_triggered") or [])
+
+    mad_top_features = [
+        {
+            "feature": str(m.get("feature") or ""),
+            "actual": float(m.get("observed_value", 0.0) or 0.0),
+            "normal": float(m.get("profile_median", 0.0) or 0.0),
+            "z_score": float(m.get("robust_z_score", 0.0) or 0.0),
+        }
+        for m in mad_list
+        if isinstance(m, dict) and m.get("feature")
+    ]
+    fe["model_feature_drivers"] = {
+        "mad_top_features": mad_top_features,
+        "xgb_top_contribs": xgb_contribs,
+        "cold_start_triggers": cs_triggers,
+    }
+
+    mad_rank = {item["feature"]: f"MAD_TOP{idx}" for idx, item in enumerate(mad_top_features, start=1)}
+    xgb_rank = {str(item.get("feature") or ""): f"XGB_TOP{idx}" for idx, item in enumerate(xgb_contribs, start=1) if item.get("feature")}
+    hi_set = {str(x) for x in cs_triggers if x and not str(x).upper().startswith("T")}
+    mitre_lookup = {
+        str(m.get("technique_id") or ""): str(m.get("tactic") or "Unknown")
+        for m in (mitre_techniques or [])
+        if isinstance(m, dict) and m.get("technique_id")
+    }
+    raw_cands = list(fe.get("attributed_commands") or [])
+    rule_ids = {str(r).strip().lower() for r in (fe.get("triggered_wazuh_rules") or []) if str(r).strip()}
+    omitted_routine = int(fe.get("routine_commands_omitted_count") or 0)
+
+    enriched: List[Dict[str, Any]] = []
+    risk_order = {"DANGEROUS": 0, "AMBIGUOUS": 1, "NOVEL": 2}
+    is_cold_start = "COLD_START" in str(ens.get("pipeline_mode") or ens.get("detection_source") or "")
+    for cand in raw_cands:
+        if not isinstance(cand, dict):
+            continue
+        cmd_txt = str(cand.get("cmd") or "").strip()[:220]
+        feats_hit = [str(f) for f in (cand.get("triggered_features") or []) if str(f).strip()]
+        cmd_mitre = map_single_command_to_mitre(cmd_txt, os_type=os_type, rule_ids=rule_ids)
+        mitre_ids = list(dict.fromkeys(
+            [str(x) for x in (cand.get("mitre_ids") or []) if str(x).strip()]
+            + [m["technique_id"] for m in cmd_mitre]
+        ))
+        for m in cmd_mitre:
+            mitre_lookup.setdefault(m["technique_id"], m["tactic"])
+        has_hard_mitre = any(m.get("guard_tier") == "hard" for m in cmd_mitre)
+        has_ctx_mitre = any(m.get("guard_tier") == "context_sensitive" for m in cmd_mitre)
+
+        drivers: List[str] = []
+        if mitre_ids and (has_hard_mitre or not xgb_contribs):
+            drivers.append("COLD_START_MITRE" if is_cold_start else "MITRE_RULE")
+        for f_name in feats_hit:
+            if f_name in hi_set and "COLD_START_HI" not in drivers:
+                drivers.append("COLD_START_HI")
+            if f_name in xgb_rank and xgb_rank[f_name] not in drivers:
+                drivers.append(xgb_rank[f_name])
+            if f_name in mad_rank and mad_rank[f_name] not in drivers:
+                drivers.append(mad_rank[f_name])
+
+        base_risk = str(cand.get("risk_level") or "").upper()
+        if (
+            base_risk == "DANGEROUS"
+            or has_hard_mitre
+            or any(f in {"object_access_denied_count", "sensitive_file_access_count", "persistence_or_account_mod_count", "hard_evasion_lolbin_count"} for f in feats_hit)
+        ):
+            risk_lvl = "DANGEROUS"
+        elif (
+            base_risk == "AMBIGUOUS"
+            or has_ctx_mitre
+            or any(f in {"encoded_or_lolbin_count", "exec_from_temp_or_obfuscated_count", "recon_or_admin_cmd_count", "shell_recon_count", "archive_or_nonbrowser_net_count", "archive_transfer_count"} for f in feats_hit)
+        ):
+            risk_lvl = "AMBIGUOUS"
+        elif base_risk == "NOVEL" or any(f in {"unseen_process_count", "unseen_command_count"} for f in feats_hit) or drivers:
+            risk_lvl = "NOVEL"
+        else:
+            omitted_routine += 1
+            continue
+
+        enriched.append({
+            "ts": str(cand.get("ts") or ""),
+            "process": str(cand.get("process") or ""),
+            "parent": str(cand.get("parent") or ""),
+            "pid": str(cand.get("pid") or ""),
+            "ppid": str(cand.get("ppid") or ""),
+            "cmd": cmd_txt,
+            "risk_level": risk_lvl,
+            "triggered_features": list(dict.fromkeys(feats_hit)),
+            "mitre_ids": mitre_ids,
+            "score_drivers": drivers,
+        })
+
+    enriched.sort(key=lambda x: (risk_order.get(x["risk_level"], 9), -len(x["score_drivers"]), x["ts"]))
+    fe["attributed_commands"] = enriched[:max_commands]
+    fe["routine_commands_omitted_count"] = omitted_routine
+
+    raw_trees = list((fe.get("command_chains") or {}).get("process_trees") or [])
+    if not raw_trees and enriched:
+        seen_paths: set = set()
+        for item in enriched:
+            if item["parent"] and item["process"]:
+                p_str = f"{item['parent']} -> {item['process']}"
+                if p_str not in seen_paths and len(raw_trees) < 5:
+                    seen_paths.add(p_str)
+                    raw_trees.append({
+                        "root": item["parent"],
+                        "path": p_str,
+                        "max_risk": item["risk_level"],
+                        "mitre_ids": list(item["mitre_ids"]),
+                    })
+    else:
+        for tr in raw_trees:
+            path_low = str(tr.get("path") or "").lower()
+            best_r = str(tr.get("max_risk") or "NOVEL").upper()
+            t_mids = list(tr.get("mitre_ids") or [])
+            for item in enriched:
+                if item["process"] and item["process"].lower() in path_low:
+                    if risk_order.get(item["risk_level"], 9) < risk_order.get(best_r, 9):
+                        best_r = item["risk_level"]
+                    for mid in item["mitre_ids"]:
+                        if mid not in t_mids:
+                            t_mids.append(mid)
+            tr["max_risk"] = best_r
+            tr["mitre_ids"] = t_mids
+
+    fe["command_chains"] = build_tactic_sequence_and_summary(
+        attributed_commands=fe["attributed_commands"],
+        process_trees=raw_trees,
+        mitre_lookup=mitre_lookup,
+    )
+    return fe
