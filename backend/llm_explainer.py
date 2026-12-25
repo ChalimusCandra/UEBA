@@ -507,14 +507,22 @@ def _build_pretranslated_user_message(
     ]
     mad_lines = _format_mad_human(mad_items, limit=3)
 
+    win_mins = int(untrusted_evidence.get("window_minutes") or 60)
+    win_label = "1 jam" if win_mins == 60 else f"{win_mins} menit"
     ctx_lines = [
         "Data Insiden:",
         f"- Akun & Perangkat: {user_id} (peran: {profile_baseline}) di {agent_id} (OS: {os_label})",
-        f"- Waktu Jendela: {window_start}",
+        f"- Durasi Jendela Evaluasi: {win_label} (mulai {window_start})",
         f"- Tingkat Peringatan: {sev}",
         f"- Status Pembelajaran Profil: {_format_baseline_status_human(ent)}",
         f"- Pola Terdeteksi: {', '.join(mitre_lines) if mitre_lines else 'Tidak ada teknik spesifik (anomali perilaku)'}",
     ]
+    chain_sum = str(untrusted_evidence.get("chain_summary") or "").strip()
+    if chain_sum:
+        ctx_lines.append(f"- Rantai Hubungan Antar-Perintah: {chain_sum}")
+    omitted_cnt = int(untrusted_evidence.get("routine_commands_omitted_count") or 0)
+    if omitted_cnt > 0:
+        ctx_lines.append(f"- Konteks Noise: {omitted_cnt} aktivitas rutin lain tidak menaikkan risiko")
     if mad_lines:
         ctx_lines.append("- Penyimpangan Kebiasaan Utama:")
         for ml in mad_lines:
@@ -523,8 +531,19 @@ def _build_pretranslated_user_message(
     ctx_lines.append(f"- Lintas Perangkat: {_format_cross_agent_human(cross)}")
 
     ev_lines: List[str] = []
-    for cmd in (untrusted_evidence.get("sample_command_lines") or [])[:5]:
-        ev_lines.append(f"- {cmd}")
+    attr_cmds = untrusted_evidence.get("attributed_commands") or []
+    if attr_cmds:
+        for ac in attr_cmds[:5]:
+            lvl = str(ac.get("risk_level") or "NOVEL").upper()
+            lbl_map = {"DANGEROUS": "BERBAHAYA", "AMBIGUOUS": "AMBIGU", "NOVEL": "BARU"}
+            par = f"{ac.get('parent')} -> " if ac.get("parent") else ""
+            proc = ac.get("process") or ""
+            m_tag = f" | MITRE: {','.join(ac.get('mitre_ids') or [])}" if ac.get("mitre_ids") else ""
+            d_tag = f" | Pendorong: {','.join(ac.get('score_drivers') or [])}" if ac.get("score_drivers") else ""
+            ev_lines.append(f"- [{lbl_map.get(lvl, lvl)}] {par}{proc}{m_tag}{d_tag}: {ac.get('cmd', '')}")
+    else:
+        for cmd in (untrusted_evidence.get("sample_command_lines") or [])[:5]:
+            ev_lines.append(f"- {cmd}")
     rules = untrusted_evidence.get("triggered_wazuh_rules") or []
     if rules:
         ev_lines.append(f"- Aturan Wazuh terkait: {', '.join(str(r) for r in rules[:8])}")
@@ -562,8 +581,15 @@ def _build_deterministic_fallback(
     top_mad = pred.get("explainability_mad") or []
     mad_human = _format_mad_human(top_mad, limit=2)
     mitre_parts = [f"{m.get('technique_id')} ({m.get('name')})" for m in (mitre_techniques or [])[:2] if isinstance(m, dict)]
+    attr_cmds_fb = [a for a in ((forensic or {}).get("attributed_commands") or []) if isinstance(a, dict)]
     raw_cmds = [str(c).strip() for c in ((forensic or {}).get("sample_command_lines") or []) if str(c).strip()]
-    primary_cmd = pseudonymize_internal_ips(raw_cmds[0][:180]) if raw_cmds else ""
+    if attr_cmds_fb:
+        top_ac = attr_cmds_fb[0]
+        raw_p_cmd = str(top_ac.get("cmd") or "").strip()
+        primary_cmd = pseudonymize_internal_ips(rules_registry.scrub_command_line(raw_p_cmd)[0][:180]) if raw_p_cmd else ""
+    else:
+        primary_cmd = pseudonymize_internal_ips(raw_cmds[0][:180]) if raw_cmds else ""
+    chain_summary_fb = str(((forensic or {}).get("command_chains") or {}).get("chain_summary") or "").strip()
 
     ent = context.get("entity_profile") or {}
     status_val = str(ent.get("baseline_status") or "PROFILING").upper()
@@ -591,6 +617,8 @@ def _build_deterministic_fallback(
         why_parts.append("Profil akun sedang mengalami pergeseran pola (DRIFT_DETECTED) dan perlu ditinjau analis.")
     else:
         why_parts.append("Profil akun masih PROFILING (belum matang), sehingga peluang aktivitas atau pembaruan resmi masih ada.")
+    if chain_summary_fb:
+        why_parts.append(chain_summary_fb)
     if "juga memicu" in cross_txt:
         why_parts.append(cross_txt + ".")
 
@@ -770,12 +798,30 @@ def investigate_and_explain_alert(
             if cached and (now_ts - cached[0]) < cfg["cooldown_seconds"]:
                 return cached[1], "cooldown_cached"
 
+    scrubbed_attr: List[Dict[str, Any]] = []
+    for ac in (scrubbed_fe.get("attributed_commands") or [])[:5]:
+        if not isinstance(ac, dict):
+            continue
+        clean_cmd, _ = rules_registry.scrub_command_line(str(ac.get("cmd") or ""))
+        scrubbed_attr.append({
+            "process": str(ac.get("process") or ""),
+            "parent": str(ac.get("parent") or ""),
+            "risk_level": str(ac.get("risk_level") or "NOVEL").upper(),
+            "mitre_ids": [str(m) for m in (ac.get("mitre_ids") or [])[:3]],
+            "score_drivers": [str(d) for d in (ac.get("score_drivers") or [])[:3]],
+            "cmd": pseudonymize_internal_ips(clean_cmd[:220]),
+        })
+    chain_summary_raw = str(((scrubbed_fe.get("command_chains") or {}).get("chain_summary") or "")).strip()
     untrusted_ev = {
         "triggered_wazuh_rules": (scrubbed_fe.get("triggered_wazuh_rules") or [])[:10],
         "sample_command_lines": [
             pseudonymize_internal_ips(str(c)[:240])
             for c in (scrubbed_fe.get("sample_command_lines") or [])[:5]
         ],
+        "attributed_commands": scrubbed_attr,
+        "chain_summary": pseudonymize_internal_ips(chain_summary_raw[:240]) if chain_summary_raw else "",
+        "routine_commands_omitted_count": int(scrubbed_fe.get("routine_commands_omitted_count") or 0),
+        "window_minutes": int(scrubbed_fe.get("window_minutes") or 60),
         "observed_companies": (scrubbed_fe.get("observed_companies") or [])[:5],
         "observed_products": (scrubbed_fe.get("observed_products") or [])[:5],
     }

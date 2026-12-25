@@ -1168,6 +1168,78 @@ function cmdToneBadgeClass(tone) {
   return "bg-blue-50 border-blue-200 text-blue-700";
 }
 
+function renderFlyoutTwoHopAttribution(fe) {
+  const wrap = document.getElementById("insp-two-hop-wrap");
+  const chainBox = document.getElementById("insp-two-hop-chain");
+  const cmdsBox = document.getElementById("insp-two-hop-cmds");
+  if (!wrap || !chainBox || !cmdsBox) return;
+
+  const attrCmds = Array.isArray(fe?.attributed_commands) ? fe.attributed_commands : [];
+  const chains = fe?.command_chains || {};
+  const trees = Array.isArray(chains.process_trees) ? chains.process_trees : [];
+  const tacticSeq = Array.isArray(chains.tactic_sequence) ? chains.tactic_sequence : [];
+  const omitted = Number(fe?.routine_commands_omitted_count || 0);
+  const winMins = Number(fe?.window_minutes || 60);
+  const winLbl = winMins === 60 ? "1 jam" : `${winMins} menit`;
+
+  if (attrCmds.length === 0 && trees.length === 0 && !chains.chain_summary) {
+    wrap.classList.add("hidden");
+    chainBox.innerHTML = "";
+    cmdsBox.innerHTML = "";
+    return;
+  }
+
+  wrap.classList.remove("hidden");
+  const coordBadge = chains.is_coordinated_chain
+    ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-red-100 text-red-700 border border-red-200">Rantai Terkoordinasi</span>`
+    : `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">Aktivitas Terpisah / Tunggal</span>`;
+
+  let chainHtml = `<div class="flex flex-wrap items-center justify-between gap-2">${coordBadge}<span class="text-[11px] text-slate-500">Jendela: ${escapeHtml(winLbl)}</span></div>`;
+  if (chains.chain_summary) {
+    chainHtml += `<div class="text-slate-800 font-medium">${escapeHtml(chains.chain_summary)}</div>`;
+  }
+  if (trees.length > 0) {
+    chainHtml += `<div class="space-y-1 pt-1">` + trees.slice(0, 5).map(tr => {
+      const mTxt = Array.isArray(tr.mitre_ids) && tr.mitre_ids.length ? ` <span class="mono text-[10.5px] text-red-700">[${escapeHtml(tr.mitre_ids.join(", "))}]</span>` : "";
+      return `<div class="mono text-[11px] text-slate-700 bg-white border border-slate-200 rounded-lg px-2.5 py-1 break-all">${escapeHtml(tr.path || tr.root || "-")}${mTxt}</div>`;
+    }).join("") + `</div>`;
+  }
+  if (tacticSeq.length > 0) {
+    const seqText = tacticSeq.slice(0, 6).map(t => `${t.ts || ""} ${t.tactic || ""} (${t.mitre_id || ""})`.trim()).join(" -> ");
+    chainHtml += `<div class="text-[11px] text-slate-600 pt-1"><b>Urutan Taktik:</b> ${escapeHtml(seqText)}</div>`;
+  }
+  if (omitted > 0) {
+    chainHtml += `<div class="text-[11px] text-slate-500">+ ${omitted} aktivitas rutin lain tidak menaikkan skor risiko</div>`;
+  }
+  chainBox.innerHTML = chainHtml;
+
+  const badgeClsMap = {
+    DANGEROUS: "bg-red-100 text-red-700 border-red-200",
+    AMBIGUOUS: "bg-amber-100 text-amber-800 border-amber-200",
+    NOVEL: "bg-blue-100 text-blue-700 border-blue-200",
+  };
+  cmdsBox.innerHTML = attrCmds.slice(0, 15).map(ac => {
+    const rlvl = String(ac.risk_level || "NOVEL").toUpperCase();
+    const bCls = badgeClsMap[rlvl] || badgeClsMap.NOVEL;
+    const drivers = [...(ac.score_drivers || []), ...(ac.triggered_features || []).slice(0, 3), ...(ac.mitre_ids || [])];
+    const dLine = drivers.length ? `<div class="text-[10.5px] text-slate-600 mono mt-1">Naikkan: ${escapeHtml([...new Set(drivers)].join(" · "))}</div>` : "";
+    const parTxt = ac.parent ? `${ac.parent} -> ${ac.process || ""}` : (ac.process || "-");
+    return `
+      <div class="rounded-xl border border-slate-200 bg-white p-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-1.5 mb-1">
+          <div class="flex items-center gap-1.5">
+            <span class="px-2 py-0.5 rounded-full border text-[10px] font-semibold ${bCls}">${escapeHtml(rlvl)}</span>
+            <span class="mono text-[11px] text-slate-700">${escapeHtml(parTxt)}</span>
+          </div>
+          <span class="mono text-[10.5px] text-slate-400">${escapeHtml(ac.ts || "")}</span>
+        </div>
+        <div class="mono text-[11px] text-slate-900 break-all whitespace-pre-wrap">${escapeHtml(ac.cmd || "")}</div>
+        ${dLine}
+      </div>
+    `;
+  }).join("");
+}
+
 function renderFlyoutCommands() {
   const wrap = document.getElementById("insp-cmds");
   const cntBadge = document.getElementById("insp-cmds-count");
@@ -3170,6 +3242,8 @@ function populateFlyout(item) {
       madWrap.appendChild(row);
     });
   }
+
+  renderFlyoutTwoHopAttribution(fe);
 
   const cmds = fe.sample_command_lines || [];
   activeFlyoutCommands = Array.isArray(cmds) ? cmds.map(c => String(c)) : [];

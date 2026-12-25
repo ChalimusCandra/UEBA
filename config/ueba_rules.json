@@ -692,6 +692,11 @@
         "replacement": "\\1[REDACTED]"
       },
       {
+        "name": "win_cli_password_flag",
+        "regex": "(?i)((?:^|\\s)/(?:password|pass)(?:\\s+|:)['\"]?|\\b(?:schtasks|psexec|winrs)(?:\\.exe)?\\b[^\\r\\n]{0,240}?\\s/r?p(?:\\s+|:)['\"]?)([^'\"\\s&|;]+)",
+        "replacement": "\\1[REDACTED]"
+      },
+      {
         "name": "bootstrap_token_url",
         "regex": "(?i)(/bootstrap/|([?&](?:token|ott|api_key)=))([A-Za-z0-9._\\-]{6,})",
         "replacement": "\\1[REDACTED]"
