@@ -181,6 +181,11 @@ class UEBARulesRegistry:
                     for k, v in (raw.get("user_profile_overrides") or {}).items()
                     if str(k).strip() and str(v).strip()
                 },
+                "user_division_labels": {
+                    str(k).strip().lower(): str(v).strip()
+                    for k, v in (raw.get("user_division_labels") or {}).items()
+                    if str(k).strip() and str(v).strip()
+                },
                 "lab_uid_fallback_hosts": {
                     str(h).strip() for h in raw.get("lab_uid_fallback_hosts", ["LIN-AZURE-01"]) if str(h).strip()
                 },

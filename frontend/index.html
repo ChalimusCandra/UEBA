@@ -1103,6 +1103,7 @@
                 </select>
                 <button id="btn-export-live-csv" class="btn btn-sm">Ekspor CSV</button>
                 <button id="btn-print-live-report" class="btn btn-sm">Cetak Laporan</button>
+                <button id="btn-open-activity-report" class="btn btn-sm border-blue-200 text-blue-700 bg-blue-50 hover:bg-blue-100" title="Laporan Aktivitas & Audit User ramah-manusia (SDM/Kepatuhan) tanpa argumen CLI atau skor ML">Laporan Aktivitas (SDM)</button>
               </div>
             </div>
               <div class="overflow-auto max-h-[calc(100vh-360px)]">
@@ -2633,6 +2634,73 @@ UEBA_HOST_ROLE="endpoint"
     </div>
   </div>
 
+  <!-- MODAL LAPORAN AKTIVITAS & AUDIT USER (SDM / KEPATUHAN — NON-ML) -->
+  <div id="modal-activity-report" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
+    <div class="panel w-full max-w-lg shadow-2xl">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title text-slate-900">Laporan Aktivitas &amp; Audit User (SDM / Kepatuhan)</div>
+          <div class="panel-sub mt-0.5">Jalur ekspor non-ML &middot; tanpa argumen CLI sensitif maupun skor mentah model.</div>
+        </div>
+        <button id="btn-close-act-report-x" type="button" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer">✕</button>
+      </div>
+      <div class="p-6 space-y-4">
+        <div>
+          <span class="text-xs font-semibold text-slate-700 block mb-1.5">Periode Laporan</span>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-act-range="1d" class="act-range-btn btn btn-sm">1 Hari</button>
+            <button type="button" data-act-range="7d" class="act-range-btn btn btn-sm btn-primary">7 Hari (Default)</button>
+            <button type="button" data-act-range="14d" class="act-range-btn btn btn-sm">14 Hari</button>
+            <button type="button" data-act-range="custom" class="act-range-btn btn btn-sm">Custom</button>
+          </div>
+          <div id="act-custom-dates" class="hidden grid grid-cols-2 gap-3 mt-3">
+            <label class="block">
+              <span class="text-[11px] font-medium text-slate-600">Dari Tanggal</span>
+              <input id="act-date-from" type="date" class="field w-full mt-1 text-xs" />
+            </label>
+            <label class="block">
+              <span class="text-[11px] font-medium text-slate-600">Sampai Tanggal</span>
+              <input id="act-date-to" type="date" class="field w-full mt-1 text-xs" />
+            </label>
+          </div>
+        </div>
+
+        <label class="block">
+          <span class="text-xs font-semibold text-slate-700">Tampilan Laporan</span>
+          <select id="act-report-mode" class="field w-full mt-1.5 text-xs">
+            <option value="summary">Tampilan 1 — Rekap Lintas Divisi (Ringkasan per Akun)</option>
+            <option value="daily">Tampilan 2 — Detail Harian (Kronologis per Jendela Jam)</option>
+          </select>
+        </label>
+
+        <div class="grid grid-cols-2 gap-3">
+          <label class="block">
+            <span class="text-xs font-semibold text-slate-700">Filter Agent</span>
+            <select id="act-filter-agent" class="field w-full mt-1.5 text-xs">
+              <option value="ALL">Semua Agent Nyata</option>
+            </select>
+          </label>
+          <label class="block">
+            <span class="text-xs font-semibold text-slate-700">Filter Akun</span>
+            <select id="act-filter-user" class="field w-full mt-1.5 text-xs">
+              <option value="ALL">Semua Akun</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="p-3 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+          Berbasis telemetri tingkat OS (jam aktif, lembur/akhir pekan, daftar nama aplikasi, &amp; status keamanan). Tidak menyertakan isi ketikan, tangkapan layar, perintah CLI sensitif, maupun skor ML.
+        </div>
+
+        <div class="flex items-center justify-end gap-2.5 pt-1">
+          <button id="btn-cancel-act-report" type="button" class="btn">Tutup</button>
+          <button id="btn-download-act-csv" type="button" class="btn">Unduh CSV</button>
+          <button id="btn-preview-act-pdf" type="button" class="btn btn-primary">Pratinjau / Cetak PDF</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- TOAST CONTAINER -->
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
@@ -2640,6 +2708,6 @@ UEBA_HOST_ROLE="endpoint"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=4.2.0-two-hop-attr"></script>
+  <script src="./app.js?v=4.3.0-activity-audit-report"></script>
 </body>
 </html>

@@ -1509,6 +1509,74 @@ def fetch_triage_summary(agent_id: Optional[str] = None, db_path: Path = DB_PATH
     }
 
 
+def fetch_evaluation_kpi_breakdown(
+    triage_status: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    os_type: Optional[str] = None,
+    db_path: Path = DB_PATH,
+) -> Dict[str, Any]:
+    """Menghitung total evaluasi riil di DB (tidak terpotong limit timeline) per agent/user/seed/severity."""
+    clauses: List[str] = []
+    params: List[Any] = []
+    if isinstance(triage_status, str) and triage_status.strip() and triage_status.upper() != "ALL":
+        ts = triage_status.upper()
+        if ts == "CONFIRMED_TRUE":
+            clauses.append("e.triage_status IN ('CONFIRMED_TRUE', 'CONFIRMED_COMPROMISE')")
+        elif ts == "UNREVIEWED":
+            clauses.append("e.triage_status IN ('UNREVIEWED', 'OPEN')")
+        else:
+            clauses.append("e.triage_status = ?")
+            params.append(ts)
+    if agent_id and agent_id.strip():
+        clauses.append("e.agent_id = ?")
+        params.append(agent_id.strip())
+    if user_id and user_id.strip():
+        clauses.append("e.user_id = ?")
+        params.append(user_id.strip().lower())
+    if os_type and os_type.strip().lower() in {"windows", "linux"}:
+        clauses.append("e.os_type = ?")
+        params.append(os_type.strip().lower())
+
+    where_clause = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _db_lock, get_connection(db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT e.agent_id,
+                   e.user_id,
+                   CASE
+                       WHEN COALESCE(e.is_baseline_seed, 0) = 1
+                            OR e.agent_id = 'WIN-SIM-VM01'
+                            OR e.evaluation_id LIKE 'SEED-%'
+                       THEN 1 ELSE 0
+                   END AS is_seed,
+                   UPPER(COALESCE(e.severity_level, 'NORMAL')) AS severity_level,
+                   COUNT(*) AS cnt
+            FROM telemetry_evaluations e
+            {where_clause}
+            GROUP BY e.agent_id, e.user_id, is_seed, UPPER(COALESCE(e.severity_level, 'NORMAL'));
+            """,
+            params,
+        ).fetchall()
+
+    items: List[Dict[str, Any]] = []
+    total_db = 0
+    for r in rows:
+        cnt = int(r["cnt"] or 0)
+        total_db += cnt
+        items.append({
+            "agent_id": r["agent_id"] or "WIN-SIM-VM01",
+            "user_id": r["user_id"] or "",
+            "is_seed": int(r["is_seed"] or 0),
+            "severity_level": str(r["severity_level"] or "NORMAL").upper(),
+            "cnt": cnt,
+        })
+    return {
+        "total_db_records": total_db,
+        "rows": items,
+    }
+
+
 def _hydrate_evaluation_row(r: sqlite3.Row) -> Dict[str, Any]:
     d = dict(r)
     d["explainability_mad"] = json.loads(d.pop("explainability_json"))
