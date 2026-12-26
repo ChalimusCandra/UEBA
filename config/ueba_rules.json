@@ -982,6 +982,17 @@
     "user_profile_overrides": {
       "win-new-04::andra": "Privileged_Staff"
     },
+    "user_division_labels": {
+      "win-new-03::user_01": "Divisi Administrasi Umum",
+      "win-new-03::user_02": "Divisi HRD / Keuangan",
+      "win-new-03::user_03": "Divisi IT (Admin / Server)",
+      "win-new-03::user_04": "Divisi Operasional (Siang-Sore)",
+      "win-new-03::user_05": "Divisi Operasional Umum",
+      "lin-azure-01::lin_user01": "Divisi IT — Backend Developer",
+      "lin-azure-01::lin_user02": "Divisi IT — SysAdmin / DevOps",
+      "lin-azure-01::lin_user03": "Divisi IT — QA / Deployment",
+      "win-new-04::andra": "Pengguna Nyata — IT Developer"
+    },
     "lab_uid_fallback_hosts": ["LIN-AZURE-01"],
     "lab_win_user_fallback_hosts": ["WIN-VPS-01", "WIN-NEW-02", "WIN-NEW-03"]
   },

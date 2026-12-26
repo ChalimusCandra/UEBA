@@ -37,6 +37,11 @@ SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 if str(SYSTEM_ROOT) not in sys.path:
     sys.path.insert(0, str(SYSTEM_ROOT))
 
+from backend.activity_report_service import (
+    build_activity_audit_report,
+    render_activity_report_csv,
+    render_activity_report_html,
+)
 from backend.approve_learn_service import (
     execute_approve_and_learn,
     get_active_allowlist_rules_for_eval,
@@ -71,6 +76,7 @@ from backend.database import (
     fetch_agents,
     fetch_audit_logs,
     fetch_auth_user,
+    fetch_evaluation_kpi_breakdown,
     fetch_host_metrics_history,
     fetch_latest_host_metrics,
     fetch_recent_alerts,
@@ -1330,6 +1336,13 @@ def get_telemetry_timeline(
         if isinstance(fe_item, dict) and isinstance(fe_item.get("attributed_commands"), list):
             if len(fe_item["attributed_commands"]) > 6:
                 fe_item["attributed_commands"] = fe_item["attributed_commands"][:6]
+    kpi_breakdown = fetch_evaluation_kpi_breakdown(
+        triage_status=clean_ts,
+        agent_id=clean_aid,
+        user_id=clean_uid,
+        os_type=clean_os,
+        db_path=DB_PATH,
+    )
     return {
         "status": "success",
         "selected_model": model,
@@ -1337,6 +1350,8 @@ def get_telemetry_timeline(
         "agent_filter": clean_aid or "ALL",
         "user_filter": clean_uid or "ALL",
         "total_records": len(records),
+        "total_db_records": kpi_breakdown["total_db_records"],
+        "db_counts_summary": kpi_breakdown["rows"],
         "triage_summary": fetch_triage_summary(agent_id=clean_aid, db_path=DB_PATH),
         "thresholds": {
             "notice_p90": 65.0,
@@ -1662,6 +1677,46 @@ th,td{{border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top}
         writer.writerows(rows)
     csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
     fname = f"ueba_forensic_audit_{dataset}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.get("/api/v1/reports/activity-export", dependencies=[Depends(verify_soc_read)])
+def export_activity_audit_report(
+    format: Literal["csv", "json", "html"] = Query(default="csv"),
+    mode: Literal["summary", "daily"] = Query(default="summary"),
+    range: Literal["1d", "7d", "14d", "custom"] = Query(default="7d"),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
+    agent_id: Optional[str] = Query(default=None),
+    user_id: Optional[str] = Query(default=None),
+    include_seed: bool = Query(default=False),
+):
+    """Jalur 2 (SDM / Kepatuhan): laporan aktivitas non-ML & tanpa CLI/skor mentah (Least Privilege)."""
+    try:
+        report = build_activity_audit_report(
+            mode=mode,
+            range_preset=range,
+            date_from=date_from,
+            date_to=date_to,
+            agent_id=agent_id,
+            user_id=user_id,
+            include_seed=include_seed,
+            db_path=DB_PATH,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if format == "json":
+        return {"status": "success", **report}
+    if format == "html":
+        return HTMLResponse(content=render_activity_report_html(report))
+
+    csv_bytes = render_activity_report_csv(report)
+    fname = f"ueba_activity_audit_{report['mode']}_{report['date_from']}_{report['date_to']}.csv"
     return Response(
         content=csv_bytes,
         media_type="text/csv; charset=utf-8",

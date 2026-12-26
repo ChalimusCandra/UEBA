@@ -620,6 +620,8 @@ let baselineChartInstance = null;
 let resourceTrendChartInstance = null;
 
 let currentTimelineItems = [];
+let currentDbCountsSummary = [];
+let currentTotalDbRecords = 0;
 let currentUsersProfiles = [];
 let currentRecentAlerts = [];
 let currentFleetAgents = [];
@@ -841,6 +843,128 @@ async function handleSocLogout() {
   sessionStorage.removeItem("ueba_soc_jwt");
   showSocLoginOverlay();
   showToast("Anda telah keluar dari sesi SOC Dashboard.", "info");
+}
+
+let selectedActivityRange = "7d";
+
+function syncActivityReportFilters() {
+  const agSel = document.getElementById("act-filter-agent");
+  const uSel = document.getElementById("act-filter-user");
+  if (agSel) {
+    const prevAg = agSel.value || "ALL";
+    const agents = new Set();
+    (currentFleetAgents || []).forEach(a => {
+      if (a.agent_id && a.agent_id !== "WIN-SIM-VM01") agents.add(a.agent_id);
+    });
+    (currentUsersProfiles || []).forEach(u => {
+      const aid = u.agent_id || u.host_assigned || "";
+      if (aid && aid !== "WIN-SIM-VM01") agents.add(aid);
+    });
+    agSel.innerHTML = `<option value="ALL">Semua Agent Nyata</option>` +
+      [...agents].sort().map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join("");
+    if ([...agents].includes(prevAg)) agSel.value = prevAg;
+  }
+  if (uSel) {
+    const prevU = uSel.value || "ALL";
+    const agPick = agSel?.value || "ALL";
+    const users = new Set();
+    (currentUsersProfiles || []).forEach(u => {
+      const aid = u.agent_id || u.host_assigned || "";
+      if (aid === "WIN-SIM-VM01") return;
+      if (agPick !== "ALL" && aid !== agPick) return;
+      if (u.user_id) users.add(String(u.user_id));
+    });
+    uSel.innerHTML = `<option value="ALL">Semua Akun</option>` +
+      [...users].sort().map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join("");
+    if ([...users].includes(prevU)) uSel.value = prevU;
+  }
+}
+
+function setActivityRangePreset(preset) {
+  selectedActivityRange = preset;
+  document.querySelectorAll(".act-range-btn").forEach(btn => {
+    const isSel = btn.getAttribute("data-act-range") === preset;
+    btn.className = isSel
+      ? "act-range-btn btn btn-sm btn-primary"
+      : "act-range-btn btn btn-sm";
+  });
+  const customWrap = document.getElementById("act-custom-dates");
+  if (customWrap) {
+    customWrap.classList.toggle("hidden", preset !== "custom");
+  }
+}
+
+function openActivityReportModal() {
+  const modal = document.getElementById("modal-activity-report");
+  if (!modal) return;
+  syncActivityReportFilters();
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const weekAgoStr = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const fromEl = document.getElementById("act-date-from");
+  const toEl = document.getElementById("act-date-to");
+  if (fromEl && !fromEl.value) fromEl.value = weekAgoStr;
+  if (toEl && !toEl.value) toEl.value = todayStr;
+  setActivityRangePreset(selectedActivityRange || "7d");
+  modal.classList.remove("hidden");
+  modal.classList.add("flex");
+}
+
+function closeActivityReportModal() {
+  const modal = document.getElementById("modal-activity-report");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.classList.remove("flex");
+}
+
+async function downloadActivityAuditReport(format) {
+  try {
+    const mode = document.getElementById("act-report-mode")?.value || "summary";
+    const agFilter = document.getElementById("act-filter-agent")?.value || "ALL";
+    const usrFilter = document.getElementById("act-filter-user")?.value || "ALL";
+    const params = new URLSearchParams({
+      format,
+      mode,
+      range: selectedActivityRange || "7d",
+      include_seed: "false",
+    });
+    if (selectedActivityRange === "custom") {
+      const df = document.getElementById("act-date-from")?.value || "";
+      const dt = document.getElementById("act-date-to")?.value || "";
+      if (!df || !dt) {
+        showToast("Pilih tanggal mulai dan tanggal akhir terlebih dahulu.", "warn");
+        return;
+      }
+      params.set("date_from", df);
+      params.set("date_to", dt);
+    }
+    if (agFilter !== "ALL") params.set("agent_id", agFilter);
+    if (usrFilter !== "ALL") params.set("user_id", usrFilter);
+
+    const res = await apiFetch(`${API_BASE}/reports/activity-export?${params.toString()}`);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const j = await res.json();
+        if (j?.detail) msg = j.detail;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    if (format === "html") {
+      window.open(url, "_blank");
+    } else {
+      const cd = res.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="([^"]+)"/);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = m ? m[1] : `ueba_activity_audit_${mode}.csv`;
+      a.click();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+  } catch (e) {
+    showToast(`Gagal mengunduh laporan aktivitas: ${e.message}`, "error");
+  }
 }
 
 async function downloadAuthenticatedReport(format, dataset) {
@@ -2604,27 +2728,72 @@ function buildModelButtonStyles() {
   });
 }
 
+function computeDbKpiCounts() {
+  if (!Array.isArray(currentDbCountsSummary) || currentDbCountsSummary.length === 0) return null;
+  const rawQuery = (document.getElementById("event-search")?.value || "").trim();
+  // Untuk filter pencarian teks bebas atau quick-filter triase, tetap hitung dari baris termuat
+  if (rawQuery || (activeTriageQuickFilter && activeTriageQuickFilter !== "ALL")) return null;
+  const agentFilter = document.getElementById("filter-agent")?.value || "ALL";
+  const userFilter = document.getElementById("filter-user")?.value || "ALL";
+  const sevFilter = document.getElementById("forensic-sev-filter")?.value || "ALL";
+  const hideSeed = !runtimeUiPrefs.show_seed_events && agentFilter === "ALL";
+
+  let total = 0;
+  let escalated = 0;
+  let seedWin = 0;
+  let seedEsc = 0;
+  for (const row of currentDbCountsSummary) {
+    const aid = row.agent_id || "WIN-SIM-VM01";
+    const isSeed = Number(row.is_seed || 0) === 1 || aid === "WIN-SIM-VM01";
+    if (hideSeed && isSeed) continue;
+    if (agentFilter !== "ALL" && aid !== agentFilter) continue;
+    if (userFilter !== "ALL" && row.user_id !== userFilter) continue;
+    const sev = String(row.severity_level || "NORMAL").toUpperCase();
+    if (sevFilter && sevFilter !== "ALL") {
+      if (sevFilter === "ESCALATED") {
+        if (sev !== "WARNING" && sev !== "CRITICAL") continue;
+      } else if (sev !== sevFilter) {
+        continue;
+      }
+    }
+    const cnt = Number(row.cnt || 0);
+    total += cnt;
+    if (isSeed) seedWin += cnt;
+    if (sev === "WARNING" || sev === "CRITICAL") {
+      escalated += cnt;
+      if (isSeed) seedEsc += cnt;
+    }
+  }
+  return { total, escalated, seedWin, seedEsc };
+}
+
 function applyAllFiltersAndRedraw(forceCharts = false) {
   syncSeverityChip();
   const baseItems = getBaseFilteredItems();
   const filteredItems = getFilteredItems();
 
-  document.getElementById("kpi-windows").textContent = filteredItems.length;
+  const isSeedItem = it =>
+    Number(it.is_baseline_seed || 0) === 1 || (it.agent_id || it.host_assigned) === "WIN-SIM-VM01";
+  const dbKpi = computeDbKpiCounts();
+  const totalWinCnt = dbKpi ? dbKpi.total : filteredItems.length;
   const escalatedItems = filteredItems.filter(
     it => it.severity_level === "WARNING" || it.severity_level === "CRITICAL"
   );
-  document.getElementById("kpi-alerts").textContent = escalatedItems.length;
+  const totalEscCnt = dbKpi ? dbKpi.escalated : escalatedItems.length;
+  const seedWinCnt = dbKpi ? dbKpi.seedWin : filteredItems.filter(isSeedItem).length;
+  const seedEscCnt = dbKpi ? dbKpi.seedEsc : escalatedItems.filter(isSeedItem).length;
 
-  const isSeedItem = it =>
-    Number(it.is_baseline_seed || 0) === 1 || (it.agent_id || it.host_assigned) === "WIN-SIM-VM01";
-  const seedWinCnt = filteredItems.filter(isSeedItem).length;
-  const seedEscCnt = escalatedItems.filter(isSeedItem).length;
+  document.getElementById("kpi-windows").textContent = totalWinCnt;
+  document.getElementById("kpi-alerts").textContent = totalEscCnt;
 
   const winHint = document.getElementById("kpi-windows")?.closest(".kpi-card")?.querySelector(".stat-hint");
   if (winHint) {
+    const windowCapNote = dbKpi && totalWinCnt > filteredItems.length
+      ? ` · grafik ${filteredItems.length} terbaru`
+      : "";
     winHint.textContent = seedWinCnt > 0
-      ? `Termasuk ${seedWinCnt} data seed simulator (WIN-SIM-VM01)`
-      : "Jendela aktivitas agent nyata terpantau";
+      ? `Termasuk ${seedWinCnt} data seed simulator (WIN-SIM-VM01)${windowCapNote}`
+      : `Jendela aktivitas agent nyata terpantau${windowCapNote}`;
   }
   const alertHint = document.getElementById("kpi-alerts")?.closest(".kpi-card")?.querySelector(".stat-hint");
   if (alertHint) {
@@ -3435,6 +3604,8 @@ async function fetchTimeline() {
       ...it,
       triage_status: resolveTriageStatus(it),
     }));
+    currentDbCountsSummary = Array.isArray(data.db_counts_summary) ? data.db_counts_summary : [];
+    currentTotalDbRecords = Number(data.total_db_records || currentTimelineItems.length || 0);
     applyAllFiltersAndRedraw(false);
   } catch (e) {
     console.error("Failed fetching timeline:", e);
@@ -4937,6 +5108,19 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   document.getElementById("btn-print-live-report")?.addEventListener("click", () => {
     downloadAuthenticatedReport("html", "live_db");
+  });
+  document.getElementById("btn-open-activity-report")?.addEventListener("click", openActivityReportModal);
+  document.getElementById("btn-close-act-report-x")?.addEventListener("click", closeActivityReportModal);
+  document.getElementById("btn-cancel-act-report")?.addEventListener("click", closeActivityReportModal);
+  document.getElementById("act-filter-agent")?.addEventListener("change", syncActivityReportFilters);
+  document.querySelectorAll(".act-range-btn").forEach(btn => {
+    btn.addEventListener("click", () => setActivityRangePreset(btn.getAttribute("data-act-range") || "7d"));
+  });
+  document.getElementById("btn-download-act-csv")?.addEventListener("click", () => {
+    downloadActivityAuditReport("csv");
+  });
+  document.getElementById("btn-preview-act-pdf")?.addEventListener("click", () => {
+    downloadActivityAuditReport("html");
   });
 
   const pollCheckbox = document.getElementById("toggle-poll");
