@@ -8,6 +8,8 @@ on:
       - "collector/**"
       - "config/**"
       - "artifacts/**"
+      - "frontend/**"
+      - "deploy-portal/**"
       - "datasets/baseline_normal_windows.csv"
       - "infra/collector/**"
       - "infra/wazuh_manager/**"
@@ -48,12 +50,58 @@ jobs:
           ssh -i ~/.ssh/id_vps -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${VPS_USER}@${VPS_HOST}" '
             set -euo pipefail
             cd /opt/ueba-wazuh-system
+            BEFORE_SHA=$(git rev-parse HEAD)
             git -c core.fileMode=false pull --ff-only origin main
-            sudo systemctl restart ueba-backend
-            if sudo systemctl is-enabled --quiet ueba-collector 2>/dev/null || [ -f /etc/systemd/system/ueba-collector.service ]; then
-              sudo cp /opt/ueba-wazuh-system/infra/collector/ueba-collector.service /etc/systemd/system/ueba-collector.service 2>/dev/null || true
-              sudo systemctl daemon-reload || true
-              sudo systemctl restart ueba-collector || true
+            AFTER_SHA=$(git rev-parse HEAD)
+
+            NEED_BACKEND_RESTART=0
+            NEED_COLLECTOR_RESTART=0
+            if [ "$BEFORE_SHA" = "$AFTER_SHA" ]; then
+              # Manual workflow_dispatch atau re-run tanpa commit baru: restart aman seperti semula
+              NEED_BACKEND_RESTART=1
+              NEED_COLLECTOR_RESTART=1
+              echo "[CI/CD] Tidak ada commit baru (manual/re-run); menjalankan restart layanan standar."
+            else
+              CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")
+              echo "[CI/CD] File berubah (${BEFORE_SHA:0:7}..${AFTER_SHA:0:7}):"
+              echo "$CHANGED_FILES"
+              while IFS= read -r f; do
+                [ -z "$f" ] && continue
+                case "$f" in
+                  frontend/*|deploy-portal/*|*.md|.github/*)
+                    ;;
+                  collector/*|infra/collector/*)
+                    NEED_COLLECTOR_RESTART=1
+                    ;;
+                  config/*)
+                    NEED_BACKEND_RESTART=1
+                    NEED_COLLECTOR_RESTART=1
+                    ;;
+                  backend/*|artifacts/*|datasets/*)
+                    NEED_BACKEND_RESTART=1
+                    ;;
+                  *)
+                    ;;
+                esac
+              done <<< "$CHANGED_FILES"
+            fi
+
+            if [ "$NEED_BACKEND_RESTART" -eq 1 ]; then
+              echo "[CI/CD] Restarting ueba-backend..."
+              sudo systemctl restart ueba-backend
+            else
+              echo "[CI/CD] Skip restart ueba-backend (hanya file statis/non-backend yang berubah)."
+            fi
+
+            if [ "$NEED_COLLECTOR_RESTART" -eq 1 ]; then
+              if sudo systemctl is-enabled --quiet ueba-collector 2>/dev/null || [ -f /etc/systemd/system/ueba-collector.service ]; then
+                echo "[CI/CD] Restarting ueba-collector..."
+                sudo cp /opt/ueba-wazuh-system/infra/collector/ueba-collector.service /etc/systemd/system/ueba-collector.service 2>/dev/null || true
+                sudo systemctl daemon-reload || true
+                sudo systemctl restart ueba-collector || true
+              fi
+            else
+              echo "[CI/CD] Skip restart ueba-collector (profiling Windows/Linux berjalan tanpa jeda)."
             fi
             WAZUH_SYNCED=0
             if sudo test -d /var/ossec/etc/shared; then
