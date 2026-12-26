@@ -32,6 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.staticfiles import StaticFiles
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 if str(SYSTEM_ROOT) not in sys.path:
@@ -386,9 +387,9 @@ app.add_middleware(
 )
 
 
-@app.get("/", include_in_schema=False)
-def root_redirect():
-    return RedirectResponse(url="/docs")
+@app.get("/deploy", include_in_schema=False)
+def deploy_portal_redirect():
+    return RedirectResponse(url="/deploy/")
 
 
 @app.get("/api/v1/health")
@@ -2744,3 +2745,17 @@ def hitl_reprofile_entity(
         "message": f"Baseline entitas '{res['user_id']}' pada '{res['agent_id']}' dikembalikan ke PROFILING.",
         **res,
     }
+
+
+# ============================================================================
+# STATIC HOSTING (VPS Manager / Same-Origin — tanpa kuota build Netlify)
+# Ditempatkan paling bawah agar tidak membayangi rute /api/v1/*, /docs, /redoc
+# ============================================================================
+DEPLOY_PORTAL_DIR = SYSTEM_ROOT / "deploy-portal"
+FRONTEND_DIR = SYSTEM_ROOT / "frontend"
+
+if DEPLOY_PORTAL_DIR.is_dir():
+    app.mount("/deploy", StaticFiles(directory=str(DEPLOY_PORTAL_DIR), html=True), name="deploy_portal")
+
+if FRONTEND_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="soc_frontend")
