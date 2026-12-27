@@ -2220,6 +2220,62 @@ def get_system_resources_observability(
     if record_local and wazuh_obs.get("connected"):
         _record_syscollector_endpoint_snapshots(obs=wazuh_obs)
     heartbeats = fetch_latest_host_metrics(db_path=DB_PATH)
+    # Saring snapshot endpoint yatim/lama yang sudah dihapus dari Wazuh Manager maupun tabel agents
+    local_name_low = str(local_backend.get("host_name") or "").strip().lower()
+    wazuh_connected = bool(wazuh_obs.get("connected"))
+    wazuh_agent_names = {
+        str(a.get("agent_name") or "").strip().lower()
+        for a in (wazuh_obs.get("syscollector_agents") or [])
+        if isinstance(a, dict) and str(a.get("agent_name") or "").strip()
+    }
+    registered_agent_names = set()
+    try:
+        for ag_row in fetch_agents(include_simulated=False, db_path=DB_PATH):
+            aid_l = str(ag_row.get("agent_id") or "").strip().lower()
+            hn_l = str(ag_row.get("agent_name") or ag_row.get("hostname") or "").strip().lower()
+            if aid_l:
+                registered_agent_names.add(aid_l)
+            if hn_l:
+                registered_agent_names.add(hn_l)
+    except Exception:
+        pass
+    if wazuh_connected or registered_agent_names:
+        now_utc_hb = datetime.now(timezone.utc)
+
+        def _is_fresh_heartbeat(row: Dict[str, Any], max_age_sec: float = 180.0) -> bool:
+            rep_at = str(row.get("reported_at") or "").strip()
+            if not rep_at:
+                return False
+            try:
+                dt_hb = datetime.fromisoformat(rep_at.replace("Z", "+00:00"))
+                if dt_hb.tzinfo is None:
+                    dt_hb = dt_hb.replace(tzinfo=timezone.utc)
+                return (now_utc_hb - dt_hb).total_seconds() <= max_age_sec
+            except Exception:
+                return False
+
+        filtered_hb = []
+        for hb in heartbeats:
+            role_low = str(hb.get("host_role") or "").strip().lower()
+            hname_low = str(hb.get("host_name") or "").strip().lower()
+            rep_by = str(hb.get("reported_by") or "").strip().lower()
+            if role_low in {"wazuh_manager", "ueba_backend"} or (local_name_low and hname_low == local_name_low):
+                filtered_hb.append(hb)
+                continue
+            if rep_by == "syscollector_5m":
+                if wazuh_connected:
+                    if hname_low in wazuh_agent_names:
+                        filtered_hb.append(hb)
+                elif hname_low in registered_agent_names:
+                    filtered_hb.append(hb)
+            else:
+                if (
+                    hname_low in wazuh_agent_names
+                    or hname_low in registered_agent_names
+                    or _is_fresh_heartbeat(hb)
+                ):
+                    filtered_hb.append(hb)
+        heartbeats = filtered_hb
     alerts = evaluate_resource_alerts(local_backend, heartbeats)
 
     selected_host = host_name

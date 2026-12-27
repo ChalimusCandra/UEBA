@@ -2646,9 +2646,16 @@ def delete_agent_safely(
         del_allow = conn.execute("DELETE FROM scoped_allowlist_rules WHERE agent_id = ?", (clean_id,)).rowcount
         del_learned = conn.execute("DELETE FROM entity_learned_profiles WHERE agent_id = ?", (clean_id,)).rowcount
         del_users = conn.execute("DELETE FROM users_profile WHERE agent_id = ?", (clean_id,)).rowcount
+        ag_row = conn.execute("SELECT agent_name FROM agents WHERE agent_id = ?", (clean_id,)).fetchone()
+        ag_name = str(ag_row["agent_name"] or "").strip() if ag_row else ""
         del_metrics = conn.execute(
-            "DELETE FROM host_metrics_snapshots WHERE agent_id = ?",
-            (clean_id,),
+            """
+            DELETE FROM host_metrics_snapshots
+            WHERE LOWER(COALESCE(agent_id, '')) = LOWER(?)
+               OR LOWER(host_name) = LOWER(?)
+               OR (? != '' AND LOWER(host_name) = LOWER(?))
+            """,
+            (clean_id, clean_id, ag_name, ag_name),
         ).rowcount
         del_agent = conn.execute("DELETE FROM agents WHERE agent_id = ?", (clean_id,)).rowcount
         if del_allow or del_learned:
