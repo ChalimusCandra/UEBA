@@ -57,6 +57,11 @@ _SDM_BACKGROUND_PLUMBING = frozenset({
     "msedgewebview2.exe",
     "gameinputrawinputproxy.exe",
     "ace-updater.exe",
+    "accuserps.exe",
+    "accnvmedst.exe",
+    "codemetercc.exe",
+    "geminicrashpadhandler.exe",
+    "runonce.exe",
 })
 
 # Peta nama ramah-manusia untuk aplikasi kerja umum (fallback: nama biner bersih).
@@ -94,6 +99,7 @@ SUMMARY_FIELDS: List[str] = [
     "jendela_akhir_pekan",
     "total_jendela_aktif",
     "top_aplikasi_proses",
+    "top_web_domains",
     "jumlah_jendela_normal",
     "jumlah_alert_notice",
     "jumlah_alert_warning",
@@ -110,6 +116,7 @@ DAILY_FIELDS: List[str] = [
     "divisi_peran",
     "volume_kejadian",
     "daftar_aplikasi_proses",
+    "top_web_domains",
     "status_keamanan",
     "status_verifikasi_soc",
 ]
@@ -427,8 +434,16 @@ def build_activity_audit_report(
         uid = str(r["user_id"] or "")
         div_label = resolve_division_label(aid, uid, str(r["profile_baseline"] or ""))
         bucket_cat = _classify_time_bucket(dt_loc, biz_range, holidays)
-        raw_procs = _extract_raw_process_tokens(fe)
-        display_apps, all_plumbing = _filter_and_humanize_processes(raw_procs)
+        procs = _extract_raw_process_tokens(fe)
+        display_apps, all_plumbing = _filter_and_humanize_processes(procs)
+        raw_web_doms = fe.get("top_web_domains") or []
+        clean_web_doms: List[str] = []
+        seen_wd = set()
+        for wd in raw_web_doms:
+            d_tok = str(wd or "").strip().lower().rstrip(".")
+            if d_tok and "." in d_tok and d_tok not in seen_wd and " " not in d_tok:
+                seen_wd.add(d_tok)
+                clean_web_doms.append(d_tok)
         sev = str(r["severity_level"] or "NORMAL").upper()
         triage_lbl = _triage_label_for_event(r["triage_status"], sev)
         total_ev_vol = int(round(float(feats.get("total_events") or 0)))
@@ -443,6 +458,7 @@ def build_activity_audit_report(
             "bucket_cat": bucket_cat,
             "display_apps": display_apps,
             "all_plumbing": all_plumbing,
+            "web_domains": clean_web_doms[:8],
             "severity": sev,
             "triage_label": triage_lbl,
             "volume_events": total_ev_vol,
@@ -471,35 +487,58 @@ def build_activity_audit_report(
     overall_by_day: Dict[str, List[float]] = defaultdict(list)
     overall_cat: Counter[str] = Counter()
     overall_apps: Counter[str] = Counter()
+    overall_domains: Counter[str] = Counter()
+    overall_hours: Counter[int] = Counter()
     overall_sev: Counter[str] = Counter()
     overall_triage: Counter[str] = Counter()
     for ev in filtered_events:
         overall_by_day[ev["date"]].append(ev["hour_float"])
         overall_cat[ev["bucket_cat"]] += 1
+        overall_hours[ev["dt_local"].hour] += 1
         for app_name in ev["display_apps"]:
             overall_apps[app_name] += 1
+        for dom_name in ev["web_domains"]:
+            overall_domains[dom_name] += 1
         overall_sev[ev["severity"]] += 1
         if ev["severity"] in {"NOTICE", "WARNING", "CRITICAL"} and ev["triage_label"] != "-":
             overall_triage[ev["triage_label"]] += 1
 
-    # Hitung rata-rata jam mulai/selesai per hari-entitas agar akurat untuk multi-akun
+    # Hitung rata-rata jam mulai/selesai per hari-entitas (prioritaskan sesi utama >= 06:00 WITA
+    # agar tidak tampak janggal menjadi 00:00 WITA akibat aktivitas dini hari).
     entity_day_hours: Dict[Tuple[str, str, str], List[float]] = defaultdict(list)
     for ev in filtered_events:
         entity_day_hours[(ev["agent_id"], ev["user_id"], ev["date"])].append(ev["hour_float"])
     if entity_day_hours:
-        avg_start_val = sum(min(h) for h in entity_day_hours.values()) / len(entity_day_hours)
-        avg_end_val = sum(min(23.98, max(h) + 1.0) for h in entity_day_hours.values()) / len(entity_day_hours)
+        main_starts = []
+        all_ends = []
+        for h_list in entity_day_hours.values():
+            daytime_hrs = [h for h in h_list if h >= 6.0]
+            if daytime_hrs:
+                main_starts.append(min(daytime_hrs))
+                all_ends.append(min(23.98, max(daytime_hrs) + 1.0))
+            else:
+                main_starts.append(min(h_list))
+                all_ends.append(min(23.98, max(h_list) + 1.0))
+        avg_start_val = sum(main_starts) / len(main_starts)
+        avg_end_val = sum(all_ends) / len(all_ends)
         avg_start_str = f"{_fmt_hhmm(avg_start_val)} WITA"
         avg_end_str = f"{_fmt_hhmm(avg_end_val)} WITA"
     else:
         avg_start_str = "-"
         avg_end_str = "-"
 
+    if overall_hours:
+        peak_h, peak_cnt = overall_hours.most_common(1)[0]
+        peak_hours_label = f"{peak_h:02d}:00–{(peak_h + 1) % 24:02d}:00 WITA ({peak_cnt} jendela)"
+    else:
+        peak_hours_label = "-"
+
     executive_summary: Dict[str, Any] = {
         "total_hari_aktif": len(overall_by_day),
         "total_jendela_aktif": len(filtered_events),
         "rata_rata_jam_mulai": avg_start_str,
         "rata_rata_jam_selesai": avg_end_str,
+        "jam_paling_aktif": peak_hours_label,
         "jendela_jam_kerja": int(overall_cat.get("jam_kerja", 0)),
         "jendela_lembur_sore": int(overall_cat.get("lembur_sore", 0)),
         "jendela_dini_hari": int(overall_cat.get("dini_hari", 0)),
@@ -507,6 +546,10 @@ def build_activity_audit_report(
         "top_5_aplikasi": [
             {"name": name, "count": int(cnt)}
             for name, cnt in overall_apps.most_common(5)
+        ],
+        "top_5_domain_web": [
+            {"domain": dom, "count": int(cnt)}
+            for dom, cnt in overall_domains.most_common(5)
         ],
         "jumlah_normal": int(overall_sev.get("NORMAL", 0)),
         "jumlah_notice": int(overall_sev.get("NOTICE", 0)),
@@ -545,6 +588,7 @@ def build_activity_audit_report(
                     ev["all_plumbing"],
                     limit=top_n_apps,
                 ),
+                "top_web_domains": ", ".join(ev["web_domains"][:8]) if ev["web_domains"] else "-",
                 "status_keamanan": ev["severity"],
                 "status_verifikasi_soc": ev["triage_label"],
             })
@@ -574,6 +618,7 @@ def build_activity_audit_report(
         by_day: Dict[str, List[float]] = defaultdict(list)
         cat_counts: Counter[str] = Counter()
         proc_counts: Counter[str] = Counter()
+        dom_counts_grp: Counter[str] = Counter()
         sev_counts: Counter[str] = Counter()
         triage_counts: Counter[str] = Counter()
         any_plumbing = False
@@ -583,18 +628,29 @@ def build_activity_audit_report(
             cat_counts[ev["bucket_cat"]] += 1
             for app_name in ev["display_apps"]:
                 proc_counts[app_name] += 1
+            for dom_name in ev["web_domains"]:
+                dom_counts_grp[dom_name] += 1
             if ev["all_plumbing"]:
                 any_plumbing = True
             sev_counts[ev["severity"]] += 1
             if ev["severity"] in {"NOTICE", "WARNING", "CRITICAL"} and ev["triage_label"] != "-":
                 triage_counts[ev["triage_label"]] += 1
 
-        daily_starts = [min(hrs) for hrs in by_day.values()]
-        daily_ends = [min(23.98, max(hrs) + 1.0) for hrs in by_day.values()]
+        daily_starts = []
+        daily_ends = []
+        for hrs in by_day.values():
+            dt_hrs = [h for h in hrs if h >= 6.0]
+            if dt_hrs:
+                daily_starts.append(min(dt_hrs))
+                daily_ends.append(min(23.98, max(dt_hrs) + 1.0))
+            else:
+                daily_starts.append(min(hrs))
+                daily_ends.append(min(23.98, max(hrs) + 1.0))
         avg_start = sum(daily_starts) / len(daily_starts) if daily_starts else 0.0
         avg_end = sum(daily_ends) / len(daily_ends) if daily_ends else 0.0
         top_names = [p for p, _ in proc_counts.most_common(top_n_apps)]
         top_apps = _format_process_list_for_display(top_names, any_plumbing and not top_names, limit=top_n_apps)
+        top_doms_str = ", ".join(d for d, _ in dom_counts_grp.most_common(8)) or "-"
 
         summary_rows.append({
             "periode_laporan": period_label,
@@ -610,6 +666,7 @@ def build_activity_audit_report(
             "jendela_akhir_pekan": int(cat_counts.get("akhir_pekan", 0)),
             "total_jendela_aktif": len(evs),
             "top_aplikasi_proses": top_apps,
+            "top_web_domains": top_doms_str,
             "jumlah_jendela_normal": int(sev_counts.get("NORMAL", 0)),
             "jumlah_alert_notice": int(sev_counts.get("NOTICE", 0)),
             "jumlah_alert_warning": int(sev_counts.get("WARNING", 0)),
@@ -702,12 +759,22 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
     else:
         top5_html = "<span class='triage-muted'>Tidak ada aplikasi kerja interaktif</span>"
 
+    top_5_dom = ex.get("top_5_domain_web") or []
+    if top_5_dom:
+        top5_dom_html = "".join(
+            f"<span class='dom-pill'>{html_lib.escape(str(it['domain']))} <strong>({int(it['count'])})</strong></span>"
+            for it in top_5_dom
+        )
+    else:
+        top5_dom_html = "<span class='triage-muted'>Belum ada data DNS browser (aktifkan Sysmon EID 22)</span>"
+
     exec_html = f"""
   <div class="kpi-grid">
     <div class="kpi-box">
       <div class="kpi-title">Ringkasan Waktu Kerja</div>
       <div class="kpi-main">{int(ex.get('total_hari_aktif', 0))} Hari &middot; {int(ex.get('total_jendela_aktif', 0))} Jendela</div>
       <div class="kpi-meta">Rata-rata aktif: <strong>{html_lib.escape(str(ex.get('rata_rata_jam_mulai', '-')))}</strong> s/d <strong>{html_lib.escape(str(ex.get('rata_rata_jam_selesai', '-')))}</strong></div>
+      <div class="kpi-meta">Jam paling aktif: <strong>{html_lib.escape(str(ex.get('jam_paling_aktif', '-')))}</strong></div>
       <div class="kpi-chips">
         <span>Jam Kerja: <strong>{int(ex.get('jendela_jam_kerja', 0))}</strong></span>
         <span>Lembur Sore: <strong>{int(ex.get('jendela_lembur_sore', 0))}</strong></span>
@@ -718,7 +785,8 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
     <div class="kpi-box">
       <div class="kpi-title">Top-5 Aplikasi Utama (Level OS)</div>
       <div class="app-pills">{top5_html}</div>
-      <div class="kpi-meta" style="margin-top:6px">Setelah penyaringan proses latar belakang driver, updater, OEM, &amp; helper.</div>
+      <div class="kpi-title" style="margin-top:7px">Top-5 Domain Web Utama (DNS OS)</div>
+      <div class="app-pills">{top5_dom_html}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-title">Ringkasan Kepatuhan &amp; Keamanan</div>
@@ -777,7 +845,13 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
                 f"<td class='nowrap'>{html_lib.escape(str(r['jam_jendela']))}</td>"
                 f"<td>{html_lib.escape(str(r['kategori_waktu']))}</td>"
                 f"<td class='nowrap' style='text-align:right'>{int(r['volume_kejadian'])}</td>"
-                f"<td class='app-col'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}</td>"
+                f"<td class='app-col'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}"
+                + (
+                    f"<div class='web-sub'>Web (DNS OS): {html_lib.escape(str(r['top_web_domains']))}</div>"
+                    if r.get("top_web_domains") and r["top_web_domains"] != "-"
+                    else ""
+                )
+                + "</td>"
                 f"<td style='text-align:center'>{_sev_badge_html(r['status_keamanan'])}</td>"
                 f"<td style='text-align:center'>{_triage_badge_html(r['status_verifikasi_soc'])}</td>"
                 "</tr>"
@@ -819,7 +893,13 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
                 f"<td class='nowrap'>{html_lib.escape(str(r['agent_id']))}</td>"
                 f"<td>{html_lib.escape(str(r['divisi_peran']))}</td>"
                 f"<td class='nowrap' style='text-align:right'>{int(r['volume_kejadian'])}</td>"
-                f"<td class='app-col'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}</td>"
+                f"<td class='app-col'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}"
+                + (
+                    f"<div class='web-sub'>Web (DNS OS): {html_lib.escape(str(r['top_web_domains']))}</div>"
+                    if r.get("top_web_domains") and r["top_web_domains"] != "-"
+                    else ""
+                )
+                + "</td>"
                 f"<td style='text-align:center'>{_sev_badge_html(r['status_keamanan'])}</td>"
                 f"<td style='text-align:center'>{_triage_badge_html(r['status_verifikasi_soc'])}</td>"
                 "</tr>"
@@ -884,7 +964,13 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
             f"<td style='text-align:right'>{int(r['jendela_dini_hari'])}</td>"
             f"<td style='text-align:right'>{int(r['jendela_akhir_pekan'])}</td>"
             f"<td style='text-align:right'><strong>{int(r['total_jendela_aktif'])}</strong></td>"
-            f"<td class='app-col'>{html_lib.escape(str(r['top_aplikasi_proses']))}</td>"
+            f"<td class='app-col'>{html_lib.escape(str(r['top_aplikasi_proses']))}"
+            + (
+                f"<div class='web-sub'>Web (DNS OS): {html_lib.escape(str(r['top_web_domains']))}</div>"
+                if r.get("top_web_domains") and r["top_web_domains"] != "-"
+                else ""
+            )
+            + "</td>"
             f"<td style='text-align:right'>{int(r['jumlah_jendela_normal'])}</td>"
             f"<td style='text-align:right'>{int(r['jumlah_alert_notice'])}</td>"
             f"<td style='text-align:right'>{int(r['jumlah_alert_warning'])}</td>"
@@ -929,6 +1015,8 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
   .kpi-chips {{ display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 5px; font-size: 9.5px; color: #334155; }}
   .app-pills {{ display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }}
   .app-pill {{ display: inline-block; padding: 2px 6px; border-radius: 4px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 9.5px; }}
+  .dom-pill {{ display: inline-block; padding: 2px 6px; border-radius: 4px; background: #f0fdfa; border: 1px solid #99f6e4; color: #115e59; font-size: 9.3px; }}
+  .web-sub {{ margin-top: 2px; font-size: 8.8px; color: #0f766e; }}
   .chip-sev {{ display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9px; border: 1px solid transparent; }}
   .legend-bar {{ margin-top: 7px; padding: 6px 10px; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 5px; font-size: 9.3px; color: #334155; break-inside: avoid; page-break-inside: avoid; }}
   table {{ border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 10px; margin-top: 10px; }}
@@ -990,7 +1078,7 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
     <tbody>{tr_html}</tbody>
   </table>
   <div class="foot">
-    <strong>Catatan Privasi &amp; Kepatuhan (Least Privilege):</strong> Laporan ini disusun dari telemetri tingkat sistem operasi (nama aplikasi/proses, waktu aktif, dan ringkasan status keamanan). Laporan ini <em>tidak</em> merekam isi ketikan (<em>keylogger</em>), tangkapan layar, argumen baris perintah sensitif, kredensial, maupun skor internal model Machine Learning.
+    <strong>Catatan Privasi &amp; Kepatuhan (Least Privilege):</strong> Laporan ini disusun dari telemetri tingkat sistem operasi (nama aplikasi/proses, waktu aktif, nama domain utama tingkat DNS OS tanpa URL lengkap maupun isi halaman, serta ringkasan status keamanan). Laporan ini <em>tidak</em> merekam isi ketikan (<em>keylogger</em>), tangkapan layar, argumen baris perintah sensitif, kredensial, maupun skor internal model Machine Learning.
   </div>
 </body>
 </html>"""

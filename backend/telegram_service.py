@@ -32,6 +32,8 @@ def _render_inline_md_html(text: str) -> str:
     escaped = _esc(text)
     escaped = re.sub(r"`([^`\n]{1,140})`", r"<code>\1</code>", escaped)
     escaped = re.sub(r"\*\*([^*\n]{1,120})\*\*", r"<b>\1</b>", escaped)
+    # Bersihkan sisa tanda ** yang tidak berpasangan agar tidak bocor mentah ke Telegram
+    escaped = escaped.replace("**", "")
     return escaped
 
 

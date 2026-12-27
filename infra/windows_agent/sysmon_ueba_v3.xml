@@ -179,8 +179,10 @@
     <!-- 4. RegistryEvent (EID 13): perubahan persistence Run/RunOnce/Services/Winlogon -->
     <RuleGroup name="UEBA_RegistryValueSet_IncludePersistence" groupRelation="or">
       <RegistryEvent onmatch="include">
-        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\Run</TargetObject>
-        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnce</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\Run\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnce\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnceEx\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunServices\</TargetObject>
         <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell</TargetObject>
         <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit</TargetObject>
         <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\</TargetObject>
@@ -193,6 +195,7 @@
 
     <RuleGroup name="UEBA_RegistryValueSet_ExcludeBenignUpdaters" groupRelation="or">
       <RegistryEvent onmatch="exclude">
+        <TargetObject condition="contains">\CurrentVersion\RunNotification\</TargetObject>
         <Rule groupRelation="and">
           <Image condition="begin with">C:\Program Files\</Image>
           <Image condition="end with">\OneDriveSetup.exe</Image>
@@ -225,9 +228,37 @@
         <QueryName condition="end with">.microsoft.com</QueryName>
         <QueryName condition="end with">.windowsupdate.com</QueryName>
         <QueryName condition="end with">.msftconnecttest.com</QueryName>
+        <QueryName condition="end with">.googlevideo.com</QueryName>
+        <QueryName condition="end with">.ytimg.com</QueryName>
+        <QueryName condition="end with">.ggpht.com</QueryName>
+        <QueryName condition="end with">.gstatic.com</QueryName>
+        <QueryName condition="end with">.googlesyndication.com</QueryName>
+        <QueryName condition="end with">.doubleclick.net</QueryName>
+        <QueryName condition="end with">.googleapis.com</QueryName>
+        <QueryName condition="end with">.googleusercontent.com</QueryName>
+        <QueryName condition="end with">.akamaized.net</QueryName>
+        <QueryName condition="end with">.cloudfront.net</QueryName>
+        <QueryName condition="end with">.cloudflare.net</QueryName>
+        <QueryName condition="end with">.fbcdn.net</QueryName>
+        <QueryName condition="end with">.twimg.com</QueryName>
+        <QueryName condition="end with">.msn.com</QueryName>
+        <QueryName condition="end with">.bing.net</QueryName>
+        <QueryName condition="end with">.live.com</QueryName>
+        <QueryName condition="end with">.office.net</QueryName>
+        <QueryName condition="end with">.msedge.net</QueryName>
+        <QueryName condition="end with">.trafficmanager.net</QueryName>
+        <QueryName condition="end with">.digicert.com</QueryName>
+        <QueryName condition="end with">.pki.goog</QueryName>
         <Image condition="end with">\ossec-agent.exe</Image>
         <Image condition="end with">\MsMpEng.exe</Image>
         <Image condition="end with">\svchost.exe</Image>
+        <Image condition="end with">\tailscaled.exe</Image>
+        <Image condition="end with">\tailscale-ipn.exe</Image>
+        <Image condition="end with">\OneDrive.exe</Image>
+        <Image condition="end with">\OneDrive.Sync.Service.exe</Image>
+        <Image condition="end with">\MicrosoftEdgeUpdate.exe</Image>
+        <Image condition="end with">\SearchHost.exe</Image>
+        <Image condition="end with">\Widgets.exe</Image>
       </DnsQuery>
     </RuleGroup>
 

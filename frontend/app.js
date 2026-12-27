@@ -1037,10 +1037,20 @@ function cleanEscapedCliText(rawCmd) {
 
 function tokenizeCliLine(cmdText) {
   const tokens = [];
+  let src = String(cmdText ?? "").trim();
+  if (!src) return tokens;
+  // Tangani path biner Windows berspasi yang tidak berkutip (mis. C:\Program Files (x86)\...\msedge.exe --flag)
+  if (!src.startsWith('"')) {
+    const winHead = src.match(/^([A-Za-z]:\\.+?\.(?:exe|bat|ps1|cmd|com|msi|vbs|hta))(?=\s|$)/i);
+    if (winHead) {
+      tokens.push(winHead[1]);
+      src = src.slice(winHead[1].length).trim();
+    }
+  }
   let cur = "";
   let inQuotes = false;
-  for (let i = 0; i < cmdText.length; i++) {
-    const ch = cmdText[i];
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
     if (ch === '"') {
       inQuotes = !inQuotes;
       cur += ch;
@@ -1290,6 +1300,35 @@ function cmdToneBadgeClass(tone) {
   if (tone === "warn") return "bg-amber-50 border-amber-200 text-amber-800";
   if (tone === "info") return "bg-emerald-50 border-emerald-200 text-emerald-700";
   return "bg-blue-50 border-blue-200 text-blue-700";
+}
+
+function renderFlyoutWebDomains(fe) {
+  const wrap = document.getElementById("insp-web-domains-wrap");
+  const box = document.getElementById("insp-web-domains");
+  if (!wrap || !box) return;
+  const doms = Array.isArray(fe?.top_web_domains)
+    ? fe.top_web_domains.map(d => String(d || "").trim()).filter(Boolean)
+    : [];
+  if (!doms.length) {
+    wrap.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  const byBr = fe?.web_domains_by_browser && typeof fe.web_domains_by_browser === "object"
+    ? fe.web_domains_by_browser
+    : {};
+  const brForDomain = dom => {
+    const hits = [];
+    Object.entries(byBr).forEach(([br, list]) => {
+      if (Array.isArray(list) && list.includes(dom)) hits.push(br);
+    });
+    return hits.length ? `Browser: ${hits.join(", ")} (DNS OS)` : "DNS OS · Domain Utama";
+  };
+  box.innerHTML = doms.map(d => {
+    const tip = escapeHtml(brForDomain(d));
+    return `<span class="mono text-[11px] px-2.5 py-1 rounded-full bg-white border border-teal-200 text-teal-800 font-medium shadow-sm" title="${tip}">${escapeHtml(d)}</span>`;
+  }).join("");
+  wrap.classList.remove("hidden");
 }
 
 function renderFlyoutTwoHopAttribution(fe) {
@@ -3413,6 +3452,7 @@ function populateFlyout(item) {
   }
 
   renderFlyoutTwoHopAttribution(fe);
+  renderFlyoutWebDomains(fe);
 
   const cmds = fe.sample_command_lines || [];
   activeFlyoutCommands = Array.isArray(cmds) ? cmds.map(c => String(c)) : [];

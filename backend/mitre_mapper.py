@@ -10,6 +10,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from backend.rules_registry import rules_registry
 
 _BARE_WHOAMI_RE = re.compile(r"\bwhoami(?:\.exe)?\b", re.IGNORECASE)
+_WHOAMI_USER_ONLY_RE = re.compile(
+    r"^\s*(?:\"?(?:[a-z]:\\windows\\system32\\)?whoami(?:\.exe)?\"?)(?:\s+/user)?(?:\s+/fo\s+\w+)?(?:\s+/nh)?\s*$",
+    re.IGNORECASE,
+)
 _LIN_WHOAMI_OR_ID_RE = re.compile(
     r"(?:^|[;&|]\s*|&&\s*|\bsudo\s+)(?:/usr/bin/)?(?:whoami|id(?:\s+-a)?)(?=\s*$|\s*[;&|])",
     re.IGNORECASE,
@@ -170,7 +174,16 @@ def map_forensic_to_mitre(
         if tech_id == "T1052.001" and arch_val < 1 and sens_access_val < 1:
             # USB storage biasa tanpa aktivitas staging/arsip/akses ditolak tidak boleh memicu T1052.001 (Celah #5)
             continue
-        indicator = _rule_matches_corpus(rule, corpus, cmd_lines=cmds, rule_ids=rule_ids)
+        if tech_id == "T1547.001":
+            # Saring per-baris kunci notifikasi UI Windows RunNotification agar tidak memicu T1547.001 lewat
+            # keyword 'eid 13', tanpa menyembunyikan persistensi Run\ asli yang mungkin muncul di jendela sama.
+            eff_cmds = [c for c in cmds if "\\currentversion\\runnotification" not in c.lower()]
+            eff_corpus = " ".join(eff_cmds).lower()
+            if cmds and not eff_cmds:
+                continue
+            indicator = _rule_matches_corpus(rule, eff_corpus, cmd_lines=eff_cmds, rule_ids=rule_ids)
+        else:
+            indicator = _rule_matches_corpus(rule, corpus, cmd_lines=cmds, rule_ids=rule_ids)
         if not indicator:
             continue
         rule_tier = str(rule.get("guard_tier") or "hard").strip().lower()
@@ -206,13 +219,22 @@ def map_forensic_to_mitre(
             or bool(matched)
         )
         if win_recon_val >= 2 or win_has_hi:
-            seen_ids.add("T1087")
-            matched.append({
-                "technique_id": "T1087",
-                "name": "Account Discovery",
-                "tactic": "Discovery",
-                "matched_indicator": "whoami (contextual recon/impact)",
-            })
+            # whoami /user atau whoami polos dari parent aman tidak ikut memicu T1087 hanya karena
+            # recon_or_admin_cmd_count >= 2 tanpa sinyal High-Impact / parent berisiko / MITRE lain.
+            only_whoami_user = all(
+                bool(_WHOAMI_USER_ONLY_RE.match(c))
+                for c in cmds if _BARE_WHOAMI_RE.search(c)
+            )
+            if only_whoami_user and not win_has_hi:
+                pass
+            else:
+                seen_ids.add("T1087")
+                matched.append({
+                    "technique_id": "T1087",
+                    "name": "Account Discovery",
+                    "tactic": "Discovery",
+                    "matched_indicator": "whoami (contextual recon/impact)",
+                })
     elif resolved_os == "linux" and "T1087.001" not in seen_ids and any(_LIN_WHOAMI_OR_ID_RE.search(c) for c in cmds):
         lin_recon_val = float(feats.get("shell_recon_count", 0) or 0)
         lin_failed_val = float(feats.get("failed_auth_count", feats.get("failed_count", 0)) or 0)

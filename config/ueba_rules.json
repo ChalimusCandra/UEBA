@@ -226,7 +226,7 @@
         "keywords": ["nltest", "dsquery", "lusrmgr", "quser", "get-acl"],
         "wazuh_rules": ["4798", "4799"],
         "regex_patterns": [
-          "\\bwhoami(?:\\.exe)?\\s+/(?:all|priv|groups|user)\\b",
+          "\\bwhoami(?:\\.exe)?\\s+/(?:all|priv|groups)\\b",
           "\\bnet1?(?:\\.exe)?\\s+(?:user|localgroup|group)\\b",
           "(?<![a-z0-9_])(?:eid|event[\\s_-]*id|eventid)[\\s:=#]*(?:4798|4799)\\b"
         ],
@@ -379,10 +379,13 @@
         "technique_id": "T1547.001",
         "name": "Boot or Logon Autostart Execution: Registry Run Keys",
         "tactic": "Persistence",
-        "keywords": ["currentversion\\run", "sysmon eid 13", "eid 13", "officesynchelper"],
+        "keywords": ["sysmon eid 13", "eid 13", "officesynchelper"],
+        "regex_patterns": [
+          "\\\\currentversion\\\\run(?:once|onceex|services)?(?:\\\\|\\s|\"|$)"
+        ],
         "data_sources": ["Windows Registry: Registry Key Modification (Sysmon EID 13)"],
-        "falsepositives": ["Updater vendor resmi di Program Files (OneDriveSetup, EdgeUpdate, Teams, Zoom) disaring di Sysmon XML & Collector"],
-        "blind_spots": ["Persistence melalui Registry Hive non-standar di luar daftar Sysmon EID 13"]
+        "falsepositives": ["Updater vendor resmi di Program Files (OneDriveSetup, EdgeUpdate, Teams, Zoom) serta notifikasi UI CurrentVersion\\RunNotification disaring di Sysmon XML, Collector, & MITRE Mapper"],
+        "blind_spots": ["Persistence melalui Registry Hive non-standar di luar daftar Sysmon EID 13; penyimpanan konfigurasi non-eksekusi di RunNotification"]
       },
       {
         "technique_id": "T1543.003",
