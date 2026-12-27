@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from backend.database import DB_PATH, _db_lock, get_connection
 from backend.rules_registry import rules_registry
+from backend.web_domain_filter import filter_display_web_domains
 
 LOCAL_TZ = timezone(timedelta(hours=8))  # WITA (UTC+08:00)
 
@@ -437,13 +438,7 @@ def build_activity_audit_report(
         procs = _extract_raw_process_tokens(fe)
         display_apps, all_plumbing = _filter_and_humanize_processes(procs)
         raw_web_doms = fe.get("top_web_domains") or []
-        clean_web_doms: List[str] = []
-        seen_wd = set()
-        for wd in raw_web_doms:
-            d_tok = str(wd or "").strip().lower().rstrip(".")
-            if d_tok and "." in d_tok and d_tok not in seen_wd and " " not in d_tok:
-                seen_wd.add(d_tok)
-                clean_web_doms.append(d_tok)
+        clean_web_doms = filter_display_web_domains(raw_web_doms, limit=8)
         sev = str(r["severity_level"] or "NORMAL").upper()
         triage_lbl = _triage_label_for_event(r["triage_status"], sev)
         total_ev_vol = int(round(float(feats.get("total_events") or 0)))
@@ -715,7 +710,7 @@ def _sev_badge_html(sev: str) -> str:
 def _triage_badge_html(label: str) -> str:
     txt = str(label or "-").strip()
     if not txt or txt == "-":
-        return "<span class='triage-muted'>-</span>"
+        return "<span class='triage-muted' title='Otomatis bersih (NORMAL)'>-</span>"
     cls = "triage-pending"
     if "Terkonfirmasi" in txt:
         cls = "triage-confirmed"
@@ -852,8 +847,8 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
                     else ""
                 )
                 + "</td>"
-                f"<td style='text-align:center'>{_sev_badge_html(r['status_keamanan'])}</td>"
-                f"<td style='text-align:center'>{_triage_badge_html(r['status_verifikasi_soc'])}</td>"
+                f"<td style='text-align:center;vertical-align:middle'>{_sev_badge_html(r['status_keamanan'])}</td>"
+                f"<td style='text-align:center;vertical-align:middle'>{_triage_badge_html(r['status_verifikasi_soc'])}</td>"
                 "</tr>"
                 for r in report["rows"]
             )
@@ -900,8 +895,8 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
                     else ""
                 )
                 + "</td>"
-                f"<td style='text-align:center'>{_sev_badge_html(r['status_keamanan'])}</td>"
-                f"<td style='text-align:center'>{_triage_badge_html(r['status_verifikasi_soc'])}</td>"
+                f"<td style='text-align:center;vertical-align:middle'>{_sev_badge_html(r['status_keamanan'])}</td>"
+                f"<td style='text-align:center;vertical-align:middle'>{_triage_badge_html(r['status_verifikasi_soc'])}</td>"
                 "</tr>"
                 for r in report["rows"]
             )
@@ -1036,7 +1031,7 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
   .triage-review {{ background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }}
   .triage-confirmed {{ background: #fef2f2; color: #b91c1c; border-color: #fecaca; }}
   .triage-fp {{ background: #f1f5f9; color: #475569; border-color: #cbd5e1; }}
-  .triage-muted {{ color: #94a3b8; font-weight: 600; }}
+  .triage-muted {{ display: inline-block; color: #64748b; font-weight: 700; font-size: 11px; line-height: 1.2; text-align: center; min-width: 12px; }}
   .foot {{ margin-top: 12px; padding: 9px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 9.8px; color: #334155; break-inside: avoid; page-break-inside: avoid; }}
   @page {{
     size: A4 landscape;

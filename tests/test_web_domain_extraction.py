@@ -33,6 +33,7 @@ from backend.database import init_db
 from backend.deploy_generator import render_windows_bootstrap_script
 from backend.rules_registry import rules_registry
 from backend.schemas import ForensicEvidence
+from backend.web_domain_filter import TRACKER_CONSENT_DOMAINS, sanitize_forensic_web_domains
 from collector.collector_wazuh import CrossOSCollector, normalize_and_filter_web_domain
 
 
@@ -130,6 +131,84 @@ def test_domain_normalization_and_isolation() -> None:
     print("[PASS] 1 & 2: Domain filtering + 100% 18F ML isolation + no phantom bucket")
 
 
+def test_tracker_consent_filter_and_50_eid22_delta_zero() -> None:
+    # 1. Verifikasi seluruh 27 domain tracker/consent tersaring di collector
+    for dom in TRACKER_CONSENT_DOMAINS:
+        assert normalize_and_filter_web_domain(dom) is None, f"Tracker lolos: {dom}"
+        assert normalize_and_filter_web_domain(f"sub.{dom}") is None, f"Subdomain tracker lolos: sub.{dom}"
+
+    # 2. Verifikasi sampel situs kerja + tracker/consent
+    mixed_sites = [
+        "bing.com",
+        "canva.com",
+        "google.com",
+        "youtube.com",
+        "clarity.ms",
+        "figma.com",
+        "cookieyes.com",
+        "dribbble.com",
+    ]
+    cleaned_sites = [d for d in (normalize_and_filter_web_domain(s) for s in mixed_sites) if d]
+    assert cleaned_sites == ["bing.com", "canva.com", "google.com", "youtube.com", "figma.com", "dribbble.com"], cleaned_sites
+    assert "clarity.ms" not in cleaned_sites and "cookieyes.com" not in cleaned_sites
+
+    # 3. Verifikasi delta = 0 untuk 50 event Sysmon EID 22 msedge.exe (termasuk off-hours 02:00 WITA & key 'Image' kapital)
+    with tempfile.TemporaryDirectory() as td:
+        col = CrossOSCollector(state_path=Path(td) / "s50.json", rules_path=ROOT_DIR / "config" / "ueba_rules.json")
+        col.ingest_line(json.dumps({
+            "timestamp": "2026-12-27T02:00:01.000+0800",
+            "agent": {"id": "010", "name": "WINDOWS-UJI"},
+            "rule": {"id": "60118", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "4624", "channel": "Security"},
+                "eventdata": {"targetUserName": "budi", "logonType": "2", "ipAddress": "127.0.0.1"},
+            }},
+        }))
+        bkey = next(iter(col.open_buckets.keys()))
+        before_payload, _ = col.build_evaluate_payload(col.open_buckets[bkey])
+        before_feats = dict(before_payload["features"])
+        assert before_feats["total_events"] == 1
+        assert before_feats["off_hours_events"] == 1
+
+        for i in range(50):
+            dom = mixed_sites[i % len(mixed_sites)]
+            img_key = "Image" if (i % 2 == 1) else "image"
+            col.ingest_line(json.dumps({
+                "timestamp": f"2026-12-27T02:{(i // 2) % 60:02d}:{i % 60:02d}.000+0800",
+                "agent": {"id": "010", "name": "WINDOWS-UJI"},
+                "rule": {"id": "61650", "level": 3},
+                "data": {"win": {
+                    "system": {"eventID": "22", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                    "eventdata": {
+                        "user": r"WINDOWS-UJI\budi",
+                        img_key: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                        "queryName": dom,
+                    },
+                }},
+            }))
+
+        after_payload, _ = col.build_evaluate_payload(col.open_buckets[bkey])
+        after_feats = dict(after_payload["features"])
+        fe = after_payload["forensic_evidence"]
+        assert after_feats == before_feats, f"50 EID22 changed ML features!\nBefore={before_feats}\nAfter={after_feats}"
+        assert after_feats["total_events"] - before_feats["total_events"] == 0
+        assert after_feats["off_hours_events"] - before_feats["off_hours_events"] == 0
+        assert after_feats["unique_processes"] - before_feats["unique_processes"] == 0
+        assert after_feats["archive_or_nonbrowser_net_count"] - before_feats["archive_or_nonbrowser_net_count"] == 0
+        assert "clarity.ms" not in fe["top_web_domains"] and "cookieyes.com" not in fe["top_web_domains"]
+        assert set(fe["top_web_domains"]) == {"bing.com", "canva.com", "google.com", "youtube.com", "figma.com", "dribbble.com"}, fe["top_web_domains"]
+
+    # 4. Verifikasi sanitasi endpoint detail Dashboard (sanitize_forensic_web_domains) untuk row DB lama
+    dirty_fe = {
+        "top_web_domains": ["bing.com", "clarity.ms", "canva.com", "cookieyes.com", "figma.com"],
+        "web_domains_by_browser": {"msedge.exe": ["clarity.ms", "figma.com", "cookieyes.com", "dribbble.com"]},
+    }
+    clean_fe = sanitize_forensic_web_domains(dirty_fe)
+    assert clean_fe["top_web_domains"] == ["bing.com", "canva.com", "figma.com"], clean_fe
+    assert clean_fe["web_domains_by_browser"]["msedge.exe"] == ["figma.com", "dribbble.com"], clean_fe
+    print("[PASS] 2b: 27 tracker/consent domains filtered + 50 EID22 msedge.exe delta=0 + Dashboard FE sanitizer")
+
+
 def test_audit_report_web_domains_and_polish() -> None:
     rules_registry.load(force=True)
     td = tempfile.mkdtemp()
@@ -146,8 +225,8 @@ def test_audit_report_web_domains_and_polish() -> None:
                 "msedge.exe", "accuserps.exe", "accnvmedst.exe", "codemetercc.exe",
                 "geminicrashpadhandler.exe", "runonce.exe",
             ],
-            "top_web_domains": ["youtube.com", "bing.com"],
-            "web_domains_by_browser": {"msedge.exe": ["youtube.com", "bing.com"]},
+            "top_web_domains": ["youtube.com", "clarity.ms", "bing.com", "cookieyes.com"],
+            "web_domains_by_browser": {"msedge.exe": ["youtube.com", "clarity.ms", "bing.com"]},
         })
         fe_no_dns = json.dumps({"observed_processes": ["msedge.exe"]})
         rows = [
@@ -173,6 +252,15 @@ def test_audit_report_web_domains_and_polish() -> None:
     assert "Jam paling aktif:" in html_out
     assert rep["executive_summary"]["rata_rata_jam_mulai"] == "09:00 WITA", rep["executive_summary"]
     assert "top_web_domains" in csv_out and "youtube.com, bing.com" in csv_out
+    assert "clarity.ms" not in html_out and "cookieyes.com" not in html_out
+    assert "clarity.ms" not in csv_out and "cookieyes.com" not in csv_out
+    assert "<span class='triage-muted' title='Otomatis bersih (NORMAL)'>-</span>" in html_out
+    for row in rep["rows"]:
+        if row["status_keamanan"] == "NORMAL":
+            assert row["status_verifikasi_soc"] == "-", row
+    for csv_line in csv_out.splitlines()[1:]:
+        if ",NORMAL," in csv_line:
+            assert csv_line.endswith(",-"), csv_line
     for plumb in ("accuserps.exe", "accnvmedst.exe", "codemetercc.exe", "geminicrashpadhandler.exe", "runonce.exe"):
         assert plumb not in html_out.lower() and plumb not in csv_out.lower(), plumb
 
@@ -227,6 +315,7 @@ def test_sysmon_xml_and_deployer_doh() -> None:
 
 if __name__ == "__main__":
     test_domain_normalization_and_isolation()
+    test_tracker_consent_filter_and_50_eid22_delta_zero()
     test_audit_report_web_domains_and_polish()
     test_ui_windows_path_parser()
     test_sysmon_xml_and_deployer_doh()

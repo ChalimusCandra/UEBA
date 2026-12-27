@@ -26,6 +26,7 @@ from backend.inference_engine import build_context_flags
 from backend.mitre_mapper import map_forensic_to_mitre
 from backend.playbook_recommender import build_response_playbook
 from backend.rules_registry import rules_registry
+from backend.web_domain_filter import sanitize_forensic_web_domains
 
 SYSTEM_ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = SYSTEM_ROOT / "backend" / "ueba_soc.db"
@@ -1580,7 +1581,7 @@ def fetch_evaluation_kpi_breakdown(
 def _hydrate_evaluation_row(r: sqlite3.Row) -> Dict[str, Any]:
     d = dict(r)
     d["explainability_mad"] = json.loads(d.pop("explainability_json"))
-    d["forensic_evidence"] = json.loads(d.pop("forensic_evidence_json"))
+    d["forensic_evidence"] = sanitize_forensic_web_domains(json.loads(d.pop("forensic_evidence_json")))
     d["features"] = json.loads(d.pop("features_payload_json"))
     os_t = d.get("os_type", "windows")
     d["mitre_techniques"] = map_forensic_to_mitre(
@@ -1986,7 +1987,7 @@ def fetch_recent_alerts(limit: int = 20, agent_id: Optional[str] = None, db_path
         d = dict(r)
         raw_fe = d.pop("forensic_evidence_json", None)
         raw_feats = d.pop("features_payload_json", None)
-        d["forensic_evidence"] = json.loads(raw_fe) if raw_fe else {"sample_command_lines": [], "triggered_wazuh_rules": []}
+        d["forensic_evidence"] = sanitize_forensic_web_domains(json.loads(raw_fe)) if raw_fe else {"sample_command_lines": [], "triggered_wazuh_rules": []}
         feats = json.loads(raw_feats) if raw_feats else {}
         d["mitre_techniques"] = map_forensic_to_mitre(
             d["forensic_evidence"], feats, d.get("severity_level", ""), os_type=d.get("os_type", "windows")
