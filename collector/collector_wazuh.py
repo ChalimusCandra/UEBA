@@ -1042,6 +1042,34 @@ _DNS_NOISE_SUFFIXES = (
     ".trafficmanager.net",
     ".digicert.com",
     ".pki.goog",
+    # Tracker, analitik, & cookie-consent pihak ketiga (agar tidak menggeser situs kerja nyata dari Top-5)
+    ".clarity.ms",
+    ".cookieyes.com",
+    ".cdn-cookieyes.com",
+    ".onetrust.com",
+    ".cookielaw.org",
+    ".cookiebot.com",
+    ".trustarc.com",
+    ".hotjar.com",
+    ".google-analytics.com",
+    ".googletagmanager.com",
+    ".sentry.io",
+    ".segment.io",
+    ".segment.com",
+    ".mixpanel.com",
+    ".amplitude.com",
+    ".intercom.io",
+    ".intercomcdn.com",
+    ".hs-scripts.com",
+    ".hs-analytics.net",
+    ".datadoghq.com",
+    ".newrelic.com",
+    ".fullstory.com",
+    ".optimizely.com",
+    ".criteo.com",
+    ".taboola.com",
+    ".outbrain.com",
+    ".adservice.google.com",
 )
 
 _DNS_NOISE_PREFIX_RE = re.compile(
@@ -2286,7 +2314,7 @@ class CrossOSCollector:
             return
 
         # Deduplikasi Sysmon EID 1 vs Security EID 4688 (proses sama dalam window <=2 detik)
-        image_raw = str(ev.get("newProcessName") or ev.get("image") or "").strip()
+        image_raw = str(ev.get("newProcessName") or ev.get("image") or ev.get("Image") or "").strip()
         proc_name = Path(image_raw.replace("\\", "/")).name.lower() if image_raw else ""
         cmd_line = str(ev.get("commandLine") or image_raw or "").strip()
         # Isolasi penuh EID 22 browser (non-ML): hanya ekstraksi domain utama DNS OS ke metadata forensik,
