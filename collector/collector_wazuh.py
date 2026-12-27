@@ -995,6 +995,118 @@ def _is_benign_reg_metadata_cmd(cmd_line: str, parent_name: str = "") -> bool:
     return False
 
 
+_BROWSER_DNS_PROCS = frozenset({
+    "msedge.exe",
+    "chrome.exe",
+    "brave.exe",
+    "firefox.exe",
+    "opera.exe",
+})
+
+_DNS_SYSTEM_IGNORE_USERS = frozenset({
+    "system",
+    "nt authority\\system",
+    "network service",
+    "nt authority\\network service",
+    "local service",
+    "nt authority\\local service",
+    "localservice",
+    "networkservice",
+})
+
+_DNS_NOISE_SUFFIXES = (
+    ".local",
+    ".arpa",
+    ".internal",
+    ".microsoft.com",
+    ".windowsupdate.com",
+    ".msftconnecttest.com",
+    ".googlevideo.com",
+    ".ytimg.com",
+    ".ggpht.com",
+    ".gstatic.com",
+    ".googlesyndication.com",
+    ".doubleclick.net",
+    ".googleapis.com",
+    ".googleusercontent.com",
+    ".akamaized.net",
+    ".cloudfront.net",
+    ".cloudflare.net",
+    ".fbcdn.net",
+    ".twimg.com",
+    ".msn.com",
+    ".bing.net",
+    ".live.com",
+    ".office.net",
+    ".msedge.net",
+    ".trafficmanager.net",
+    ".digicert.com",
+    ".pki.goog",
+)
+
+_DNS_NOISE_PREFIX_RE = re.compile(
+    r"^(?:accounts|login|auth|sso|oauth|ocsp|crl|telemetry|update|safebrowsing|clients[1-6]|r\d+---|rr[1-9]---)(?:\.|-)",
+    re.IGNORECASE,
+)
+
+_DNS_VALID_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$")
+
+_DNS_KEEP_SUBDOMAINS = frozenset({
+    "docs.google.com",
+    "drive.google.com",
+    "mail.google.com",
+    "meet.google.com",
+    "calendar.google.com",
+    "colab.research.google.com",
+    "web.whatsapp.com",
+    "teams.microsoft.com",
+    "chat.openai.com",
+})
+
+_DNS_SECOND_LEVEL_TLDS = frozenset({
+    "co.id", "ac.id", "go.id", "or.id", "sch.id", "net.id", "web.id",
+    "co.uk", "org.uk", "ac.uk", "gov.uk",
+    "com.au", "net.au", "org.au", "edu.au",
+    "co.jp", "ne.jp", "or.jp", "com.sg", "com.my",
+})
+
+
+def normalize_and_filter_web_domain(raw_query: str) -> Optional[str]:
+    """
+    Membersihkan, menyaring noise CDN/iklan/telemetri/auth, dan menormalisasi nama domain
+    tingkat DNS OS (Sysmon EID 22) khusus untuk visibilitas Audit/SDM (non-ML, Least Privilege).
+    """
+    dom = str(raw_query or "").strip().lower().rstrip(".")
+    if not dom or "." not in dom or dom == "localhost":
+        return None
+    if len(dom) > 253 or not _DNS_VALID_DOMAIN_RE.match(dom):
+        return None
+    if re.match(r"^\d+(?:\.\d+){3}$", dom):
+        return None
+    if _DNS_NOISE_PREFIX_RE.match(dom):
+        return None
+    if dom.startswith("www."):
+        dom = dom[4:]
+    elif dom.startswith("m."):
+        dom = dom[2:]
+    if not dom or "." not in dom:
+        return None
+    if _DNS_NOISE_PREFIX_RE.match(dom):
+        return None
+    if dom in _DNS_KEEP_SUBDOMAINS:
+        return dom
+    for sfx in _DNS_NOISE_SUFFIXES:
+        bare = sfx.lstrip(".")
+        if dom == bare or dom.endswith(sfx):
+            return None
+    parts = dom.split(".")
+    if len(parts) <= 2:
+        return dom
+    if len(parts) >= 3 and ".".join(parts[-2:]) in _DNS_SECOND_LEVEL_TLDS:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
 def _is_benign_powershell_launch(cmd_line: str, parent_name: str = "") -> bool:
     """
     Klasifikasi launch PowerShell developer yang jinak (application-agnostic):
@@ -2177,6 +2289,25 @@ class CrossOSCollector:
         image_raw = str(ev.get("newProcessName") or ev.get("image") or "").strip()
         proc_name = Path(image_raw.replace("\\", "/")).name.lower() if image_raw else ""
         cmd_line = str(ev.get("commandLine") or image_raw or "").strip()
+        # Isolasi penuh EID 22 browser (non-ML): hanya ekstraksi domain utama DNS OS ke metadata forensik,
+        # TIDAK BOLEH menaikkan total_events, off_hours_events, unique_processes, atau archive_or_nonbrowser_net_count.
+        if eid == "22" and proc_name in _BROWSER_DNS_PROCS:
+            uid_low_22 = str(user_id or "").strip().lower()
+            if uid_low_22 and uid_low_22 not in _DNS_SYSTEM_IGNORE_USERS and uid_low_22 != UNAUTHENTICATED_WIN_USER:
+                qname_raw = str(ev.get("queryName") or ev.get("QueryName") or "").strip()
+                clean_dom = normalize_and_filter_web_domain(qname_raw)
+                if clean_dom:
+                    bucket_22 = self._get_bucket(agent_id, "windows", user_id, dt_local)
+                    meta_22 = self._get_bucket_meta(bucket_22)
+                    dom_counts = meta_22.setdefault("web_domain_counts", {})
+                    if clean_dom in dom_counts or len(dom_counts) < 200:
+                        dom_counts[clean_dom] = int(dom_counts.get(clean_dom, 0)) + 1
+                    br_map = meta_22.setdefault("web_domains_by_browser", {})
+                    br_counts = br_map.setdefault(proc_name, {})
+                    if clean_dom in br_counts or len(br_counts) < 100:
+                        br_counts[clean_dom] = int(br_counts.get(clean_dom, 0)) + 1
+            return
+
         if eid == "4648":
             caller_4648 = Path(str(ev.get("processName") or image_raw or "").replace("\\", "/")).name.lower()
             raw_srv_4648 = str(ev.get("targetServerName") or "").strip()
@@ -2889,6 +3020,28 @@ class CrossOSCollector:
             key=lambda tr: (risk_rank.get(tr["max_risk"], 9), -len(tr["path"].split("->"))),
         )[:5]
 
+        raw_dom_counts = bucket_meta.get("web_domain_counts") or {}
+        top_web_domains = [
+            dom for dom, _ in sorted(
+                ((str(k).strip().lower(), int(v or 0)) for k, v in raw_dom_counts.items() if str(k).strip()),
+                key=lambda kv: (-kv[1], kv[0]),
+            )[:8]
+        ] if isinstance(raw_dom_counts, dict) else []
+        raw_by_br = bucket_meta.get("web_domains_by_browser") or {}
+        web_domains_by_browser: Dict[str, List[str]] = {}
+        if isinstance(raw_by_br, dict):
+            for br_name, br_dc in sorted(raw_by_br.items()):
+                if not isinstance(br_dc, dict):
+                    continue
+                br_top = [
+                    dom for dom, _ in sorted(
+                        ((str(k).strip().lower(), int(v or 0)) for k, v in br_dc.items() if str(k).strip()),
+                        key=lambda kv: (-kv[1], kv[0]),
+                    )[:5]
+                ]
+                if br_top:
+                    web_domains_by_browser[str(br_name).strip().lower()] = br_top
+
         fe_payload: Dict[str, Any] = {
             "sample_command_lines": cmds_combined,
             "triggered_wazuh_rules": sorted(set(bucket.triggered_rules)),
@@ -2905,6 +3058,8 @@ class CrossOSCollector:
             "routine_commands_omitted_count": omitted_cnt,
             "attributed_commands": attr_out[:15],
             "command_chains": {"process_trees": pruned_trees},
+            "top_web_domains": top_web_domains,
+            "web_domains_by_browser": web_domains_by_browser,
         }
         if bucket.os_type == "windows":
             fe_payload["hard_evasion_lolbin_count"] = int(bucket_meta.get("hard_evasion_lolbin_count", 0))
@@ -3095,6 +3250,11 @@ class CrossOSCollector:
                 bucket = self.open_buckets[bkey]
                 if bkey in closed_set and is_closed:
                     self.open_buckets.pop(bkey, None)
+                    continue
+                if bucket.total_events <= 0:
+                    if is_closed:
+                        self.state.get("open_bucket_meta", {}).pop(self._bucket_meta_key(bucket), None)
+                        self.open_buckets.pop(bkey, None)
                     continue
 
                 payload, new_vocab = self.build_evaluate_payload(bucket)

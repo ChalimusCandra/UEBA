@@ -155,6 +155,8 @@ class ForensicEvidence(BaseModel):
     model_feature_drivers: Optional[Dict[str, Any]] = None
     attributed_commands: List[Dict[str, Any]] = Field(default_factory=list)
     command_chains: Optional[Dict[str, Any]] = None
+    top_web_domains: List[str] = Field(default_factory=list)
+    web_domains_by_browser: Dict[str, List[str]] = Field(default_factory=dict)
 
 
 ProfileBaselineType = Literal[

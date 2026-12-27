@@ -418,6 +418,15 @@ try {{
         throw "$smBinName keluar dengan ExitCode $($smProc.ExitCode)."
     }}
     Write-Host "  [OK] Sysmon terverifikasi Microsoft & aktif dengan sysmon_ueba_v3.xml."
+    try {{
+        foreach ($dohKey in @("HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge", "HKLM:\\SOFTWARE\\Policies\\Google\\Chrome")) {{
+            if (-not (Test-Path $dohKey)) {{ New-Item -Path $dohKey -Force | Out-Null }}
+            New-ItemProperty -Path $dohKey -Name "DnsOverHttpsMode" -Value "off" -PropertyType String -Force | Out-Null
+        }}
+        Write-Host "  [OK] Policy Secure DNS (DoH) dinonaktifkan untuk Edge/Chrome agar DNS melewati OS (Sysmon EID 22)."
+    }} catch {{
+        Write-Warning "Penonaktifan policy DoH Edge/Chrome dilewati: $_"
+    }}
 }} catch {{
     Write-Warning "Auto-Sysmon dilewati karena kendala: $_. Sensor native Windows (4688+4104+6416) tetap aktif."
 }} finally {{
