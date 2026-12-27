@@ -6562,7 +6562,7 @@ function renderHeartbeatHosts(hosts, selectedHost) {
     const isSysFallback = h.reported_by === "syscollector_5m";
     let statusBadge;
     if (isSysFallback) {
-      const sysOnline = matchedSys ? Boolean(matchedSys.is_online) : true;
+      const sysOnline = matchedSys ? Boolean(matchedSys.is_online) : false;
       statusBadge = sysOnline
         ? `<span class="sev border-blue-200 bg-blue-50 text-blue-700">SYSCOLLECTOR · ${ageLabel}</span>`
         : `<span class="sev border-slate-200 bg-slate-100 text-slate-500">OFF · ${ageLabel}</span>`;
