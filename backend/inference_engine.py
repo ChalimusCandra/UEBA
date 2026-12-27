@@ -1079,12 +1079,14 @@ class UEBAInferenceEngine:
                 risk += min(8.0, (admin_ratio_val - 0.20) * 30.0)
         elif admin_explicit_safe:
             if recon_val >= 9:
-                risk += 38.0
+                risk = max(risk + 38.0, 66.0)
                 triggered_hi.append(recon_key)
             elif recon_val > 2:
                 risk += min(16.0, (recon_val - 2) * 2.5)
             if admin_ratio_val > 0.40:
-                risk += min(14.0, 6.0 + (admin_ratio_val - 0.40) * 80.0)
+                risk = max(risk + min(14.0, 6.0 + (admin_ratio_val - 0.40) * 80.0), 66.0)
+                if recon_key not in triggered_hi:
+                    triggered_hi.append(recon_key)
         elif recon_val >= 2:
             risk += 30.0 + min(20.0, (recon_val - 2) * 8.0)
             triggered_hi.append(recon_key)
@@ -1137,6 +1139,11 @@ class UEBAInferenceEngine:
                 risk += 6.0
             elif admin_routine_applied and (recon_val >= 1 or priv_val >= 1):
                 risk += 4.0
+
+        # Score Ceiling v1.6: tahan di < 65.0 hanya untuk Privileged_Staff tanpa Crown-Jewel/Hard MITRE
+        # DAN masih dalam batas wajar (recon <= 8 dan admin_cmd_ratio <= 0.40) anti-Cold-Start Poisoning.
+        if admin_routine_applied and not triggered_hi and not mitre_list:
+            risk = min(risk, 64.0)
 
         if ambiguous_temp_only:
             # Tahan di pita NOTICE (65.0-78.4) agar tetap teramati & dapat dipelajari via Approve & Learn
@@ -1460,23 +1467,40 @@ def apply_two_hop_attribution(
     enriched: List[Dict[str, Any]] = []
     risk_order = {"DANGEROUS": 0, "AMBIGUOUS": 1, "NOVEL": 2}
     is_cold_start = "COLD_START" in str(ens.get("pipeline_mode") or ens.get("detection_source") or "")
+    window_mitre_ids = {
+        str(m.get("technique_id") or "")
+        for m in (mitre_techniques or [])
+        if isinstance(m, dict) and m.get("technique_id")
+    }
+    window_hard_mitre_ids = {
+        str(m.get("technique_id") or "")
+        for m in (mitre_techniques or [])
+        if isinstance(m, dict) and m.get("technique_id") and str(m.get("guard_tier") or "hard").lower() == "hard"
+    }
     for cand in raw_cands:
         if not isinstance(cand, dict):
             continue
         cmd_txt = str(cand.get("cmd") or "").strip()[:220]
         feats_hit = [str(f) for f in (cand.get("triggered_features") or []) if str(f).strip()]
         cmd_mitre = map_single_command_to_mitre(cmd_txt, os_type=os_type, rule_ids=rule_ids)
+        # Sinkronisasi Tier-2 (Bug #7): jangan tempelkan MITRE context_sensitive ke Two-Hop
+        # bila di level jendela tidak ada teknik aktif yang sama (atau hanya hard MITRE yang aktif).
+        effective_cmd_mitre = [
+            m for m in cmd_mitre
+            if str(m.get("guard_tier") or "hard").lower() == "hard"
+            or (m["technique_id"] in window_mitre_ids)
+        ]
         mitre_ids = list(dict.fromkeys(
-            [str(x) for x in (cand.get("mitre_ids") or []) if str(x).strip()]
-            + [m["technique_id"] for m in cmd_mitre]
+            [str(x) for x in (cand.get("mitre_ids") or []) if str(x).strip() and str(x) in window_mitre_ids]
+            + [m["technique_id"] for m in effective_cmd_mitre]
         ))
-        for m in cmd_mitre:
+        for m in effective_cmd_mitre:
             mitre_lookup.setdefault(m["technique_id"], m["tactic"])
-        has_hard_mitre = any(m.get("guard_tier") == "hard" for m in cmd_mitre)
-        has_ctx_mitre = any(m.get("guard_tier") == "context_sensitive" for m in cmd_mitre)
+        has_hard_mitre = any(m.get("guard_tier") == "hard" for m in effective_cmd_mitre)
+        has_ctx_mitre = any(m.get("guard_tier") == "context_sensitive" for m in effective_cmd_mitre)
 
         drivers: List[str] = []
-        if mitre_ids and (has_hard_mitre or not xgb_contribs):
+        if mitre_ids and (has_hard_mitre or (any(mid in window_hard_mitre_ids for mid in mitre_ids)) or (window_mitre_ids and not xgb_contribs)):
             drivers.append("COLD_START_MITRE" if is_cold_start else "MITRE_RULE")
         for f_name in feats_hit:
             if f_name in hi_set and "COLD_START_HI" not in drivers:

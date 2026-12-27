@@ -4099,6 +4099,172 @@ def run_dynamic_generalization_checks(engine: UEBAInferenceEngine) -> List[Tuple
         f"probe_blk={blk7_probe}({rsn7_probe}) hook={hook7['matched']} bad=({blk7_bad1},{blk7_bad2},{blk7_bad3}) sch_blk={blk7_sch} bare_hid_hard={bare_hid_hard}",
     ))
 
+    # DG-08: Real-World v1.5/v1.6 (shell launch, reg QUERY inventory, whoami /user, Score Ceiling v1.6, Bug #7-#9)
+    with tempfile.TemporaryDirectory() as td8:
+        col8 = CrossOSCollector(state_path=Path(td8) / "s8.json", rules_path=ROOT_DIR / "config" / "ueba_rules.json")
+        dev_evts = [
+            ("10:00:00", "windowsterminal.exe", "powershell.exe", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            ("10:00:05", "antigravity ide.exe", "powershell.exe", r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -noexit -command "try { . \"c:\Users\a\shellIntegration.ps1\" } catch {}"'),
+            ("10:00:10", "antigravity ide.exe", "powershell.exe", r'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Location"'),
+            ("10:00:15", "antigravity ide.exe", "reg.exe", r"C:\Windows\System32\reg.exe QUERY HKLM\SOFTWARE\Python /reg:64"),
+            ("10:00:20", "code.exe", "whoami.exe", r"C:\Windows\System32\whoami.exe /user /fo csv /nh"),
+        ]
+        for ts_s, par_img, proc_img, cmd_s in dev_evts:
+            col8.ingest_line(json.dumps({
+                "timestamp": f"2026-12-27T{ts_s}.000+0800",
+                "agent": {"id": "005", "name": "WIN-NEW-04"},
+                "rule": {"id": "67027", "level": 3},
+                "data": {"win": {
+                    "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                    "eventdata": {
+                        "user": r"WIN-NEW-04\andra",
+                        "image": f"C:\\Windows\\System32\\{proc_img}",
+                        "parentImage": f"C:\\Program Files\\IDE\\{par_img}",
+                        "commandLine": cmd_s,
+                    },
+                }},
+            }))
+        b8 = next(iter(col8.open_buckets.values()))
+        p8, _ = col8.build_evaluate_payload(b8)
+        f8 = p8["features"]
+        fe8 = p8["forensic_evidence"]
+        m8_clean = map_forensic_to_mitre(
+            {"sample_command_lines": [r"C:\Windows\System32\whoami.exe /user /fo csv /nh", r"C:\Windows\System32\reg.exe QUERY HKLM\SOFTWARE\Python /reg:64"]},
+            {"total_events": 10, "recon_or_admin_cmd_count": 3, "encoded_or_lolbin_count": 0},
+            "", os_type="windows",
+        )
+        r8_clean = engine.evaluate_windows_v3_profiling(features_dict=f8, profile_baseline="Privileged_Staff", mitre_techniques=m8_clean, forensic_evidence=fe8)
+
+        col8b = CrossOSCollector(state_path=Path(td8) / "s8b.json", rules_path=ROOT_DIR / "config" / "ueba_rules.json")
+        bad_evts = [
+            ("11:00:00", "cmd.exe", "reg.exe", r"reg.exe QUERY HKLM\SAM"),
+            ("11:00:05", "cmd.exe", "reg.exe", r"reg.exe QUERY HKCU\Software\App /f password"),
+            ("11:00:10", "cmd.exe", "whoami.exe", r"whoami.exe /all"),
+            ("11:00:15", "winword.exe", "whoami.exe", r"C:\Windows\System32\whoami.exe /user /fo csv /nh"),
+        ]
+        for ts_s, par_img, proc_img, cmd_s in bad_evts:
+            col8b.ingest_line(json.dumps({
+                "timestamp": f"2026-12-27T{ts_s}.000+0800",
+                "agent": {"id": "005", "name": "WIN-NEW-04"},
+                "rule": {"id": "67027", "level": 3},
+                "data": {"win": {
+                    "system": {"eventID": "1", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                    "eventdata": {
+                        "user": r"WIN-NEW-04\andra",
+                        "image": f"C:\\Windows\\System32\\{proc_img}",
+                        "parentImage": f"C:\\Program Files\\Office\\{par_img}",
+                        "commandLine": cmd_s,
+                    },
+                }},
+            }))
+        b8b = next(iter(col8b.open_buckets.values()))
+        p8b, _ = col8b.build_evaluate_payload(b8b)
+        m8_bad_all = map_forensic_to_mitre({"sample_command_lines": ["whoami.exe /all"]}, {"recon_or_admin_cmd_count": 1}, "", os_type="windows")
+        m8_bad_par = map_forensic_to_mitre({"sample_command_lines": ["Sysmon EID 1 Suspicious Lineage winword.exe -> whoami.exe: whoami.exe /user /fo csv /nh"]}, {"recon_or_admin_cmd_count": 1}, "", os_type="windows")
+
+    base_p8 = {"total_events": 40, "logon_count": 1, "privileged_logon_count": 2, "failed_logon_count": 0, "off_hours_events": 10, "is_weekend": 1, "avg_hour": 22.0, "unique_processes": 12, "process_diversity": 0.3, "unique_targets": 2, "object_access_denied_count": 0, "archive_or_nonbrowser_net_count": 0, "remote_or_explicit_logon_count": 0, "persistence_or_account_mod_count": 0, "encoded_or_lolbin_count": 0, "unseen_process_count": 2}
+    r8_ceil_ok = engine.evaluate_windows_v3_profiling(features_dict={**base_p8, "recon_or_admin_cmd_count": 6, "admin_cmd_ratio": 0.25}, profile_baseline="Privileged_Staff", mitre_techniques=[], forensic_evidence={})
+    r8_ceil_r9 = engine.evaluate_windows_v3_profiling(features_dict={**base_p8, "recon_or_admin_cmd_count": 9, "admin_cmd_ratio": 0.25}, profile_baseline="Privileged_Staff", mitre_techniques=[], forensic_evidence={})
+    r8_ceil_rat = engine.evaluate_windows_v3_profiling(features_dict={**base_p8, "recon_or_admin_cmd_count": 4, "admin_cmd_ratio": 0.45}, profile_baseline="Privileged_Staff", mitre_techniques=[], forensic_evidence={})
+
+    from backend.inference_engine import apply_two_hop_attribution
+    fe8_t2 = apply_two_hop_attribution(
+        r8_clean, [],
+        {"triggered_wazuh_rules": ["67027"], "attributed_commands": [{"ts": "10:00:10", "process": "powershell.exe", "parent": "antigravity ide.exe", "cmd": 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Get-Location"', "triggered_features": [], "risk_level": "AMBIGUOUS"}]},
+        os_type="windows",
+    )
+    ac8 = fe8_t2.get("attributed_commands") or [{}]
+    bug7_ok = ("COLD_START_MITRE" not in (ac8[0].get("score_drivers") or [])) and (len(fe8_t2["command_chains"]["tactic_sequence"]) == 0)
+
+    from backend.telegram_service import _render_inline_md_html
+    llm_src = (ROOT_DIR / "backend" / "llm_explainer.py").read_text(encoding="utf-8")
+    bug8_ok = 'DILARANG KERAS menyebut akun sudah \\"MATURE\\"' in llm_src
+    tg_md = _render_inline_md_html("Halo **tebal** dan rusak**")
+    bug9_ok = ("<b>tebal</b>" in tg_md) and ("**" not in tg_md)
+
+    dg08_ok = (
+        f8.get("recon_or_admin_cmd_count", 0) == 0
+        and f8.get("encoded_or_lolbin_count", 0) == 0
+        and m8_clean == []
+        and r8_clean["hybrid_ensemble"]["severity"] == "NORMAL"
+        and p8b["features"].get("recon_or_admin_cmd_count", 0) >= 3
+        and any(m["technique_id"] == "T1087" for m in m8_bad_all)
+        and any(m["technique_id"] == "T1087" for m in m8_bad_par)
+        and r8_ceil_ok["hybrid_ensemble"]["combined_risk_score"] < 65.0
+        and r8_ceil_r9["hybrid_ensemble"]["combined_risk_score"] >= 65.0
+        and r8_ceil_rat["hybrid_ensemble"]["combined_risk_score"] >= 65.0
+        and bug7_ok and bug8_ok and bug9_ok
+    )
+    checks.append((
+        "DG-08_real_world_v16_dev_tuning_and_bug_fixes",
+        dg08_ok,
+        f"clean_r={f8.get('recon_or_admin_cmd_count')} clean_e={f8.get('encoded_or_lolbin_count')} bad_r={p8b['features'].get('recon_or_admin_cmd_count')} ceil=({r8_ceil_ok['hybrid_ensemble']['combined_risk_score']},{r8_ceil_r9['hybrid_ensemble']['combined_risk_score']},{r8_ceil_rat['hybrid_ensemble']['combined_risk_score']}) bugs=({bug7_ok},{bug8_ok},{bug9_ok})",
+    ))
+
+    # DG-09: Revisi v1.7 — EID 13 sihost.exe CurrentVersion\RunNotification tidak memicu T1547.001,
+    # sedangkan CurrentVersion\Run\OfficeSyncHelper (termasuk di jendela campuran) tetap 100% terdeteksi.
+    with tempfile.TemporaryDirectory() as td9:
+        col9 = CrossOSCollector(state_path=Path(td9) / "s9.json", rules_path=ROOT_DIR / "config" / "ueba_rules.json")
+        col9.ingest_line(json.dumps({
+            "timestamp": "2026-12-27T15:00:00.000+0800",
+            "agent": {"id": "006", "name": "WIN-DEMO-GUI"},
+            "rule": {"id": "61614", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "13", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                "eventdata": {
+                    "user": r"WIN-DEMO-GUI\Administrator",
+                    "image": r"C:\Windows\system32\sihost.exe",
+                    "targetObject": r"HKU\S-1-5-21-1389257301-3577925207-3578517684-500\Software\Microsoft\Windows\CurrentVersion\RunNotification\VMware User Process",
+                },
+            }},
+        }))
+        p9_rn_ok = (len(col9.open_buckets) == 0)
+        # Uji jendela campuran: RunNotification + Run\OfficeSyncHelper asli -> persist=1 & T1547.001
+        col9.ingest_line(json.dumps({
+            "timestamp": "2026-12-27T15:02:00.000+0800",
+            "agent": {"id": "006", "name": "WIN-DEMO-GUI"},
+            "rule": {"id": "61614", "level": 3},
+            "data": {"win": {
+                "system": {"eventID": "13", "channel": "Microsoft-Windows-Sysmon/Operational"},
+                "eventdata": {
+                    "user": r"WIN-DEMO-GUI\user_01",
+                    "image": r"C:\Windows\System32\reg.exe",
+                    "targetObject": r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OfficeSyncHelper",
+                },
+            }},
+        }))
+        b9 = next(iter(col9.open_buckets.values()))
+        p9, _ = col9.build_evaluate_payload(b9)
+        m9_rn_only = map_forensic_to_mitre(
+            {"sample_command_lines": [r"EID 13 (Microsoft-Windows-Sysmon/Operational) Persistence/AccountMod HKU\S-1-5-21-1389257301-3577925207-3578517684-500\Software\Microsoft\Windows\CurrentVersion\RunNotification\VMware User Process"]},
+            {"persistence_or_account_mod_count": 0}, "", os_type="windows",
+        )
+        m9_mixed = map_forensic_to_mitre(
+            {"sample_command_lines": [
+                r"EID 13 (Microsoft-Windows-Sysmon/Operational) Persistence/AccountMod HKU\...\Software\Microsoft\Windows\CurrentVersion\RunNotification\VMware User Process",
+                r"EID 13 (Microsoft-Windows-Sysmon/Operational) Persistence/AccountMod HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OfficeSyncHelper",
+            ]},
+            {"persistence_or_account_mod_count": 1}, "", os_type="windows",
+        )
+    xml_rn_txt = (ROOT_DIR / "infra" / "windows_agent" / "sysmon_ueba_v3.xml").read_text(encoding="utf-8")
+    xml_rn_exact = (
+        r"\Microsoft\Windows\CurrentVersion\Run\</TargetObject>" in xml_rn_txt
+        and r"\Microsoft\Windows\CurrentVersion\RunOnce\</TargetObject>" in xml_rn_txt
+        and r"\CurrentVersion\RunNotification\</TargetObject>" in xml_rn_txt
+    )
+    dg09_ok = (
+        p9_rn_ok
+        and p9["features"].get("persistence_or_account_mod_count", 0) == 1
+        and m9_rn_only == []
+        and any(m["technique_id"] == "T1547.001" for m in m9_mixed)
+        and xml_rn_exact
+    )
+    checks.append((
+        "DG-09_eid13_run_notification_3layer_fix",
+        dg09_ok,
+        f"rn_dropped={p9_rn_ok} run_persist={p9['features'].get('persistence_or_account_mod_count')} m_rn={len(m9_rn_only)} m_mix={len(m9_mixed)} xml_ok={xml_rn_exact}",
+    ))
+
     return checks
 
 
@@ -4420,7 +4586,7 @@ def main() -> int:
     for name, ok, detail in p3_checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
 
-    print("\n=== [13] GENERALISASI DINAMIS (TAHAP A & B — DG-00 s/d DG-07) ===")
+    print("\n=== [13] GENERALISASI DINAMIS (TAHAP A & B — DG-00 s/d DG-09) ===")
     for name, ok, detail in dg_checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}: {detail}")
 

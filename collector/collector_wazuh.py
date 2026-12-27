@@ -922,7 +922,35 @@ _REG_DANGEROUS_KEY_RE = re.compile(
     r"(?i)(?:\\currentversion\\run\b|\\currentversion\\runonce\b|\\clsid\\|\\inprocserver32\\|"
     r"\\localserver32\\|\\shell\\open\\command\\|\\image file execution options\\|"
     r"\\currentcontrolset\\services\\|/v\s+\"?(?:uninstallstring|quietuninstallstring|modifypath)\"?\b|"
-    r"\breg(?:\.exe)?\s+(?:save|export|dump)\b)"
+    r"\\sam\b|\\security\b|\\lsa\b|\\wdigest\b|\\winlogon\b|\\putty\b|\\winscp\b|\\openssh\b|"
+    r"\breg(?:\.exe)?\s+(?:save|export|dump)\b|"
+    r"/f\s+['\"]?(?:pass|password|passwd|secret|token|apikey|api_key|cred|key))"
+)
+
+_REG_SAFE_QUERY_INVENTORY_RE = re.compile(
+    r"(?i)\breg(?:\.exe)?\s+query\s+\"?(?:hklm|hkcu|hkey_local_machine|hkey_current_user)\\"
+    r"(?:software\\(?:wow6432node\\)?(?:python|javasoft|node\.js|microsoft\\visualstudio|"
+    r"microsoft\\windows\\currentversion\\uninstall|classes))(?=[\\\"'\s]|$)"
+)
+
+_PS_DANGEROUS_ARGS_RE = re.compile(
+    r"(?i)(?:(?:^|\s)-(?:enc|encodedcommand)(?:\s|$)|frombase64string|downloadstring|"
+    r"invoke-expression|invoke-webrequest|\biex\s|\biex\(|\|iex|(?<![a-z0-9_\\/.-])(?:iwr|irm)(?![a-z0-9_.-])|"
+    r"net\.webclient|https?://|\\temp\\|\\users\\public\\|mimikatz|procdump|credential|password)"
+)
+
+_PS_BARE_LAUNCH_RE = re.compile(
+    r'^\s*(?:"?(?:[a-z]:\\windows\\system32\\windowspowershell\\v1\.0\\|[a-z]:\\program files\\powershell\\[0-9]+\\)?(?:powershell|pwsh)(?:\.exe)?"?)\s*$',
+    re.IGNORECASE,
+)
+
+_PS_SHELL_INTEGRATION_RE = re.compile(r"(?i)-noexit\s+-command\b.*shellintegration\.ps1")
+
+_PS_AI_IDE_HIDDEN_PROBE_RE = re.compile(r"(?i)-noprofile\s+-noninteractive\s+-windowstyle\s+hidden\b")
+
+_WHOAMI_USER_ONLY_RE = re.compile(
+    r'^\s*(?:"?(?:[a-z]:\\windows\\system32\\)?whoami(?:\.exe)?"?)\s+/user(?:\s+/fo\s+\w+)?(?:\s+/nh)?\s*$',
+    re.IGNORECASE,
 )
 
 _REG_SAFE_CLASSES_PROTOCOL_RE = re.compile(
@@ -961,6 +989,30 @@ def _is_benign_reg_metadata_cmd(cmd_line: str, parent_name: str = "") -> bool:
     if _REG_SAFE_UNINSTALL_VAL_RE.search(low):
         return True
     if _REG_SAFE_CLASSES_PROTOCOL_RE.search(low):
+        return True
+    if _REG_SAFE_QUERY_INVENTORY_RE.search(low):
+        return True
+    return False
+
+
+def _is_benign_powershell_launch(cmd_line: str, parent_name: str = "") -> bool:
+    """
+    Klasifikasi launch PowerShell developer yang jinak (application-agnostic):
+    - powershell.exe / pwsh.exe polos (membuka sesi terminal).
+    - -noexit -command dot-source shellIntegration.ps1 (VS Code / Antigravity / Cursor / Windsurf).
+    - Probe lokal bersih -NoProfile -NonInteractive -WindowStyle Hidden tanpa indikator bahaya.
+    Tetap menolak mutlak bila ada induk berisiko atau indikator obfuskasi/network/credential.
+    """
+    if parent_name and parent_name.lower() in WINDOWS_LINEAGE_RISKY_PARENTS:
+        return False
+    raw = str(cmd_line or "").strip()
+    if not raw or _PS_DANGEROUS_ARGS_RE.search(raw):
+        return False
+    if _PS_BARE_LAUNCH_RE.match(raw):
+        return True
+    if _PS_SHELL_INTEGRATION_RE.search(raw):
+        return True
+    if _PS_AI_IDE_HIDDEN_PROBE_RE.search(raw):
         return True
     return False
 
@@ -2143,6 +2195,9 @@ class CrossOSCollector:
             if srv_low in _LOOPBACK_IPS or srv_low == agent_low or (srv_short and srv_short == agent_low):
                 return
         if eid == "13":
+            target_obj_13 = str(ev.get("targetObject") or "").strip().lower()
+            if "\\currentversion\\runnotification\\" in target_obj_13 or target_obj_13.endswith("\\currentversion\\runnotification"):
+                return
             img_low_13 = image_raw.lower()
             is_in_progfiles_13 = img_low_13.startswith(("c:\\program files\\", "c:\\program files (x86)\\"))
             is_risky_path_13 = any(t in img_low_13 for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\"))
@@ -2331,6 +2386,13 @@ class CrossOSCollector:
                 is_recon_proc = bool(_WIN_CMD_RISKY_ARGS_RE.search(cmd_line))
             elif proc_name == "reg.exe":
                 is_recon_proc = not _is_benign_reg_metadata_cmd(cmd_line, parent_name=parent_name)
+            elif proc_name in {"powershell.exe", "pwsh.exe"}:
+                is_recon_proc = not _is_benign_powershell_launch(cmd_line, parent_name=parent_name)
+            elif proc_name == "whoami.exe":
+                is_recon_proc = not (
+                    parent_name not in WINDOWS_LINEAGE_RISKY_PARENTS
+                    and bool(_WHOAMI_USER_ONLY_RE.match(cmd_line))
+                )
             elif proc_name in WINDOWS_RECON_ADMIN_PROCS:
                 is_recon_proc = True
             if is_recon_proc:

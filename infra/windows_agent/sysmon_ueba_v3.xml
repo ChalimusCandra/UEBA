@@ -179,8 +179,10 @@
     <!-- 4. RegistryEvent (EID 13): perubahan persistence Run/RunOnce/Services/Winlogon -->
     <RuleGroup name="UEBA_RegistryValueSet_IncludePersistence" groupRelation="or">
       <RegistryEvent onmatch="include">
-        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\Run</TargetObject>
-        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnce</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\Run\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnce\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunOnceEx\</TargetObject>
+        <TargetObject condition="contains">\Microsoft\Windows\CurrentVersion\RunServices\</TargetObject>
         <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell</TargetObject>
         <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit</TargetObject>
         <TargetObject condition="contains">\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\</TargetObject>
@@ -193,6 +195,7 @@
 
     <RuleGroup name="UEBA_RegistryValueSet_ExcludeBenignUpdaters" groupRelation="or">
       <RegistryEvent onmatch="exclude">
+        <TargetObject condition="contains">\CurrentVersion\RunNotification\</TargetObject>
         <Rule groupRelation="and">
           <Image condition="begin with">C:\Program Files\</Image>
           <Image condition="end with">\OneDriveSetup.exe</Image>
