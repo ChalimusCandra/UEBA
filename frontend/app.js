@@ -2977,11 +2977,19 @@ function applyAllFiltersAndRedraw(forceCharts = false) {
       ? `Termasuk ${seedEscCnt} peringatan seed WIN-SIM-VM01 (≥ 78.5)`
       : "Level Warning & Critical (≥ 78.5)";
   }
+  const activeSearchQuery = (document.getElementById("event-search")?.value || "").trim();
+  const escHint = document.getElementById("kpi-escalated")?.closest(".kpi-card")?.querySelector(".stat-hint");
+  if (escHint) {
+    escHint.textContent = activeSearchQuery
+      ? "Status terkini akun (tidak disaring kata kunci)"
+      : "Entitas memerlukan investigasi";
+  }
 
   updateTimelineChart(filteredItems, forceCharts);
   // Severity chart & ringkasan antrean triage mengikuti baseItems agar sinkron dengan Data Seed / Filter Agent / User / Search
   updateSeverityChart(baseItems, forceCharts);
   updateTriageSummaryBar(computeClientTriageSummary(baseItems));
+  renderDashboardSearchResults(filteredItems);
   renderForensicsTable();
   renderUsersAndAlerts();
 }
@@ -3617,6 +3625,139 @@ function populateFlyout(item) {
   const jsonPre = document.getElementById("flyout-json-pre");
   if (jsonPre) {
     jsonPre.textContent = JSON.stringify(item, null, 2);
+  }
+}
+
+function highlightSearchMatchHtml(text, rawQuery) {
+  const safeText = escapeHtml(String(text || ""));
+  const q = String(rawQuery || "").trim();
+  if (!q) return safeText;
+  const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(${escapedQ})`, "ig");
+  return safeText.replace(
+    re,
+    '<mark style="background:rgba(251,191,36,0.32);color:inherit;border-radius:3px;padding:0 2px;font-weight:600">$1</mark>'
+  );
+}
+
+function extractSearchMatchSnippet(item, rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const fe = item.forensic_evidence || {};
+  const cmds = Array.isArray(fe.sample_command_lines) ? fe.sample_command_lines : [];
+  const mitre = Array.isArray(item.mitre_techniques) ? item.mitre_techniques : [];
+  const rules = Array.isArray(fe.triggered_wazuh_rules) ? fe.triggered_wazuh_rules : [];
+  if (q) {
+    const matchedCmd = cmds.find(c => String(c || "").toLowerCase().includes(q));
+    if (matchedCmd) {
+      const s = String(matchedCmd).replace(/\s+/g, " ").trim();
+      const idx = s.toLowerCase().indexOf(q);
+      const start = idx > 45 ? idx - 35 : 0;
+      const sliced = (start > 0 ? "…" : "") + s.slice(start, start + 130) + (start + 130 < s.length ? "…" : "");
+      return { label: "Perintah", text: sliced };
+    }
+    const matchedMitre = mitre.find(m =>
+      `${m.technique_id || ""} ${m.name || ""} ${m.tactic || ""}`.toLowerCase().includes(q)
+    );
+    if (matchedMitre) {
+      return {
+        label: "MITRE",
+        text: `${matchedMitre.technique_id || "-"} · ${matchedMitre.name || matchedMitre.tactic || ""}`.trim(),
+      };
+    }
+    const matchedRule = rules.find(r => String(r || "").toLowerCase().includes(q));
+    if (matchedRule) {
+      return { label: "Rule Wazuh", text: `Rule ${matchedRule}` };
+    }
+    for (const [label, val] of [
+      ["Sumber", item.detection_source],
+      ["Triage", item.alert_triage_status],
+      ["Profil", item.profile_baseline],
+      ["Status", item.severity_level],
+      ["Eval ID", item.evaluation_id],
+      ["Waktu", item.window_start],
+    ]) {
+      if (val && String(val).toLowerCase().includes(q)) {
+        return { label, text: String(val) };
+      }
+    }
+  }
+  const fallbackCmd = cmds[0] ? formatCommandOneLinePreview(cmds[0], 110) : "";
+  return {
+    label: fallbackCmd ? "Perintah" : "Sumber",
+    text: fallbackCmd || String(item.detection_source || "-"),
+  };
+}
+
+function renderDashboardSearchResults(filteredItems) {
+  const panel = document.getElementById("dash-search-results-panel");
+  const tbody = document.getElementById("tbody-dash-search-results");
+  const subEl = document.getElementById("dash-search-results-sub");
+  const footEl = document.getElementById("dash-search-results-foot");
+  if (!panel || !tbody) return;
+
+  const rawQuery = (document.getElementById("event-search")?.value || "").trim();
+  if (!rawQuery) {
+    panel.classList.add("hidden");
+    tbody.innerHTML = "";
+    if (footEl) footEl.classList.add("hidden");
+    return;
+  }
+
+  panel.classList.remove("hidden");
+  const sorted = (filteredItems || []).slice().reverse();
+  const maxRows = 15;
+  const shown = sorted.slice(0, maxRows);
+
+  if (subEl) {
+    subEl.textContent = `${sorted.length} evaluasi cocok dengan "${rawQuery}" — klik baris untuk membuka detail forensik.`;
+  }
+
+  tbody.innerHTML = "";
+  if (sorted.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-center text-slate-500 py-7">Tidak ada evaluasi yang cocok dengan kata kunci <span class="mono font-semibold">"${escapeHtml(rawQuery)}"</span>.</td></tr>`;
+    if (footEl) footEl.classList.add("hidden");
+    return;
+  }
+
+  shown.forEach(it => {
+    const tr = document.createElement("tr");
+    tr.className = "cursor-pointer";
+    if (selectedEvalId && it.evaluation_id === selectedEvalId) {
+      tr.classList.add("active-row");
+    }
+    const tInfo = triageBadgeInfo(it);
+    const snippet = extractSearchMatchSnippet(it, rawQuery);
+    const hostTxt = it.agent_id || it.host_assigned || "WIN-SIM-VM01";
+    const cfRow = it.context_flags || {};
+    const allowLearnBadge = (cfRow.allowlist_learned || it.matched_allowlist_rule_id)
+      ? ` <span class="mono text-[10px] px-1.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 font-semibold">ALLOWLIST</span>`
+      : "";
+    tr.innerHTML = `
+      <td class="text-slate-400">▸</td>
+      <td class="mono text-xs whitespace-nowrap text-slate-600">${escapeHtml(formatFullTime(it.window_start))}</td>
+      <td class="whitespace-nowrap">
+        <div class="mono font-semibold link text-xs">${escapeHtml(it.user_id)}</div>
+        <div class="mono text-[10.5px] text-slate-500">${escapeHtml(hostTxt)}</div>
+      </td>
+      <td class="whitespace-nowrap"><span class="${sevBadgeClass(it.severity_level)}">${escapeHtml(it.severity_level)}</span>${allowLearnBadge}</td>
+      <td class="whitespace-nowrap"><span class="${tInfo.cls}">${escapeHtml(tInfo.label)}</span></td>
+      <td class="mono font-semibold text-slate-900 whitespace-nowrap">${Number(it.ensemble_risk_score || 0).toFixed(2)}</td>
+      <td class="max-w-[380px] text-xs">
+        <span class="mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 mr-1.5">${escapeHtml(snippet.label)}</span>
+        <span class="mono text-slate-700">${highlightSearchMatchHtml(snippet.text, rawQuery)}</span>
+      </td>
+    `;
+    tr.addEventListener("click", () => openFlyout(it));
+    tbody.appendChild(tr);
+  });
+
+  if (footEl) {
+    if (sorted.length > maxRows) {
+      footEl.textContent = `Menampilkan ${maxRows} evaluasi terbaru dari ${sorted.length} kecocokan. Klik "Buka semua di Riwayat Event →" untuk melihat seluruhnya.`;
+      footEl.classList.remove("hidden");
+    } else {
+      footEl.classList.add("hidden");
+    }
   }
 }
 
@@ -5216,6 +5357,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       applyAllFiltersAndRedraw(true);
     });
   }
+  document.getElementById("dash-search-clear")?.addEventListener("click", () => {
+    const el = document.getElementById("event-search");
+    if (el) el.value = "";
+    applyAllFiltersAndRedraw(true);
+  });
+  document.getElementById("dash-search-open-all")?.addEventListener("click", () => {
+    switchView("events");
+  });
 
   document.getElementById("forensic-sev-filter").addEventListener("change", () => {
     applyAllFiltersAndRedraw(true);

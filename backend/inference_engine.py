@@ -1157,6 +1157,15 @@ class UEBAInferenceEngine:
         unique_tactic_count = len(unique_tactics)
 
         if mitre_list:
+            esc_pol = rules_registry.get_mitre_escalation_policy()
+            disc_tactics = set(esc_pol["discovery_only_tactics"])
+            high_sev_tactics = set(esc_pol["high_severity_tactics"])
+            single_disc_floor = float(esc_pol["single_discovery_score_floor"])
+            single_disc_cap = float(esc_pol["single_discovery_score_cap"])
+            single_hi_floor = float(esc_pol["single_high_severity_score_floor"])
+            multi_warn_floor = float(esc_pol["multi_tactic_warning_floor"])
+            multi_crit_floor = float(esc_pol["multi_tactic_critical_floor"])
+
             heavy_impact = [f for f in triggered_hi if f != recon_key]
             ind_corpus = " ".join(str(m.get("matched_indicator") or "") for m in mitre_list if isinstance(m, dict)).lower().replace(".exe", "")
             has_high_sev_discovery = (
@@ -1164,18 +1173,33 @@ class UEBAInferenceEngine:
                 or recon_val >= 3
                 or any(tok in ind_corpus for tok in _HIGH_SEVERITY_DISCOVERY_MARKERS)
             )
+            valid_mitre_dicts = [m for m in mitre_list if isinstance(m, dict)]
+            all_context_sensitive = bool(valid_mitre_dicts) and all(
+                str(m.get("guard_tier") or "hard").strip().lower() == "context_sensitive"
+                for m in valid_mitre_dicts
+            )
+            is_discovery_only = bool(unique_tactics) and set(unique_tactics).issubset(disc_tactics)
+            has_high_sev_tactic = bool(set(unique_tactics) & high_sev_tactics)
+
             if unique_tactic_count >= 2:
-                # Kill-Chain Reinforcement (Revisi 2): >=2 taktik berbeda dalam 1 jendela
+                # Kill-Chain Reinforcement (Revisi 2 / MT-03): >=2 taktik berbeda dalam 1 jendela
                 has_critical_tactic = bool(set(unique_tactics) & {"Exfiltration", "Initial Access", "Credential Access"})
                 if unique_tactic_count >= 3 or has_critical_tactic:
-                    risk = max(risk, 91.5 + min(7.0, (len(mitre_list) - 2) * 2.0))
+                    risk = max(risk, multi_crit_floor + min(7.0, (len(mitre_list) - 2) * 2.0))
                 else:
-                    risk = max(risk, 85.0 + min(5.5, (len(mitre_list) - 1) * 2.5))
-            elif unique_tactics == ["Discovery"] and not has_high_sev_discovery:
-                # 1 taktik Discovery ringan tanpa indikator impact berat ditahan di NOTICE (65.0-78.4)
-                risk = min(78.4, max(risk, 68.5))
+                    risk = max(risk, multi_warn_floor + min(5.5, (len(mitre_list) - 1) * 2.5))
+            elif (
+                (is_discovery_only and not has_high_sev_discovery)
+                or (len(valid_mitre_dicts) == 1 and all_context_sensitive and not heavy_impact and not has_critical_rule)
+            ):
+                # Risk-Tiered Single-MITRE (ADS v1.1 / MT-01): 1 Discovery ringan atau 1 aturan context_sensitive
+                # tanpa rantai proses maupun indikator dampak berat ditahan di NOTICE (65.0-78.4)
+                risk = min(single_disc_cap, max(risk, single_disc_floor))
+            elif has_high_sev_tactic or has_high_sev_discovery or not all_context_sensitive:
+                # Atomic High-Severity (MT-02): tetap WARNING >= 78.5 + karantina
+                risk = max(risk, single_hi_floor + min(12.0, (len(mitre_list) - 1) * 5.0))
             else:
-                risk = max(risk, 79.5 + min(12.0, (len(mitre_list) - 1) * 5.0))
+                risk = max(risk, single_hi_floor + min(12.0, (len(mitre_list) - 1) * 5.0))
 
         s_ens = round(float(np.clip(risk, 0.0, 99.5)), 2)
         raw_proxy = round(0.40 + (s_ens / 100.0) * 0.25, 4)
