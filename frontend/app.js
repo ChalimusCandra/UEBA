@@ -3349,31 +3349,122 @@ function renderFlyoutPlaybook(playbook) {
   pbBox.classList.remove("hidden");
 }
 
+function formatInlineAiMarkdown(rawLine) {
+  let s = escapeHtml(String(rawLine || ""));
+  // Rapikan double backslash pada path registry/file Windows (mis. HKU\\S-1-5... -> HKU\S-1-5...)
+  s = s.replace(/`([^`]+)`/g, (_, code) => {
+    const cleanCode = code.replace(/\\\\/g, "\\");
+    return `<code class="mono text-[11px] px-1 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-800 break-all">${cleanCode}</code>`;
+  });
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong class="font-semibold text-slate-900">$1</strong>');
+  return s;
+}
+
+function renderAiInvestigationHtml(rawText) {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let checklistItems = [];
+
+  const flushChecklist = () => {
+    if (!checklistItems.length) return;
+    blocks.push(
+      `<ol class="space-y-1.5 pl-0 list-none">${checklistItems.map((txt, idx) =>
+        `<li class="flex items-start gap-2">` +
+          `<span class="mono text-[10px] font-bold w-4 h-4 rounded bg-slate-100 border border-slate-300 text-slate-600 flex items-center justify-center shrink-0 mt-0.5">${idx + 1}</span>` +
+          `<span class="min-w-0 flex-1">${formatInlineAiMarkdown(txt)}</span>` +
+        `</li>`
+      ).join("")}</ol>`
+    );
+    checklistItems = [];
+  };
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      flushChecklist();
+      continue;
+    }
+    const modeMatch = line.match(/^Mode:\s*(.+)$/i);
+    if (modeMatch) {
+      flushChecklist();
+      blocks.push(`<div class="mono text-[10.5px] text-slate-500 pb-1 border-b border-slate-100">${escapeHtml(modeMatch[1])}</div>`);
+      continue;
+    }
+    const numMatch = line.match(/^\d+[.)]\s+(.+)$/);
+    if (numMatch) {
+      checklistItems.push(numMatch[1]);
+      continue;
+    }
+    const secMatch = line.match(/^(?:[-*•]\s*)?\*\*([^*]+?):?\*\*\s*:?\s*(.*)$/);
+    if (secMatch) {
+      flushChecklist();
+      const heading = secMatch[1].replace(/:$/, "").trim();
+      const body = secMatch[2].trim();
+      blocks.push(
+        `<div class="space-y-0.5">` +
+          `<div class="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">${escapeHtml(heading)}</div>` +
+          (body ? `<div class="text-slate-700 leading-relaxed">${formatInlineAiMarkdown(body)}</div>` : "") +
+        `</div>`
+      );
+      continue;
+    }
+    flushChecklist();
+    const bulletClean = line.replace(/^[-*•]\s+/, "");
+    blocks.push(`<p class="text-slate-700 leading-relaxed">${formatInlineAiMarkdown(bulletClean)}</p>`);
+  }
+  flushChecklist();
+  return blocks.join("");
+}
+
 function populateFlyout(item) {
   if (!item) return;
 
   const itemAgent = item.agent_id || item.host_assigned || "WIN-SIM-VM01";
   const itemOs = String(item.os_type || "windows").toUpperCase();
-  const itemBState = item.baseline_state_at_eval ? ` · Baseline:${item.baseline_state_at_eval}` : "";
-  document.getElementById("insp-meta").textContent =
-    `${item.evaluation_id} · ${itemAgent} [${itemOs}] · ${item.user_id} (${item.profile_baseline || "-"})${itemBState} · ${formatFullTime(item.window_start) || item.window_start}`;
+  const itemBState = item.baseline_state_at_eval || "-";
+  const metaEl = document.getElementById("insp-meta");
+  if (metaEl) {
+    metaEl.innerHTML = [
+      `<span class="text-slate-700 font-semibold">${escapeHtml(item.user_id)}</span>`,
+      `<span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">${escapeHtml(itemAgent)} · ${escapeHtml(itemOs)}</span>`,
+      `<span>Peran: <strong class="text-slate-700 font-medium">${escapeHtml(item.profile_baseline || "-")}</strong></span>`,
+      `<span>Baseline: <strong class="text-slate-700 font-medium">${escapeHtml(itemBState)}</strong></span>`,
+      `<span>${escapeHtml(formatFullTime(item.window_start) || item.window_start)}</span>`,
+      `<span class="text-slate-400 text-[10.5px] break-all">${escapeHtml(item.evaluation_id)}</span>`,
+    ].join("");
+  }
 
   const badge = document.getElementById("insp-badge");
   badge.className = sevBadgeClass(item.severity_level);
   badge.textContent = item.severity_level;
 
-  document.getElementById("insp-ens").textContent = Number(item.ensemble_risk_score).toFixed(2);
+  const ensScore = Number(item.ensemble_risk_score || 0);
+  const ensEl = document.getElementById("insp-ens");
+  if (ensEl) {
+    ensEl.textContent = ensScore.toFixed(2);
+    const sevUp = String(item.severity_level || "NORMAL").toUpperCase();
+    ensEl.className = "text-xl sm:text-2xl font-bold tnum leading-tight mt-0.5 " + (
+      sevUp === "CRITICAL" ? "text-red-600" :
+      sevUp === "WARNING" ? "text-orange-600" :
+      sevUp === "NOTICE" ? "text-amber-600" : "text-emerald-600"
+    );
+  }
+  const scoreModeEl = document.getElementById("insp-score-mode");
+  if (scoreModeEl) {
+    const srcRaw = String(item.detection_source || "");
+    scoreModeEl.textContent = srcRaw.includes("COLD_START") ? "Proxy Heuristik" : "Hybrid Ensemble";
+  }
   document.getElementById("insp-if").textContent = Number(item.if_risk_score).toFixed(2);
   document.getElementById("insp-xgb").textContent = Number(item.xgb_risk_score).toFixed(2);
   const srcEl = document.getElementById("insp-source");
   if (srcEl) {
     srcEl.innerHTML = "";
     const srcText = item.detection_source || "--";
-    const srcPill = document.createElement("span");
-    srcPill.className = "inline-flex items-center gap-1.5 mono text-[13px] font-semibold text-blue-700 border-b border-dotted border-blue-400 pb-0.5";
-    srcPill.innerHTML = `<span>${escapeHtml(srcText)}</span><span class="text-[10.5px] text-blue-500 font-normal">ⓘ</span>`;
-    setTipAttributes(srcPill, describeDetectionSource(srcText));
-    srcEl.appendChild(srcPill);
+    const srcSpan = document.createElement("span");
+    srcSpan.className = "ueba-tip-trigger mono text-xs font-semibold text-slate-800 border-b border-dotted border-slate-400 cursor-help";
+    srcSpan.textContent = srcText;
+    setTipAttributes(srcSpan, describeDetectionSource(srcText));
+    srcEl.appendChild(srcSpan);
   }
 
   const fe = item.forensic_evidence || {};
@@ -3383,15 +3474,15 @@ function populateFlyout(item) {
     const ruleList = fe.triggered_wazuh_rules || [];
     if (ruleList.length === 0) {
       const spEmpty = document.createElement("span");
-      spEmpty.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-500";
-      spEmpty.textContent = "Tidak ada rule Wazuh spesifik ⓘ";
+      spEmpty.className = "text-xs text-slate-400";
+      spEmpty.textContent = "Tidak ada rule spesifik";
       setTipAttributes(spEmpty, describeWazuhRule(""));
       rulesWrap.appendChild(spEmpty);
     } else {
       ruleList.forEach(r => {
         const sp = document.createElement("span");
-        sp.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 hover:border-blue-300";
-        sp.textContent = `${r} ⓘ`;
+        sp.className = "ueba-tip-trigger mono text-[11px] px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 hover:border-blue-400 cursor-help";
+        sp.textContent = String(r);
         setTipAttributes(sp, describeWazuhRule(r));
         rulesWrap.appendChild(sp);
       });
@@ -3409,34 +3500,30 @@ function populateFlyout(item) {
     if (mitreList.length === 0) {
       if (isElevatedEvent) {
         const devTag = document.createElement("span");
-        devTag.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800";
-        devTag.textContent = "STATISTICAL / BEHAVIORAL DEVIATION ⓘ";
+        devTag.className = "ueba-tip-trigger mono text-[11px] px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 cursor-help";
+        devTag.textContent = "Deviasi Statistik (tanpa signature)";
         setTipAttributes(devTag, {
           cat: "MITRE ATT&CK",
           title: "Penyimpangan Statistik Murni (Tanpa Signature)",
-          body: "Skor risiko meningkat karena pola perilaku (jumlah/keragaman aktivitas atau fitur profil) menyimpang dari baseline akun meskipun tidak cocok dengan aturan serangan MITRE ATT&CK.",
+          body: "Skor risiko meningkat karena pola perilaku menyimpang dari baseline akun meskipun tidak cocok dengan aturan serangan MITRE ATT&CK.",
         });
-        const devNote = document.createElement("span");
-        devNote.className = "text-xs text-slate-500 w-full mt-1";
-        devNote.textContent = "Skor dipicu oleh deviasi statistik perilaku terhadap baseline profil tanpa kecocokan signature MITRE ATT&CK.";
         mitreWrap.appendChild(devTag);
-        mitreWrap.appendChild(devNote);
       } else {
         const normTag = document.createElement("span");
-        normTag.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600";
-        normTag.textContent = "NO MITRE SIGNATURE (BASELINE NORMAL) ⓘ";
+        normTag.className = "ueba-tip-trigger text-xs text-slate-500 cursor-help";
+        normTag.textContent = "Tidak ada teknik serangan terdeteksi";
         setTipAttributes(normTag, {
           cat: "MITRE ATT&CK",
           title: "Bersih — Tanpa Indikator Teknik Serangan",
-          body: "Tidak ditemukan kata kunci perintah berbahaya, akses terlarang, atau aturan serangan MITRE ATT&CK di dalam jendela aktivitas 1 jam ini.",
+          body: "Tidak ditemukan indikator serangan MITRE ATT&CK di dalam jendela aktivitas ini.",
         });
         mitreWrap.appendChild(normTag);
       }
     } else {
       mitreList.forEach(m => {
         const tag = document.createElement("span");
-        tag.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700";
-        tag.textContent = `${m.technique_id} · ${m.name} (${m.tactic}) ⓘ`;
+        tag.className = "ueba-tip-trigger inline-flex flex-wrap items-center gap-1.5 text-[11.5px] px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 cursor-help";
+        tag.innerHTML = `<strong class="mono font-semibold">${escapeHtml(m.technique_id)}</strong><span>${escapeHtml(m.name)}</span><span class="text-[10.5px] text-blue-600/80">(${escapeHtml(m.tactic)})</span>`;
         setTipAttributes(tag, describeMitreBadge(m));
         mitreWrap.appendChild(tag);
       });
@@ -3455,36 +3542,36 @@ function populateFlyout(item) {
     let addedCtx = 0;
     if (isLowVol) {
       const lvBadge = document.createElement("span");
-      lvBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700";
-      lvBadge.textContent = `LOW-VOLUME RATIO CONTEXT (total_events=${totalEv} ≤ ${lowVolTh}) ⓘ`;
+      lvBadge.className = "ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-700 cursor-help";
+      lvBadge.textContent = `Volume rendah (${totalEv} ≤ ${lowVolTh})`;
       setTipAttributes(lvBadge, {
         cat: "Konteks Analitik",
         title: "Penyesuaian Konteks Volume Kejadian Rendah",
-        body: `Volume total hanya ${totalEv} event (≤ ${lowVolTh}), sehingga fitur rasio seperti keragaman perintah/proses terlihat tinggi walaupun aksi absolutnya sedikit. UEBA mencegah lonjakan rasio ini memicu false positive sendirian.`,
+        body: `Volume total hanya ${totalEv} event (≤ ${lowVolTh}), sehingga fitur rasio terlihat tinggi walaupun aksi absolutnya sedikit.`,
       });
       ctxWrap.appendChild(lvBadge);
       addedCtx += 1;
     }
     if (fe.credentials_redacted) {
       const credBadge = document.createElement("span");
-      credBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700";
-      credBadge.textContent = "CREDENTIALS REDACTED ⓘ";
+      credBadge.className = "ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 cursor-help";
+      credBadge.textContent = "Kredensial disensor";
       setTipAttributes(credBadge, {
         cat: "Keamanan Data (Privacy)",
         title: "Credential Scrubber Aktif",
-        body: "Parameter sensitif (token, API key, atau argumen password pada command line) otomatis disensor menjadi [REDACTED] sebelum disimpan.",
+        body: "Parameter sensitif (token, API key, atau password) otomatis disensor menjadi [REDACTED].",
       });
       ctxWrap.appendChild(credBadge);
       addedCtx += 1;
     }
     if (item.is_quarantined) {
       const qBadge = document.createElement("span");
-      qBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700";
-      qBadge.textContent = "SANITIZATION QUARANTINED ⓘ";
+      qBadge.className = "ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-700 font-semibold cursor-help";
+      qBadge.textContent = "Dikarantina dari baseline";
       setTipAttributes(qBadge, {
         cat: "Anti-Poisoning Baseline",
         title: "Jendela Dikarantina dari Baseline",
-        body: "Sanitization Gate mendeteksi indikasi risiko tinggi/MITRE/rule kritis, sehingga jendela ini diblokir agar tidak meracuni profil perilaku normal pengguna.",
+        body: "Sanitization Gate memblokir jendela ini agar tidak meracuni profil perilaku normal pengguna.",
       });
       ctxWrap.appendChild(qBadge);
       addedCtx += 1;
@@ -3495,36 +3582,36 @@ function populateFlyout(item) {
         ? Number(cf.pre_allowlist_score).toFixed(2)
         : (item.pre_allowlist_score !== undefined && item.pre_allowlist_score !== null ? Number(item.pre_allowlist_score).toFixed(2) : "--");
       const alBadge = document.createElement("span");
-      alBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 font-semibold";
-      alBadge.textContent = `ALLOWLIST_LEARNED (${ruleId} · Skor Asli ${preScore}) ⓘ`;
+      alBadge.className = "ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-700 font-semibold cursor-help";
+      alBadge.textContent = `ALLOWLIST (${ruleId} · asli ${preScore})`;
       setTipAttributes(alBadge, {
         cat: "Scoped Allowlist",
         title: `Diredam oleh Aturan ${ruleId}`,
-        body: `Evaluasi ini memenuhi 100% atribut aturan Scoped Allowlist '${ruleId}' dengan 0 indikator Hard MITRE, sehingga skor asli (${preScore}) diredam ke zona NORMAL demi mencegah false positive berulang.`,
+        body: `Evaluasi ini memenuhi aturan Scoped Allowlist '${ruleId}' dengan 0 indikator Hard MITRE, sehingga skor asli (${preScore}) diredam ke NORMAL.`,
       });
       ctxWrap.appendChild(alBadge);
       addedCtx += 1;
     }
     if (cf.quarantine_overridden || item.quarantine_overridden) {
       const ovBadge = document.createElement("span");
-      ovBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700";
-      ovBadge.textContent = "QUARANTINE OVERRIDDEN (HITL) ⓘ";
+      ovBadge.className = "ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 cursor-help";
+      ovBadge.textContent = "Karantina dilepas (HITL)";
       setTipAttributes(ovBadge, {
         cat: "HITL Baseline Release",
         title: "Karantina Dilepas Analis SOC",
-        body: "Jendela ini awalnya dikarantina saat jam masih berjalan, lalu diverifikasi aman dan dilepas ke perhitungan clean_window_count setelah jendela selesai.",
+        body: "Jendela ini diverifikasi aman dan dilepas ke perhitungan clean_window_count setelah jendela selesai.",
       });
       ctxWrap.appendChild(ovBadge);
       addedCtx += 1;
     }
     if (addedCtx === 0) {
       const cleanBadge = document.createElement("span");
-      cleanBadge.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700";
-      cleanBadge.textContent = "CLEAN WINDOW · ANTI-POISONING PASSED ⓘ";
+      cleanBadge.className = "ueba-tip-trigger mono text-[10.5px] px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 cursor-help";
+      cleanBadge.textContent = "Lolos Sanitization Gate";
       setTipAttributes(cleanBadge, {
         cat: "Konteks Analitik",
         title: "Lolos Sanitization Gate & Volume Normal",
-        body: "Jumlah event memadai (> ambang rasio rendah), tidak ada kebocoran kredensial sensitif, dan jendela ini aman digunakan untuk pembaruan baseline.",
+        body: "Jendela ini bersih dan aman digunakan untuk pembaruan baseline.",
       });
       ctxWrap.appendChild(cleanBadge);
     }
@@ -3534,9 +3621,10 @@ function populateFlyout(item) {
   const aiText = document.getElementById("insp-ai-text");
   if (aiBox && aiText) {
     if (item.ai_explanation_text && String(item.ai_explanation_text).trim()) {
-      aiText.textContent = item.ai_explanation_text;
+      aiText.innerHTML = renderAiInvestigationHtml(item.ai_explanation_text);
       aiBox.classList.remove("hidden");
     } else {
+      aiText.innerHTML = "";
       aiBox.classList.add("hidden");
     }
   }
