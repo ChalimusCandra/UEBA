@@ -2584,18 +2584,18 @@ UEBA_HOST_ROLE="endpoint"
   <!-- FLYOUT: DETAIL EVALUASI FORENSIK -->
   <div id="flyout-backdrop" class="flyout-backdrop fixed inset-0 z-40 hidden"></div>
   <aside id="flyout" class="flyout fixed top-0 right-0 bottom-0 z-50 flex flex-col">
-    <div class="px-4 sm:px-7 pt-5 sm:pt-6 pb-4 sm:pb-5 border-b border-slate-200 flex items-start justify-between gap-3 sm:gap-4">
-      <div class="min-w-0">
-        <div class="text-base sm:text-lg font-bold text-slate-900">Detail Evaluasi Forensik</div>
-        <div id="insp-meta" class="text-xs text-slate-500 mono mt-1 break-all">--</div>
+    <div class="px-4 sm:px-6 pt-4 pb-3.5 border-b border-slate-200 flex items-start justify-between gap-3">
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="text-base font-bold text-slate-900 tracking-tight">Detail Evaluasi Forensik</div>
+          <span id="insp-badge" class="sev sev-normal">--</span>
+        </div>
+        <div id="insp-meta" class="text-[11.5px] text-slate-500 mono mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">--</div>
       </div>
-      <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
-        <span id="insp-badge" class="sev sev-normal">--</span>
-        <button id="btn-close-flyout" class="w-9 h-9 rounded-xl hover:bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer" title="Tutup">✕</button>
-      </div>
+      <button id="btn-close-flyout" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0 flex items-center justify-center" title="Tutup">✕</button>
     </div>
 
-    <div class="px-4 sm:px-7 border-b border-slate-200 flex items-center justify-between gap-2">
+    <div class="px-4 sm:px-6 border-b border-slate-200 flex items-center justify-between gap-2">
       <div class="flex">
         <button id="flyout-tab-table" class="tab active">Ringkasan</button>
         <button id="flyout-tab-json" class="tab">JSON Mentah</button>
@@ -2603,47 +2603,54 @@ UEBA_HOST_ROLE="endpoint"
       <button id="btn-copy-json" class="btn btn-sm shrink-0">Salin JSON</button>
     </div>
 
-    <div class="flex-1 overflow-y-auto p-4 sm:p-7">
-      <div id="flyout-pane-table" class="space-y-5 sm:space-y-6">
-        <div class="grid grid-cols-3 gap-2.5 sm:gap-4 text-center">
-          <div class="rounded-xl p-2.5 sm:p-4 bg-slate-50 border border-slate-200">
-            <div id="insp-ens" class="text-lg sm:text-2xl font-bold text-blue-600 tnum">--</div>
-            <div class="text-[11px] sm:text-xs text-slate-500 mt-1">Ensemble</div>
+    <div class="flex-1 overflow-y-auto p-4 sm:p-6">
+      <div id="flyout-pane-table" class="space-y-4">
+        <!-- Compact Risk Score Strip -->
+        <div class="grid grid-cols-3 divide-x divide-slate-200 rounded-lg border border-slate-200 bg-slate-50/80 overflow-hidden">
+          <div class="px-3.5 py-2.5">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Skor Akhir</div>
+            <div id="insp-ens" class="text-xl sm:text-2xl font-bold text-slate-900 tnum leading-tight mt-0.5">--</div>
+            <div id="insp-score-mode" class="text-[10.5px] text-slate-500 truncate">Ensemble</div>
           </div>
-          <div class="rounded-xl p-2.5 sm:p-4 bg-slate-50 border border-slate-200">
-            <div id="insp-if" class="text-lg sm:text-2xl font-bold text-emerald-600 tnum">--</div>
-            <div class="text-[11px] sm:text-xs text-slate-500 mt-1">Isolation Forest</div>
+          <div class="px-3.5 py-2.5">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Isolation Forest</div>
+            <div id="insp-if" class="text-lg sm:text-xl font-semibold text-slate-700 tnum leading-tight mt-1">--</div>
+            <div class="text-[10.5px] text-slate-400">Anomali</div>
           </div>
-          <div class="rounded-xl p-2.5 sm:p-4 bg-slate-50 border border-slate-200">
-            <div id="insp-xgb" class="text-lg sm:text-2xl font-bold text-amber-600 tnum">--</div>
-            <div class="text-[11px] sm:text-xs text-slate-500 mt-1">XGBoost</div>
+          <div class="px-3.5 py-2.5">
+            <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">XGBoost</div>
+            <div id="insp-xgb" class="text-lg sm:text-xl font-semibold text-slate-700 tnum leading-tight mt-1">--</div>
+            <div class="text-[10.5px] text-slate-400">Klasifikasi</div>
           </div>
         </div>
 
-        <div>
-          <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            <span>Sumber Deteksi &amp; Aturan Wazuh</span>
-            <button type="button" class="ueba-tip-trigger inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 border border-slate-300 text-[10px] font-bold text-slate-500 hover:text-blue-700 hover:border-blue-300" data-tip-cat="Panduan Panel" data-tip-title="Sumber Deteksi & Aturan Wazuh" data-tip-body="Menampilkan jalur keputusan mesin skor UEBA (Profiling / Cold-Start / Ensemble) beserta kode rule Wazuh atau kunci auditd yang memicu pengamatan. Arahkan kursor ke tiap label untuk arti detailnya.">i</button>
+        <!-- Structured Detection Metadata Table -->
+        <dl class="rounded-lg border border-slate-200 divide-y divide-slate-200 text-xs overflow-hidden">
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-3 px-3.5 py-2.5 items-start">
+            <dt class="sm:col-span-4 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 pt-0.5">Sumber Deteksi</dt>
+            <dd id="insp-source" class="sm:col-span-8 mono text-xs font-semibold text-slate-800 break-words">--</dd>
           </div>
-          <div id="insp-source" class="mono text-[13.5px] font-semibold text-blue-700">--</div>
-          <div id="insp-rules" class="flex flex-wrap gap-2 mt-2.5"></div>
-        </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-3 px-3.5 py-2.5 items-start">
+            <dt class="sm:col-span-4 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 pt-0.5">Aturan Wazuh</dt>
+            <dd id="insp-rules" class="sm:col-span-8 flex flex-wrap gap-1.5"></dd>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-3 px-3.5 py-2.5 items-start">
+            <dt class="sm:col-span-4 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 pt-0.5">MITRE ATT&amp;CK</dt>
+            <dd id="insp-mitre" class="sm:col-span-8 flex flex-wrap gap-1.5"></dd>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-1 sm:gap-3 px-3.5 py-2.5 items-start">
+            <dt class="sm:col-span-4 text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 pt-0.5">Status &amp; Konteks</dt>
+            <dd id="insp-context-flags" class="sm:col-span-8 flex flex-wrap gap-1.5"></dd>
+          </div>
+        </dl>
 
-        <div>
-          <div class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            <span>MITRE ATT&amp;CK &amp; Konteks Analitik</span>
-            <button type="button" class="ueba-tip-trigger inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-100 border border-slate-300 text-[10px] font-bold text-slate-500 hover:text-blue-700 hover:border-blue-300" data-tip-cat="Panduan Panel" data-tip-title="MITRE ATT&CK & Konteks Analitik" data-tip-body="Pemetaan teknik serangan berbasis bukti perintah/rule (MITRE ATT&CK) serta flag pengaman analitik (rasio volume rendah, sensor kredensial, dan status karantina baseline). Arahkan kursor ke tiap lencana untuk penjelasannya.">i</button>
+        <!-- Clean Structured Automated Summary -->
+        <div id="insp-ai-box" class="hidden rounded-lg border border-slate-200 border-l-[3px] border-l-blue-600 bg-white overflow-hidden">
+          <div class="px-3.5 py-2 bg-slate-50/70 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-700">Ringkasan Investigasi Otomatis</div>
+            <span class="mono text-[10px] text-slate-500">Read-Only &middot; Bukti Terfilter</span>
           </div>
-          <div id="insp-mitre" class="flex flex-wrap gap-2"></div>
-          <div id="insp-context-flags" class="flex flex-wrap gap-2 mt-2.5"></div>
-        </div>
-
-        <div id="insp-ai-box" class="hidden p-4 rounded-xl bg-blue-50 border border-blue-200 space-y-1.5">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="text-xs font-semibold text-blue-800">Investigator Forensik (Read-Only AI · gpt-4o-mini)</div>
-            <span class="mono text-[10.5px] px-2 py-0.5 rounded-full bg-white border border-blue-200 text-blue-700">Prompt-Injection Guarded</span>
-          </div>
-          <div id="insp-ai-text" class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed"></div>
+          <div id="insp-ai-text" class="px-3.5 py-3 text-xs text-slate-700 space-y-2.5 leading-relaxed"></div>
         </div>
 
         <div id="insp-playbook-box" class="hidden p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
@@ -3285,6 +3292,6 @@ UEBA_HOST_ROLE="endpoint"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=4.5.1-dash-search-results"></script>
+  <script src="./app.js?v=4.5.2-flyout-soc-polish"></script>
 </body>
 </html>
