@@ -339,7 +339,7 @@ const WIN_V3_PRESETS = {
   scen_b: {
     user_id: "sim_win_u02",
     profile_baseline: "General_Staff",
-    cmdline: "EID 4663 Object Access Denied C:\\UEBA-Lab\\Restricted\\payroll_master.csv | tar.exe -a -cf C:\\Temp\\report_archive_q4.zip C:\\UEBA-Lab\\Shared\\Reports",
+    cmdline: "EID 4663 Object Access Denied C:\\UEBA-Lab\\Restricted\\payroll_records.csv | tar.exe -a -cf C:\\Temp\\report_archive_q4.zip C:\\UEBA-Lab\\Shared\\Reports",
     rules: ["60109", "92039"],
     features: {
       total_events: 21, logon_count: 1, privileged_logon_count: 0, failed_logon_count: 0,
@@ -2198,14 +2198,100 @@ function getActiveSimConfig() {
   return SCHEMA_SIM_CONFIG[getActiveSimSchemaKey()];
 }
 
+function parseSimFloat(raw, fallback = 0) {
+  if (raw === null || raw === undefined) return fallback;
+  const norm = String(raw).trim().replace(",", ".");
+  if (!norm) return fallback;
+  const num = parseFloat(norm);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+const SIM_18F_TIER_GROUPS = {
+  linux_18f: [
+    {
+      title: "Tier 1 · High-Impact (Dampak Keamanan · 9 Fitur)",
+      badgeCls: "bg-red-50 border-red-200 text-red-700",
+      cardCls: "border-red-200/70 bg-red-50/20",
+      keys: [
+        "failed_auth_count", "sudo_exec_count", "admin_cmd_ratio",
+        "sensitive_file_access_count", "shell_recon_count", "archive_transfer_count",
+        "unseen_source_ip_count", "persistence_or_account_mod_count", "exec_from_temp_or_obfuscated_count",
+      ],
+    },
+    {
+      title: "Tier 2 · Contextual & Novelty (Konteks Waktu & Kebaruan · 7 Fitur)",
+      badgeCls: "bg-blue-50 border-blue-200 text-blue-700",
+      cardCls: "border-blue-200/70 bg-blue-50/20",
+      keys: [
+        "total_events", "off_hours_events", "is_weekend", "avg_hour",
+        "ssh_logon_count", "unique_targets", "unseen_command_count",
+      ],
+    },
+    {
+      title: "Tier 3 · Routine (Aktivitas Rutin · 2 Fitur)",
+      badgeCls: "bg-slate-100 border-slate-200 text-slate-600",
+      cardCls: "border-slate-200 bg-slate-50/40",
+      keys: ["unique_commands", "command_diversity"],
+    },
+  ],
+  windows_v3_18f: [
+    {
+      title: "Tier 1 · High-Impact (Dampak Keamanan · 9 Fitur)",
+      badgeCls: "bg-red-50 border-red-200 text-red-700",
+      cardCls: "border-red-200/70 bg-red-50/20",
+      keys: [
+        "failed_logon_count", "privileged_logon_count", "admin_cmd_ratio",
+        "object_access_denied_count", "recon_or_admin_cmd_count", "archive_or_nonbrowser_net_count",
+        "remote_or_explicit_logon_count", "persistence_or_account_mod_count", "encoded_or_lolbin_count",
+      ],
+    },
+    {
+      title: "Tier 2 · Contextual & Novelty (Konteks Waktu & Kebaruan · 7 Fitur)",
+      badgeCls: "bg-blue-50 border-blue-200 text-blue-700",
+      cardCls: "border-blue-200/70 bg-blue-50/20",
+      keys: [
+        "total_events", "off_hours_events", "is_weekend", "avg_hour",
+        "logon_count", "unique_targets", "unseen_process_count",
+      ],
+    },
+    {
+      title: "Tier 3 · Routine (Aktivitas Rutin · 2 Fitur)",
+      badgeCls: "bg-slate-100 border-slate-200 text-slate-600",
+      cardCls: "border-slate-200 bg-slate-50/40",
+      keys: ["unique_processes", "process_diversity"],
+    },
+  ],
+};
+
+function syncSimEngineModeBadge() {
+  const el = document.getElementById("sim-engine-mode-badge");
+  if (!el) return;
+  const schemaKey = getActiveSimSchemaKey();
+  if (schemaKey === "windows_v25_16f") {
+    el.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold";
+    el.textContent = "Mode: Live ML 16F (Aktif)";
+    return;
+  }
+  const pipeKey = schemaKey === "linux_18f" ? "linux" : "windows_v3";
+  const v3Summary = (window.__lastHealthData && window.__lastHealthData.v3_pipelines) || {};
+  const isReady = Boolean(v3Summary[pipeKey] && v3Summary[pipeKey].ready);
+  if (isReady) {
+    el.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold";
+    el.textContent = "Mode: DUAL_18F_MATURE (Model Terlatih)";
+  } else {
+    el.className = "mono text-[11px] px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-semibold";
+    el.textContent = "Mode: Heuristik COLD_START (Sandbox Belum MATURE / Model 18F Belum Aktif)";
+  }
+}
+
 function recalculateSimulatorRatios() {
   const schemaKey = getActiveSimSchemaKey();
-  const tot = Math.max(1, parseFloat(document.getElementById("feat-total_events")?.value || "1"));
+  const tot = Math.max(1, parseSimFloat(document.getElementById("feat-total_events")?.value, 1));
 
   if (schemaKey === "windows_v25_16f") {
-    const uProc = Math.max(0, parseFloat(document.getElementById("feat-unique_processes")?.value || "0"));
-    const admAct = Math.max(0, parseFloat(document.getElementById("feat-admin_action_count")?.value || "0"));
-    const docAct = Math.max(0, parseFloat(document.getElementById("feat-doc_action_count")?.value || "0"));
+    const uProc = Math.max(0, parseSimFloat(document.getElementById("feat-unique_processes")?.value, 0));
+    const admAct = Math.max(0, parseSimFloat(document.getElementById("feat-admin_action_count")?.value, 0));
+    const docAct = Math.max(0, parseSimFloat(document.getElementById("feat-doc_action_count")?.value, 0));
 
     const elProc = document.getElementById("feat-process_diversity");
     const elAdm = document.getElementById("feat-admin_ratio");
@@ -2217,8 +2303,8 @@ function recalculateSimulatorRatios() {
   }
 
   if (schemaKey === "windows_v3_18f") {
-    const uProc = Math.max(0, parseFloat(document.getElementById("feat-unique_processes")?.value || "0"));
-    const reconCmd = Math.max(0, parseFloat(document.getElementById("feat-recon_or_admin_cmd_count")?.value || "0"));
+    const uProc = Math.max(0, parseSimFloat(document.getElementById("feat-unique_processes")?.value, 0));
+    const reconCmd = Math.max(0, parseSimFloat(document.getElementById("feat-recon_or_admin_cmd_count")?.value, 0));
 
     const elProc = document.getElementById("feat-process_diversity");
     const elAdm = document.getElementById("feat-admin_cmd_ratio");
@@ -2228,9 +2314,9 @@ function recalculateSimulatorRatios() {
   }
 
   // linux_18f
-  const uCmd = Math.max(0, parseFloat(document.getElementById("feat-unique_commands")?.value || "0"));
-  const sudoCnt = Math.max(0, parseFloat(document.getElementById("feat-sudo_exec_count")?.value || "0"));
-  const reconCnt = Math.max(0, parseFloat(document.getElementById("feat-shell_recon_count")?.value || "0"));
+  const uCmd = Math.max(0, parseSimFloat(document.getElementById("feat-unique_commands")?.value, 0));
+  const sudoCnt = Math.max(0, parseSimFloat(document.getElementById("feat-sudo_exec_count")?.value, 0));
+  const reconCnt = Math.max(0, parseSimFloat(document.getElementById("feat-shell_recon_count")?.value, 0));
 
   const elCmdDiv = document.getElementById("feat-command_diversity");
   const elAdm = document.getElementById("feat-admin_cmd_ratio");
@@ -2338,7 +2424,7 @@ function synthesizeCommandLineFromFeatures() {
       rules.push("67027", "92036");
     }
     if (objDenied >= 1) {
-      cmds.push("EID 4663 Object Access Denied C:\\UEBA-Lab\\Restricted\\payroll_master.csv");
+      cmds.push("EID 4663 Object Access Denied C:\\UEBA-Lab\\Restricted\\payroll_records.csv");
       rules.push("60109");
     }
     if (lolbin >= 1) {
@@ -2429,21 +2515,55 @@ function renderSimulatorSchemaGrid(loadDefaultPreset = true) {
 
   const benignBtn = document.querySelector('.preset-btn[data-preset="benign_drift"]');
   if (benignBtn) {
-    benignBtn.textContent = getActiveSimSchemaKey() === "windows_v25_16f" ? "Opsi 1 · Benign Guard" : "Skenario C-Benign";
+    benignBtn.textContent = getActiveSimSchemaKey() === "windows_v25_16f" ? "Opsi 1 · Benign Guard" : "Drift Jam Kerja (C-Benign)";
   }
+  const normalBtn = document.querySelector('.preset-btn[data-preset="normal"]');
+  if (normalBtn) {
+    normalBtn.textContent = getActiveSimSchemaKey() === "linux_18f" ? "Normal · Dev" : "Normal · Staf";
+  }
+  const sandboxCopyEl = document.getElementById("sim-sandbox-copy");
+  if (sandboxCopyEl) {
+    const osLabelTxt = cfg.osType === "linux" ? "Linux 18F (akun virtual sim_lin_*)" : `Windows (${cfg.featureSchema})`;
+    sandboxCopyEl.innerHTML = `<strong class="text-slate-800">Sandbox Terisolasi (${escapeHtml(osLabelTxt)}):</strong> Disimpan dengan label internal <span class="mono text-blue-700 font-semibold">WIN-SIM-VM01</span> agar tidak mencemari data panen <span class="mono">LIN-AZURE-01</span> maupun <span class="mono">WIN-NEW-03</span>.`;
+  }
+  syncSimEngineModeBadge();
 
-  grid.innerHTML = "";
-  cfg.meta.forEach(f => {
+  const makeFeatInput = f => {
     const wrap = document.createElement("label");
-    wrap.className = "block";
+    wrap.className = "block min-w-0";
     const roAttr = f.readonly ? 'readonly tabindex="-1"' : "";
     const roCls = f.readonly ? "bg-slate-100 text-blue-700 cursor-not-allowed border-dashed border-slate-300" : "";
     wrap.innerHTML = `
-      <span class="panel-sub mono block truncate" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</span>
-      <input type="number" step="${escapeHtml(f.step)}" id="feat-${escapeHtml(f.key)}" value="${escapeHtml(f.def)}" ${roAttr} class="field w-full mt-1.5 mono ${roCls}" />
+      <span class="panel-sub mono block truncate text-[11px]" title="${escapeHtml(f.label)}">${escapeHtml(f.label)}</span>
+      <input type="number" inputmode="decimal" step="${escapeHtml(f.step)}" id="feat-${escapeHtml(f.key)}" value="${escapeHtml(f.def)}" ${roAttr} class="field w-full mt-1 mono text-xs ${roCls}" />
     `;
-    grid.appendChild(wrap);
-  });
+    return wrap;
+  };
+
+  grid.innerHTML = "";
+  const tierGroups = SIM_18F_TIER_GROUPS[getActiveSimSchemaKey()];
+  if (tierGroups) {
+    const metaByKey = Object.fromEntries(cfg.meta.map(f => [f.key, f]));
+    tierGroups.forEach(group => {
+      const box = document.createElement("div");
+      box.className = `rounded-xl border p-3.5 space-y-3 ${group.cardCls}`;
+      const hdr = document.createElement("div");
+      hdr.innerHTML = `<span class="inline-block text-[10.5px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded border ${group.badgeCls}">${escapeHtml(group.title)}</span>`;
+      box.appendChild(hdr);
+      const subGrid = document.createElement("div");
+      subGrid.className = "grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3";
+      group.keys.forEach(k => {
+        if (metaByKey[k]) subGrid.appendChild(makeFeatInput(metaByKey[k]));
+      });
+      box.appendChild(subGrid);
+      grid.appendChild(box);
+    });
+  } else {
+    const flatGrid = document.createElement("div");
+    flatGrid.className = "grid grid-cols-2 md:grid-cols-4 gap-3.5";
+    cfg.meta.forEach(f => flatGrid.appendChild(makeFeatInput(f)));
+    grid.appendChild(flatGrid);
+  }
 
   cfg.ratioInputs.forEach(k => {
     document.getElementById(`feat-${k}`)?.addEventListener("input", recalculateSimulatorRatios);
@@ -2667,6 +2787,8 @@ async function fetchHealth() {
   try {
     const res = await fetch(`${API_BASE}/health`);
     const data = await res.json();
+    window.__lastHealthData = data;
+    syncSimEngineModeBadge();
     if (apiText) apiText.textContent = `API · ${data.version || "v3.0"} (${data.status || "ok"})`;
     if (apiDot) apiDot.style.background = "#10b981";
 
@@ -4242,15 +4364,16 @@ async function testTelegramIntegration() {
 }
 
 function describeActiveGateRule(sIF, sXGB, sEns, src, ensObj = {}) {
-  if (src.startsWith("COLD_START_GUARD") || src.startsWith("PROFILING_BASELINE_INGESTION")) {
+  const srcUp = String(src || "").toUpperCase();
+  if (srcUp.includes("COLD_START") || srcUp.includes("PROFILING")) {
     const hiCols = (ensObj.high_impact_features_triggered || []).join(", ") || "tidak ada deviasi High-Impact";
-    const isGuard = src.startsWith("COLD_START_GUARD");
+    const isGuard = srcUp.includes("COLD_START");
     return {
       title: isGuard
-        ? `Cold-Start Guard Aktif — Rule + MITRE 18F Profiling (${src})`
+        ? `Cold-Start Guard Aktif — Rule + MITRE 18F (${src})`
         : `Cold-Start Profiling Ingestion — Aman < 65.0 (${src})`,
       formula: isGuard
-        ? `Skor deterministik ${sEns.toFixed(2)} (Profil belum MATURE · Pemicu High-Impact: ${hiCols})`
+        ? `Skor proxy heuristik ${sEns.toFixed(2)} (Model ML 18F belum aktif · bukan rumus 0.65×IF+0.35×XGB · Pemicu High-Impact: ${hiCols})`
         : `Skor wajar ${sEns.toFixed(2)} (Baseline PROFILING · High-Impact: ${hiCols} · Dihitung sebagai clean window bila tidak dikarantina)`
     };
   }
@@ -4303,8 +4426,8 @@ async function submitSimulatorPayload() {
     recalculateSimulatorRatios();
     const features = {};
     cfg.meta.forEach(f => {
-      const val = parseFloat(document.getElementById(`feat-${f.key}`)?.value || "0");
-      features[f.key] = isNaN(val) ? 0 : val;
+      const val = parseSimFloat(document.getElementById(`feat-${f.key}`)?.value, 0);
+      features[f.key] = val;
     });
 
     // Fallback Auto-Synthesizer jika kolom command line dikosongkan
