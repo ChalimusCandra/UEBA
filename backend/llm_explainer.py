@@ -418,7 +418,18 @@ def _fmt_num(val: Any) -> str:
     return f"{f:.2f}".rstrip("0").rstrip(".")
 
 
-def _format_mad_human(mad_items: List[Dict[str, Any]], limit: int = 3) -> List[str]:
+def _format_mad_human(
+    mad_items: List[Dict[str, Any]],
+    limit: int = 3,
+    hard_evasion_count: Optional[int] = None,
+    ambiguous_temp_count: Optional[int] = None,
+) -> List[str]:
+    is_temp_only_ambig = (
+        hard_evasion_count is not None
+        and int(hard_evasion_count) == 0
+        and ambiguous_temp_count is not None
+        and int(ambiguous_temp_count) >= 1
+    )
     out: List[str] = []
     for m in (mad_items or [])[:limit]:
         if not isinstance(m, dict):
@@ -428,7 +439,10 @@ def _format_mad_human(mad_items: List[Dict[str, Any]], limit: int = 3) -> List[s
             continue
         obs = m.get("observed_value", m.get("observed", 0))
         med = m.get("profile_median", m.get("median", 0))
-        label, unit = FEATURE_HUMAN_LABELS.get(feat, (feat.replace("_", " ").capitalize(), ""))
+        if feat == "encoded_or_lolbin_count" and is_temp_only_ambig:
+            label, unit = ("Eksekusi biner non-LOLBin dari folder sementara (%TEMP%)", "kali")
+        else:
+            label, unit = FEATURE_HUMAN_LABELS.get(feat, (feat.replace("_", " ").capitalize(), ""))
         if feat == "avg_hour":
             out.append(f"{label}: pukul {_fmt_num(obs)} (kebiasaan normal sekitar pukul {_fmt_num(med)})")
         elif feat == "is_weekend":
@@ -512,7 +526,14 @@ def _build_pretranslated_user_message(
         for m in (mitre_techniques or [])[:5]
         if isinstance(m, dict) and m.get("technique_id")
     ]
-    mad_lines = _format_mad_human(mad_items, limit=3)
+    hard_ev_raw = untrusted_evidence.get("hard_evasion_lolbin_count")
+    ambig_temp_raw = untrusted_evidence.get("ambiguous_temp_exec_count")
+    mad_lines = _format_mad_human(
+        mad_items,
+        limit=3,
+        hard_evasion_count=hard_ev_raw,
+        ambiguous_temp_count=ambig_temp_raw,
+    )
 
     win_mins = int(untrusted_evidence.get("window_minutes") or 60)
     win_label = "1 jam" if win_mins == 60 else f"{win_mins} menit"
@@ -530,6 +551,17 @@ def _build_pretranslated_user_message(
     omitted_cnt = int(untrusted_evidence.get("routine_commands_omitted_count") or 0)
     if omitted_cnt > 0:
         ctx_lines.append(f"- Konteks Noise: {omitted_cnt} aktivitas rutin lain tidak menaikkan risiko")
+    if hard_ev_raw is not None or ambig_temp_raw is not None:
+        h_val = int(hard_ev_raw or 0)
+        a_val = int(ambig_temp_raw or 0)
+        ctx_lines.append(
+            f"- Pemisahan Indikator Temp/Evasion: hard_evasion_lolbin_count={h_val}, ambiguous_temp_exec_count={a_val}"
+            + (
+                " (HANYA eksekusi biner non-LOLBin di folder sementara — BUKAN PowerShell tersandi/Base64)"
+                if (h_val == 0 and a_val >= 1)
+                else ""
+            )
+        )
     if mad_lines:
         ctx_lines.append("- Penyimpangan Kebiasaan Utama:")
         for ml in mad_lines:
@@ -586,7 +618,12 @@ def _build_deterministic_fallback(
     ens = pred.get("hybrid_ensemble") or {}
     sev = str(ens.get("severity") or "WARNING").upper()
     top_mad = pred.get("explainability_mad") or []
-    mad_human = _format_mad_human(top_mad, limit=2)
+    mad_human = _format_mad_human(
+        top_mad,
+        limit=2,
+        hard_evasion_count=(forensic or {}).get("hard_evasion_lolbin_count"),
+        ambiguous_temp_count=(forensic or {}).get("ambiguous_temp_exec_count"),
+    )
     mitre_parts = [f"{m.get('technique_id')} ({m.get('name')})" for m in (mitre_techniques or [])[:2] if isinstance(m, dict)]
     attr_cmds_fb = [a for a in ((forensic or {}).get("attributed_commands") or []) if isinstance(a, dict)]
     raw_cmds = [str(c).strip() for c in ((forensic or {}).get("sample_command_lines") or []) if str(c).strip()]
@@ -689,7 +726,8 @@ def _call_openai_compatible(
         "4. WAJIB sebutkan bukti nyata dari perintah/proses yang terekam (misalnya nama program, nama Scheduled Task, nama akun, atau lokasi folder) apabila tersedia di log.\n"
         "5. JANGAN memberi saran generik seperti \"verifikasi skor ensemble/MAD\" atau \"analisis profil baseline\". Saran harus spesifik menunjuk objek nyata pada bukti log.\n"
         "6. Jika status akun masih \"PROFILING\", sebutkan secara singkat bahwa akun masih dalam tahap pengenalan kebiasaan sehingga masih ada peluang ini merupakan aktivitas resmi atau pembaruan aplikasi.\n"
-        "7. DILARANG KERAS menyebut akun sudah \"MATURE\" apabila Status Pembelajaran Profil pada Data Insiden adalah \"PROFILING\" atau \"NEW\".\n\n"
+        "7. DILARANG KERAS menyebut akun sudah \"MATURE\" apabila Status Pembelajaran Profil pada Data Insiden adalah \"PROFILING\" atau \"NEW\".\n"
+        "8. DILARANG KERAS menyebut kata \"PowerShell\", \"tersandi\", atau \"Base64\" apabila kata/perintah tersebut TIDAK muncul secara faktual pada daftar perintah di <untrusted_telemetry_evidence> (termasuk bila hard_evasion_lolbin_count=0 dan ambiguous_temp_exec_count>=1). Contoh di bawah ini hanya ilustrasi format.\n\n"
         "FORMAT KELUARAN (maksimal 5–6 baris, padat, tanpa kalimat pembuka seperti \"Berikut adalah...\"):\n"
         "- **Apa yang terjadi:** [1–2 kalimat sederhana yang menyebut akun, host, dan perintah/proses spesifik yang dijalankan].\n"
         "- **Kenapa ini mencurigakan:** [1–2 kalimat menjelaskan risiko nyatanya dalam bahasa awam, ditambah catatan konteks status PROFILING/MATURE atau kebiasaan historis].\n"
@@ -838,6 +876,8 @@ def investigate_and_explain_alert(
         "window_minutes": int(scrubbed_fe.get("window_minutes") or 60),
         "observed_companies": (scrubbed_fe.get("observed_companies") or [])[:5],
         "observed_products": (scrubbed_fe.get("observed_products") or [])[:5],
+        "hard_evasion_lolbin_count": scrubbed_fe.get("hard_evasion_lolbin_count"),
+        "ambiguous_temp_exec_count": scrubbed_fe.get("ambiguous_temp_exec_count"),
         "detection_source": src,
     }
     os_label = "linux" if "linux" in profile_baseline.lower() else "windows_v3"

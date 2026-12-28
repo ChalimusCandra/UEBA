@@ -4353,6 +4353,65 @@ def run_dynamic_generalization_checks(engine: UEBAInferenceEngine) -> List[Tuple
         f"2t=({mt03_2t['hybrid_ensemble']['combined_risk_score']},{mt03_2t['hybrid_ensemble']['severity']}) exfil=({mt03_3t['hybrid_ensemble']['combined_risk_score']},{mt03_3t['hybrid_ensemble']['severity']})",
     ))
 
+    # MT-04: Pola Alert #448 (exebox-escape gdrive.exe %TEMP% ambigu + anti-halusinasi LLM "PowerShell tersandi")
+    from backend.llm_explainer import (
+        _build_deterministic_fallback as _llm_det_fb,
+        _build_pretranslated_user_message as _llm_pre_msg,
+        _format_mad_human as _llm_fmt_mad,
+    )
+
+    f448 = dict(base_mt_feats, recon_or_admin_cmd_count=0, admin_cmd_ratio=0.0, encoded_or_lolbin_count=2, off_hours_events=25, total_events=25)
+    fe448 = {
+        "sample_command_lines": [r"C:\Users\ANDRA\AppData\Local\Temp\exebox-escape-xyz\exeboxtools\gdrive.exe readonly export 1abc out.md"],
+        "triggered_wazuh_rules": ["67027"],
+        "observed_processes": ["gdrive.exe"],
+        "observed_original_filenames": ["gdrive.exe"],
+        "hard_evasion_lolbin_count": 0,
+        "ambiguous_temp_exec_count": 2,
+    }
+    res448 = engine.evaluate_windows_v3_profiling(
+        features_dict=f448, profile_baseline="Privileged_Staff", mitre_techniques=[], forensic_evidence=fe448,
+    )
+    mad448 = [{"feature": "encoded_or_lolbin_count", "observed_value": 2.0, "profile_median": 0.0, "robust_z_score": 20.0}]
+    mad448_txt = " ".join(_llm_fmt_mad(mad448, limit=3, hard_evasion_count=0, ambiguous_temp_count=2)).lower()
+    pre448_txt = _llm_pre_msg(
+        agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff",
+        os_label="windows_v3", window_start="2026-12-28T22:00:00+08:00", sev="NOTICE",
+        mitre_techniques=[], mad_items=mad448,
+        context={"entity_profile": {"baseline_status": "MATURE", "clean_window_count": 62}},
+        untrusted_evidence={
+            "sample_command_lines": fe448["sample_command_lines"],
+            "hard_evasion_lolbin_count": 0,
+            "ambiguous_temp_exec_count": 2,
+            "detection_source": "COLD_START_GUARD (windows_v3 Rule + MITRE Profiling)",
+        },
+    ).lower()
+    fb448_txt = _llm_det_fb(
+        agent_id="WIN-NEW-04", user_id="andra", profile_baseline="Privileged_Staff",
+        pred={"hybrid_ensemble": {"combined_risk_score": 68.0, "severity": "NOTICE", "detection_source": "COLD_START_GUARD"}, "explainability_mad": mad448},
+        mitre_techniques=[], forensic=fe448,
+        context={"entity_profile": {"baseline_status": "MATURE", "clean_window_count": 62}},
+        playbook={}, note_tag="test",
+    ).lower()
+    mt04_ok = (
+        65.0 <= res448["hybrid_ensemble"]["combined_risk_score"] <= 74.0
+        and res448["hybrid_ensemble"]["severity"] == "NOTICE"
+        and "folder sementara" in mad448_txt
+        and "tersandi" not in mad448_txt
+        and "lolbin" not in mad448_txt.replace("non-lolbin", "")
+        and "ambiguous_temp_exec_count=2" in pre448_txt
+        and "bukan powershell tersandi/base64" in pre448_txt
+        and "tersandi" not in fb448_txt
+        and "base64" not in fb448_txt
+        and "powershell" not in fb448_txt
+        and "model ml belum aktif" in fb448_txt
+    )
+    checks.append((
+        "MT-04_alert448_temp_ai_agent_no_llm_hallucination",
+        mt04_ok,
+        f"score=({res448['hybrid_ensemble']['combined_risk_score']},{res448['hybrid_ensemble']['severity']}) mad_ok={'folder sementara' in mad448_txt} fb_clean={'tersandi' not in fb448_txt and 'powershell' not in fb448_txt}",
+    ))
+
     return checks
 
 
