@@ -134,6 +134,29 @@ class UEBARulesRegistry:
                 "enable_drift_detected_state": bool(raw.get("enable_drift_detected_state", True)),
             }
 
+    def get_mitre_escalation_policy(self) -> Dict[str, Any]:
+        self.ensure_loaded()
+        with self._lock:
+            raw = self._data.get("mitre_escalation_policy") or {}
+            return {
+                "high_severity_tactics": [
+                    str(x).strip() for x in raw.get("high_severity_tactics", [
+                        "Credential Access", "Persistence", "Privilege Escalation",
+                        "Defense Evasion", "Lateral Movement", "Exfiltration",
+                        "Impact", "Initial Access",
+                    ]) if str(x).strip()
+                ],
+                "discovery_only_tactics": [
+                    str(x).strip() for x in raw.get("discovery_only_tactics", ["Discovery"])
+                    if str(x).strip()
+                ],
+                "single_discovery_score_floor": float(raw.get("single_discovery_score_floor", 68.5)),
+                "single_discovery_score_cap": float(raw.get("single_discovery_score_cap", 78.4)),
+                "single_high_severity_score_floor": float(raw.get("single_high_severity_score_floor", 79.5)),
+                "multi_tactic_warning_floor": float(raw.get("multi_tactic_warning_floor", 85.0)),
+                "multi_tactic_critical_floor": float(raw.get("multi_tactic_critical_floor", 91.5)),
+            }
+
     def get_os_feature_tiers(self, os_type: str = "windows") -> Dict[str, Any]:
         self.ensure_loaded()
         norm = str(os_type or "windows").strip().lower()

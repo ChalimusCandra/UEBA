@@ -445,12 +445,19 @@ def _format_mad_human(mad_items: List[Dict[str, Any]], limit: int = 3) -> List[s
     return out
 
 
-def _format_baseline_status_human(ent: Dict[str, Any]) -> str:
+def _format_baseline_status_human(ent: Dict[str, Any], detection_source: str = "") -> str:
     status_val = str((ent or {}).get("baseline_status") or "PROFILING").upper()
     clean_cnt = int((ent or {}).get("clean_window_count") or 0)
     quar_cnt = int((ent or {}).get("quarantined_window_count") or 0)
     obs_days = int((ent or {}).get("observation_days") or 0)
     day_note = f" dalam {obs_days} hari" if obs_days > 0 else ""
+    is_cold_start_src = "COLD_START" in str(detection_source or "").upper()
+    if status_val == "MATURE" and is_cold_start_src:
+        return (
+            f"COLD_START_GUARD ({clean_cnt} jendela bersih{day_note} — data bersih akun sudah mencukupi, "
+            "TETAPI evaluasi ini masih memakai aturan heuristik awal karena model ML belum aktif; "
+            "JANGAN menyebut penyimpangan ini berasal dari model ML yang sudah stabil)"
+        )
     if status_val == "MATURE":
         return (
             f"MATURE ({clean_cnt} jendela bersih{day_note} — profil kebiasaan akun sudah stabil; "
@@ -514,7 +521,7 @@ def _build_pretranslated_user_message(
         f"- Akun & Perangkat: {user_id} (peran: {profile_baseline}) di {agent_id} (OS: {os_label})",
         f"- Durasi Jendela Evaluasi: {win_label} (mulai {window_start})",
         f"- Tingkat Peringatan: {sev}",
-        f"- Status Pembelajaran Profil: {_format_baseline_status_human(ent)}",
+        f"- Status Pembelajaran Profil: {_format_baseline_status_human(ent, detection_source=str(untrusted_evidence.get('detection_source') or ''))}",
         f"- Pola Terdeteksi: {', '.join(mitre_lines) if mitre_lines else 'Tidak ada teknik spesifik (anomali perilaku)'}",
     ]
     chain_sum = str(untrusted_evidence.get("chain_summary") or "").strip()
@@ -593,6 +600,7 @@ def _build_deterministic_fallback(
 
     ent = context.get("entity_profile") or {}
     status_val = str(ent.get("baseline_status") or "PROFILING").upper()
+    det_src_fb = str((pred.get("hybrid_ensemble") or {}).get("detection_source") or "").upper()
     cross_txt = _format_cross_agent_human(context.get("cross_agent_elevated") or [])
 
     if primary_cmd:
@@ -611,7 +619,12 @@ def _build_deterministic_fallback(
         why_parts.append(f"Pola ini mengarah pada {', '.join(mitre_parts)}.")
     if mad_human:
         why_parts.append(f"Terlihat {'; '.join(mad_human)}.")
-    if status_val == "MATURE":
+    if status_val == "MATURE" and "COLD_START" in det_src_fb:
+        why_parts.append(
+            "Data bersih akun sudah mencukupi, namun evaluasi masih memakai aturan heuristik awal "
+            "(COLD_START_GUARD) karena model ML belum aktif, sehingga peluang alarm palsu dari aplikasi atau pembaruan resmi masih ada."
+        )
+    elif status_val == "MATURE":
         why_parts.append("Profil akun sudah MATURE sehingga penyimpangan ini jarang terjadi secara normal.")
     elif status_val == "DRIFT_DETECTED":
         why_parts.append("Profil akun sedang mengalami pergeseran pola (DRIFT_DETECTED) dan perlu ditinjau analis.")
@@ -825,6 +838,7 @@ def investigate_and_explain_alert(
         "window_minutes": int(scrubbed_fe.get("window_minutes") or 60),
         "observed_companies": (scrubbed_fe.get("observed_companies") or [])[:5],
         "observed_products": (scrubbed_fe.get("observed_products") or [])[:5],
+        "detection_source": src,
     }
     os_label = "linux" if "linux" in profile_baseline.lower() else "windows_v3"
     pretranslated_user_msg = _build_pretranslated_user_message(
