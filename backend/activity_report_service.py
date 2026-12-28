@@ -736,11 +736,11 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
     if is_single and single_info:
         id_card_html = f"""
   <div class="identity-card">
-    <div class="id-item"><span class="id-lbl">Akun Pengguna</span><span class="id-val">{html_lib.escape(str(single_info.get('user_id', '-')))}</span></div>
-    <div class="id-item"><span class="id-lbl">Host / Perangkat</span><span class="id-val">{html_lib.escape(str(single_info.get('agent_id', '-')))}</span></div>
+    <div class="id-item"><span class="id-lbl">Akun Pengguna</span><span class="id-val mono">{html_lib.escape(str(single_info.get('user_id', '-')))}</span></div>
+    <div class="id-item"><span class="id-lbl">Host / Perangkat</span><span class="id-val mono">{html_lib.escape(str(single_info.get('agent_id', '-')))}</span></div>
     <div class="id-item"><span class="id-lbl">Divisi / Peran</span><span class="id-val">{html_lib.escape(str(single_info.get('divisi_peran', '-')))}</span></div>
     <div class="id-item"><span class="id-lbl">Periode Laporan</span><span class="id-val nowrap">{period}</span></div>
-    <div class="id-item"><span class="id-lbl">Total Hari Aktif</span><span class="id-val">{int(ex.get('total_hari_aktif', 0))} hari</span></div>
+    <div class="id-item"><span class="id-lbl">Hari Aktif</span><span class="id-val tnum">{int(ex.get('total_hari_aktif', 0))} hari</span></div>
   </div>"""
     else:
         id_card_html = ""
@@ -748,81 +748,86 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
     top_5 = ex.get("top_5_aplikasi") or []
     if top_5:
         top5_html = "".join(
-            f"<span class='app-pill'>{html_lib.escape(str(it['name']))} <strong>({int(it['count'])})</strong></span>"
+            f"<span class='rank-pill app-pill'><span class='rp-name'>{html_lib.escape(str(it['name']))}</span><span class='rp-cnt'>{int(it['count'])}</span></span>"
             for it in top_5
         )
     else:
-        top5_html = "<span class='triage-muted'>Tidak ada aplikasi kerja interaktif</span>"
+        top5_html = "<span class='empty-muted'>Tidak ada aplikasi kerja interaktif</span>"
 
     top_5_dom = ex.get("top_5_domain_web") or []
     if top_5_dom:
         top5_dom_html = "".join(
-            f"<span class='dom-pill'>{html_lib.escape(str(it['domain']))} <strong>({int(it['count'])})</strong></span>"
+            f"<span class='rank-pill dom-pill'><span class='rp-name'>{html_lib.escape(str(it['domain']))}</span><span class='rp-cnt'>{int(it['count'])}</span></span>"
             for it in top_5_dom
         )
     else:
-        top5_dom_html = "<span class='triage-muted'>Belum ada data DNS browser (aktifkan Sysmon EID 22)</span>"
+        top5_dom_html = "<span class='empty-muted'>Belum ada data DNS browser (aktifkan Sysmon EID 22)</span>"
 
     exec_html = f"""
   <div class="kpi-grid">
     <div class="kpi-box">
       <div class="kpi-title">Ringkasan Waktu Kerja</div>
-      <div class="kpi-main">{int(ex.get('total_hari_aktif', 0))} Hari &middot; {int(ex.get('total_jendela_aktif', 0))} Jendela</div>
-      <div class="kpi-meta">Rata-rata aktif: <strong>{html_lib.escape(str(ex.get('rata_rata_jam_mulai', '-')))}</strong> s/d <strong>{html_lib.escape(str(ex.get('rata_rata_jam_selesai', '-')))}</strong></div>
-      <div class="kpi-meta">Jam paling aktif: <strong>{html_lib.escape(str(ex.get('jam_paling_aktif', '-')))}</strong></div>
-      <div class="kpi-chips">
-        <span>Jam Kerja: <strong>{int(ex.get('jendela_jam_kerja', 0))}</strong></span>
-        <span>Lembur Sore: <strong>{int(ex.get('jendela_lembur_sore', 0))}</strong></span>
-        <span>Dini Hari: <strong>{int(ex.get('jendela_dini_hari', 0))}</strong></span>
-        <span>Akhir Pekan: <strong>{int(ex.get('jendela_akhir_pekan', 0))}</strong></span>
+      <div class="kpi-main tnum">{int(ex.get('total_hari_aktif', 0))} Hari <span class="kpi-sep">&middot;</span> {int(ex.get('total_jendela_aktif', 0))} Jendela</div>
+      <div class="kpi-subrows">
+        <div class="kpi-subrow"><span>Rata-rata aktif</span><strong class="tnum">{html_lib.escape(str(ex.get('rata_rata_jam_mulai', '-')))} – {html_lib.escape(str(ex.get('rata_rata_jam_selesai', '-')))}</strong></div>
+        <div class="kpi-subrow"><span>Jam paling aktif:</span><strong class="tnum">{html_lib.escape(str(ex.get('jam_paling_aktif', '-')))}</strong></div>
+      </div>
+      <div class="mini-grid-4">
+        <div class="mini-stat"><span class="ms-lbl">Kerja</span><strong class="ms-val tnum">{int(ex.get('jendela_jam_kerja', 0))}</strong></div>
+        <div class="mini-stat"><span class="ms-lbl">Lembur</span><strong class="ms-val tnum">{int(ex.get('jendela_lembur_sore', 0))}</strong></div>
+        <div class="mini-stat"><span class="ms-lbl">Dini Hari</span><strong class="ms-val tnum">{int(ex.get('jendela_dini_hari', 0))}</strong></div>
+        <div class="mini-stat"><span class="ms-lbl">Libur</span><strong class="ms-val tnum">{int(ex.get('jendela_akhir_pekan', 0))}</strong></div>
       </div>
     </div>
     <div class="kpi-box">
       <div class="kpi-title">Top-5 Aplikasi Utama (Level OS)</div>
       <div class="app-pills">{top5_html}</div>
-      <div class="kpi-title" style="margin-top:7px">Top-5 Domain Web Utama (DNS OS)</div>
+      <div class="kpi-title kpi-title-sub">Top-5 Domain Web Utama (DNS OS)</div>
       <div class="app-pills">{top5_dom_html}</div>
     </div>
     <div class="kpi-box">
       <div class="kpi-title">Ringkasan Kepatuhan &amp; Keamanan</div>
-      <div class="kpi-chips" style="margin-top:4px">
-        <span class="chip-sev sev-normal">NORMAL: <strong>{int(ex.get('jumlah_normal', 0))}</strong></span>
-        <span class="chip-sev sev-notice">NOTICE: <strong>{int(ex.get('jumlah_notice', 0))}</strong></span>
-        <span class="chip-sev sev-warning">WARNING: <strong>{int(ex.get('jumlah_warning', 0))}</strong></span>
-        <span class="chip-sev sev-critical">CRITICAL: <strong>{int(ex.get('jumlah_critical', 0))}</strong></span>
+      <div class="sev-grid">
+        <div class="sev-tile sev-normal"><span class="st-lbl">Normal</span><strong class="st-val tnum">{int(ex.get('jumlah_normal', 0))}</strong></div>
+        <div class="sev-tile sev-notice"><span class="st-lbl">Notice</span><strong class="st-val tnum">{int(ex.get('jumlah_notice', 0))}</strong></div>
+        <div class="sev-tile sev-warning"><span class="st-lbl">Warning</span><strong class="st-val tnum">{int(ex.get('jumlah_warning', 0))}</strong></div>
+        <div class="sev-tile sev-critical"><span class="st-lbl">Critical</span><strong class="st-val tnum">{int(ex.get('jumlah_critical', 0))}</strong></div>
       </div>
-      <div class="kpi-meta" style="margin-top:6px">
-        SOC Verifikasi — Menunggu Tinjauan: <strong>{int(ex.get('triage_menunggu', 0))}</strong> &middot;
-        False Positive: <strong>{int(ex.get('triage_false_positive', 0))}</strong> &middot;
-        Terkonfirmasi: <strong>{int(ex.get('triage_terkonfirmasi', 0))}</strong>
+      <div class="triage-summary-strip">
+        <div class="ts-item"><span class="ts-lbl">Menunggu</span><strong class="ts-val tnum">{int(ex.get('triage_menunggu', 0))}</strong></div>
+        <div class="ts-item"><span class="ts-lbl">False Positive</span><strong class="ts-val tnum">{int(ex.get('triage_false_positive', 0))}</strong></div>
+        <div class="ts-item"><span class="ts-lbl">Terkonfirmasi</span><strong class="ts-val tnum">{int(ex.get('triage_terkonfirmasi', 0))}</strong></div>
       </div>
     </div>
   </div>
   <div class="legend-bar">
     <strong>Legenda:</strong>
-    Jam Kerja <strong>{html_lib.escape(str(ex.get('biz_hours_label', '08:00–18:00')))}</strong> WITA &middot;
-    Lembur Sore <strong>{html_lib.escape(str(ex.get('lembur_hours_label', '18:00–22:00')))}</strong> WITA &middot;
-    Dini Hari / Malam <strong>{html_lib.escape(str(ex.get('dini_hari_hours_label', '22:00–08:00')))}</strong> WITA &middot;
-    Akhir Pekan / Libur: Sabtu–Minggu &amp; Libur Nasional &middot;
-    <strong>Vol. Log</strong>: jumlah kejadian telemetri sistem operasi dalam 1 jendela waktu.
+    <span>Jam Kerja <strong>{html_lib.escape(str(ex.get('biz_hours_label', '08:00–18:00')))}</strong> WITA</span>
+    <span class="leg-dot">&middot;</span>
+    <span>Lembur Sore <strong>{html_lib.escape(str(ex.get('lembur_hours_label', '18:00–22:00')))}</strong> WITA</span>
+    <span class="leg-dot">&middot;</span>
+    <span>Dini Hari / Malam <strong>{html_lib.escape(str(ex.get('dini_hari_hours_label', '22:00–08:00')))}</strong> WITA</span>
+    <span class="leg-dot">&middot;</span>
+    <span>Akhir Pekan / Libur: Sabtu–Minggu &amp; Libur Nasional</span>
+    <span class="leg-dot">&middot;</span>
+    <span><strong>Vol. Log</strong>: jumlah kejadian telemetri sistem operasi per jendela waktu.</span>
   </div>"""
 
     if mode == "daily":
         subtitle = (
-            f"<span class='nowrap'>Periode: <strong>{period}</strong></span> &middot; "
-            f"Total Jendela Aktif: <strong>{report['total_rows']}</strong> &middot; "
-            f"Dibuat: {gen_at}"
+            f"<span>Periode: <strong>{period}</strong></span> &middot; "
+            f"<span>Total Jendela Aktif: <strong>{report['total_rows']}</strong></span>"
         )
         if is_single:
             colgroup = (
                 "<colgroup>"
-                "<col style='width:86px'>"
-                "<col style='width:122px'>"
-                "<col style='width:118px'>"
-                "<col style='width:64px'>"
-                "<col>"
-                "<col style='width:94px'>"
+                "<col style='width:88px'>"
                 "<col style='width:124px'>"
+                "<col style='width:120px'>"
+                "<col style='width:68px'>"
+                "<col>"
+                "<col style='width:96px'>"
+                "<col style='width:126px'>"
                 "</colgroup>"
             )
             headers = [
@@ -836,11 +841,11 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
             ]
             tr_html = "\n".join(
                 "<tr>"
-                f"<td class='nowrap'>{html_lib.escape(str(r['tanggal']))}</td>"
-                f"<td class='nowrap'>{html_lib.escape(str(r['jam_jendela']))}</td>"
-                f"<td>{html_lib.escape(str(r['kategori_waktu']))}</td>"
-                f"<td class='nowrap' style='text-align:right'>{int(r['volume_kejadian'])}</td>"
-                f"<td class='app-col'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}"
+                f"<td class='nowrap tnum muted-dt'>{html_lib.escape(str(r['tanggal']))}</td>"
+                f"<td class='nowrap tnum'>{html_lib.escape(str(r['jam_jendela']))}</td>"
+                f"<td><span class='cat-label'>{html_lib.escape(str(r['kategori_waktu']))}</span></td>"
+                f"<td class='nowrap tnum vol-cell' style='text-align:right'>{int(r['volume_kejadian'])}</td>"
+                f"<td class='app-col'><div class='app-line'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}</div>"
                 + (
                     f"<div class='web-sub'>Web (DNS OS): {html_lib.escape(str(r['top_web_domains']))}</div>"
                     if r.get("top_web_domains") and r["top_web_domains"] != "-"
@@ -855,16 +860,16 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
         else:
             colgroup = (
                 "<colgroup>"
-                "<col style='width:80px'>"
-                "<col style='width:116px'>"
-                "<col style='width:98px'>"
-                "<col style='width:74px'>"
                 "<col style='width:82px'>"
                 "<col style='width:118px'>"
-                "<col style='width:54px'>"
-                "<col>"
+                "<col style='width:100px'>"
+                "<col style='width:76px'>"
                 "<col style='width:84px'>"
-                "<col style='width:108px'>"
+                "<col style='width:120px'>"
+                "<col style='width:58px'>"
+                "<col>"
+                "<col style='width:86px'>"
+                "<col style='width:112px'>"
                 "</colgroup>"
             )
             headers = [
@@ -881,14 +886,14 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
             ]
             tr_html = "\n".join(
                 "<tr>"
-                f"<td class='nowrap'>{html_lib.escape(str(r['tanggal']))}</td>"
-                f"<td class='nowrap'>{html_lib.escape(str(r['jam_jendela']))}</td>"
-                f"<td>{html_lib.escape(str(r['kategori_waktu']))}</td>"
-                f"<td><strong>{html_lib.escape(str(r['user_id']))}</strong></td>"
-                f"<td class='nowrap'>{html_lib.escape(str(r['agent_id']))}</td>"
+                f"<td class='nowrap tnum muted-dt'>{html_lib.escape(str(r['tanggal']))}</td>"
+                f"<td class='nowrap tnum'>{html_lib.escape(str(r['jam_jendela']))}</td>"
+                f"<td><span class='cat-label'>{html_lib.escape(str(r['kategori_waktu']))}</span></td>"
+                f"<td class='mono'><strong>{html_lib.escape(str(r['user_id']))}</strong></td>"
+                f"<td class='nowrap mono'>{html_lib.escape(str(r['agent_id']))}</td>"
                 f"<td>{html_lib.escape(str(r['divisi_peran']))}</td>"
-                f"<td class='nowrap' style='text-align:right'>{int(r['volume_kejadian'])}</td>"
-                f"<td class='app-col'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}"
+                f"<td class='nowrap tnum vol-cell' style='text-align:right'>{int(r['volume_kejadian'])}</td>"
+                f"<td class='app-col'><div class='app-line'>{html_lib.escape(str(r['daftar_aplikasi_proses']))}</div>"
                 + (
                     f"<div class='web-sub'>Web (DNS OS): {html_lib.escape(str(r['top_web_domains']))}</div>"
                     if r.get("top_web_domains") and r["top_web_domains"] != "-"
@@ -902,9 +907,8 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
             )
     else:
         subtitle = (
-            f"<span class='nowrap'>Periode: <strong>{period}</strong></span> &middot; "
-            f"Total Akun: <strong>{report['total_rows']}</strong> &middot; "
-            f"Dibuat: {gen_at}"
+            f"<span>Periode: <strong>{period}</strong></span> &middot; "
+            f"<span>Total Akun: <strong>{report['total_rows']}</strong></span>"
         )
         colgroup = (
             "<colgroup>"
@@ -948,28 +952,28 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
         ]
         tr_html = "\n".join(
             "<tr>"
-            f"<td><strong>{html_lib.escape(str(r['user_id']))}</strong></td>"
-            f"<td class='nowrap'>{html_lib.escape(str(r['agent_id']))}</td>"
+            f"<td class='mono'><strong>{html_lib.escape(str(r['user_id']))}</strong></td>"
+            f"<td class='nowrap mono'>{html_lib.escape(str(r['agent_id']))}</td>"
             f"<td>{html_lib.escape(str(r['divisi_peran']))}</td>"
-            f"<td style='text-align:right'>{int(r['total_hari_aktif'])}</td>"
-            f"<td class='nowrap'>{html_lib.escape(str(r['rata_rata_jam_mulai']))}</td>"
-            f"<td class='nowrap'>{html_lib.escape(str(r['rata_rata_jam_selesai']))}</td>"
-            f"<td style='text-align:right'>{int(r['jendela_jam_kerja'])}</td>"
-            f"<td style='text-align:right'>{int(r['jendela_lembur_sore'])}</td>"
-            f"<td style='text-align:right'>{int(r['jendela_dini_hari'])}</td>"
-            f"<td style='text-align:right'>{int(r['jendela_akhir_pekan'])}</td>"
-            f"<td style='text-align:right'><strong>{int(r['total_jendela_aktif'])}</strong></td>"
-            f"<td class='app-col'>{html_lib.escape(str(r['top_aplikasi_proses']))}"
+            f"<td class='tnum' style='text-align:right'>{int(r['total_hari_aktif'])}</td>"
+            f"<td class='nowrap tnum'>{html_lib.escape(str(r['rata_rata_jam_mulai']))}</td>"
+            f"<td class='nowrap tnum'>{html_lib.escape(str(r['rata_rata_jam_selesai']))}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jendela_jam_kerja'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jendela_lembur_sore'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jendela_dini_hari'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jendela_akhir_pekan'])}</td>"
+            f"<td class='tnum' style='text-align:right'><strong>{int(r['total_jendela_aktif'])}</strong></td>"
+            f"<td class='app-col'><div class='app-line'>{html_lib.escape(str(r['top_aplikasi_proses']))}</div>"
             + (
                 f"<div class='web-sub'>Web (DNS OS): {html_lib.escape(str(r['top_web_domains']))}</div>"
                 if r.get("top_web_domains") and r["top_web_domains"] != "-"
                 else ""
             )
             + "</td>"
-            f"<td style='text-align:right'>{int(r['jumlah_jendela_normal'])}</td>"
-            f"<td style='text-align:right'>{int(r['jumlah_alert_notice'])}</td>"
-            f"<td style='text-align:right'>{int(r['jumlah_alert_warning'])}</td>"
-            f"<td style='text-align:right'>{int(r['jumlah_alert_critical'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jumlah_jendela_normal'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jumlah_alert_notice'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jumlah_alert_warning'])}</td>"
+            f"<td class='tnum' style='text-align:right'>{int(r['jumlah_alert_critical'])}</td>"
             f"<td style='font-size:9.5px'>{html_lib.escape(str(r['ringkasan_triage_soc']))}</td>"
             "</tr>"
             for r in report["rows"]
@@ -977,7 +981,7 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
 
     if not tr_html:
         tr_html = (
-            f"<tr><td colspan='{len(headers)}' style='text-align:center;color:#64748b;padding:18px'>"
+            f"<tr><td colspan='{len(headers)}' style='text-align:center;color:#64748b;padding:24px'>"
             "Tidak ada aktivitas pengguna pada rentang tanggal ini.</td></tr>"
         )
     th_html = "".join(
@@ -989,91 +993,142 @@ def render_activity_report_html(report: Dict[str, Any]) -> str:
 <html lang="id">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title}</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ font-family: 'Segoe UI', Arial, sans-serif; margin: 20px; color: #0f172a; font-size: 11px; line-height: 1.38; }}
-  .hdr {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #1e3a8a; padding-bottom: 8px; }}
-  h1 {{ font-size: 17px; margin: 0 0 3px 0; color: #0f172a; }}
-  .sub {{ color: #475569; font-size: 11px; margin: 0; }}
-  .badge {{ display: inline-block; font-size: 9.5px; font-weight: 700; letter-spacing: .03em; color: #1e40af; background: #dbeafe; border: 1px solid #bfdbfe; padding: 2px 8px; border-radius: 999px; margin-bottom: 5px; }}
+  body {{ font-family: 'Segoe UI', system-ui, -apple-system, Arial, sans-serif; margin: 0; background: #eef2f6; color: #0f172a; font-size: 11px; line-height: 1.42; -webkit-font-smoothing: antialiased; }}
+  .toolbar {{ position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 24px; background: #0f172a; color: #f8fafc; box-shadow: 0 2px 10px rgba(15,23,42,.18); }}
+  .tb-left {{ display: flex; align-items: center; gap: 10px; font-size: 12px; }}
+  .tb-brand {{ font-weight: 700; letter-spacing: .01em; color: #fff; }}
+  .tb-sep {{ color: #475569; }}
+  .tb-sub {{ color: #94a3b8; font-size: 11.5px; }}
+  .tb-btn {{ padding: 7px 14px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; font-family: inherit; transition: background .15s; }}
+  .tb-btn:hover {{ background: #1d4ed8; }}
+  .sheet {{ max-width: 1180px; margin: 20px auto 32px auto; padding: 24px 28px; background: #ffffff; border: 1px solid #dbe2ea; border-radius: 10px; box-shadow: 0 8px 28px rgba(15,23,42,.06); }}
+  .mono {{ font-family: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace; }}
+  .tnum {{ font-variant-numeric: tabular-nums; }}
   .nowrap {{ white-space: nowrap; }}
-  .identity-card {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 10px; padding: 9px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #1e40af; border-radius: 6px; break-inside: avoid; page-break-inside: avoid; }}
-  .id-item {{ display: flex; flex-direction: column; min-width: 0; }}
-  .id-lbl {{ font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #64748b; }}
-  .id-val {{ font-size: 11.5px; font-weight: 700; color: #0f172a; margin-top: 1px; }}
-  .kpi-grid {{ display: grid; grid-template-columns: 1.15fr 1.1fr 1.15fr; gap: 8px; margin-top: 10px; break-inside: avoid; page-break-inside: avoid; }}
-  .kpi-box {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; min-width: 0; }}
-  .kpi-title {{ font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #334155; margin-bottom: 3px; }}
-  .kpi-main {{ font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 2px; }}
-  .kpi-meta {{ font-size: 9.5px; color: #475569; }}
-  .kpi-chips {{ display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 5px; font-size: 9.5px; color: #334155; }}
-  .app-pills {{ display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }}
-  .app-pill {{ display: inline-block; padding: 2px 6px; border-radius: 4px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 9.5px; }}
-  .dom-pill {{ display: inline-block; padding: 2px 6px; border-radius: 4px; background: #f0fdfa; border: 1px solid #99f6e4; color: #115e59; font-size: 9.3px; }}
-  .web-sub {{ margin-top: 2px; font-size: 8.8px; color: #0f766e; }}
-  .chip-sev {{ display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9px; border: 1px solid transparent; }}
-  .legend-bar {{ margin-top: 7px; padding: 6px 10px; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 5px; font-size: 9.3px; color: #334155; break-inside: avoid; page-break-inside: avoid; }}
-  table {{ border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 10px; margin-top: 10px; }}
+  .hdr {{ display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; border-bottom: 2px solid #0f172a; padding-bottom: 10px; }}
+  .eyebrow {{ display: inline-flex; align-items: center; gap: 6px; font-size: 9.2px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #1d4ed8; margin-bottom: 4px; }}
+  h1 {{ font-size: 18px; font-weight: 750; letter-spacing: -.015em; margin: 0 0 3px 0; color: #0f172a; }}
+  .sub {{ color: #475569; font-size: 10.5px; margin: 0; }}
+  .hdr-right {{ text-align: right; font-size: 9.5px; color: #64748b; line-height: 1.5; white-space: nowrap; }}
+  .hdr-right strong {{ color: #334155; font-weight: 600; }}
+  .identity-card {{ display: grid; grid-template-columns: 1fr 1fr 1.15fr 1.4fr .6fr; margin-top: 12px; padding: 10px 0; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; break-inside: avoid; page-break-inside: avoid; }}
+  .id-item {{ display: flex; flex-direction: column; min-width: 0; padding: 0 14px; border-left: 1px solid #e2e8f0; }}
+  .id-item:first-child {{ border-left: none; }}
+  .id-lbl {{ font-size: 8.6px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: #64748b; }}
+  .id-val {{ font-size: 11.5px; font-weight: 700; color: #0f172a; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }}
+  .kpi-grid {{ display: grid; grid-template-columns: 1.05fr 1.15fr 1fr; gap: 12px; margin-top: 12px; break-inside: avoid; page-break-inside: avoid; }}
+  .kpi-box {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 11px 13px; min-width: 0; display: flex; flex-direction: column; }}
+  .kpi-title {{ font-size: 8.8px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: #475569; margin-bottom: 5px; }}
+  .kpi-title-sub {{ margin-top: 9px; padding-top: 7px; border-top: 1px dashed #e2e8f0; }}
+  .kpi-main {{ font-size: 15px; font-weight: 750; color: #0f172a; letter-spacing: -.01em; }}
+  .kpi-sep {{ color: #94a3b8; font-weight: 400; margin: 0 2px; }}
+  .kpi-subrows {{ margin-top: 5px; display: flex; flex-direction: column; gap: 2px; }}
+  .kpi-subrow {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 9.4px; color: #64748b; }}
+  .kpi-subrow strong {{ color: #1e293b; font-weight: 600; }}
+  .mini-grid-4 {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: auto; padding-top: 8px; }}
+  .mini-stat {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 5px; padding: 4px 5px; text-align: center; }}
+  .ms-lbl {{ display: block; font-size: 8px; font-weight: 600; text-transform: uppercase; color: #64748b; letter-spacing: .03em; }}
+  .ms-val {{ display: block; font-size: 11.5px; font-weight: 700; color: #0f172a; margin-top: 1px; }}
+  .app-pills {{ display: flex; flex-wrap: wrap; gap: 4px; }}
+  .rank-pill {{ display: inline-flex; align-items: center; gap: 5px; padding: 2.5px 7px; border-radius: 5px; font-size: 9.2px; border: 1px solid transparent; line-height: 1.25; }}
+  .rp-cnt {{ display: inline-block; padding: 0 4px; border-radius: 3px; font-weight: 700; font-size: 8.6px; font-variant-numeric: tabular-nums; background: rgba(255,255,255,.78); }}
+  .app-pill {{ background: #eff6ff; border-color: #dbeafe; color: #1e3a8a; }}
+  .dom-pill {{ background: #f0fdfa; border-color: #ccfbf1; color: #115e59; }}
+  .empty-muted {{ font-size: 9.4px; color: #94a3b8; font-style: italic; }}
+  .sev-grid {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 2px; }}
+  .sev-tile {{ border: 1px solid transparent; border-radius: 6px; padding: 6px 4px; text-align: center; }}
+  .st-lbl {{ display: block; font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; opacity: .88; }}
+  .st-val {{ display: block; font-size: 14px; font-weight: 750; line-height: 1.2; margin-top: 2px; }}
+  .triage-summary-strip {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: auto; padding-top: 9px; border-top: 1px dashed #e2e8f0; }}
+  .ts-item {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 5px; padding: 5px 6px; text-align: center; }}
+  .ts-lbl {{ display: block; font-size: 8px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: .03em; }}
+  .ts-val {{ display: block; font-size: 12px; font-weight: 700; color: #0f172a; margin-top: 1px; }}
+  .legend-bar {{ margin-top: 10px; padding: 6px 11px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 9px; color: #475569; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; break-inside: avoid; page-break-inside: avoid; }}
+  .leg-dot {{ color: #cbd5e1; }}
+  table {{ border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 10px; margin-top: 12px; border-top: 1px solid #cbd5e1; border-bottom: 1.5px solid #0f172a; }}
   thead {{ display: table-header-group; }}
   tr {{ break-inside: avoid; page-break-inside: avoid; }}
-  th, td {{ border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; break-inside: avoid; page-break-inside: avoid; }}
-  th {{ background: #e2e8f0; font-weight: 700; color: #1e293b; font-size: 9.5px; }}
+  th, td {{ border-bottom: 1px solid #e2e8f0; padding: 7px 8px; text-align: left; vertical-align: top; word-wrap: break-word; overflow-wrap: break-word; break-inside: avoid; page-break-inside: avoid; }}
+  th {{ background: #f1f5f9; border-bottom: 1.5px solid #0f172a; font-weight: 700; color: #1e293b; font-size: 8.8px; text-transform: uppercase; letter-spacing: .04em; padding-top: 8px; padding-bottom: 8px; }}
   tbody tr:nth-child(even) td {{ background: #f8fafc; }}
-  .app-col {{ font-size: 9.5px; line-height: 1.35; }}
-  .badge-sev {{ display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 8.8px; font-weight: 700; letter-spacing: .02em; white-space: nowrap; border: 1px solid transparent; }}
+  tbody tr:last-child td {{ border-bottom: none; }}
+  .muted-dt {{ color: #475569; }}
+  .vol-cell {{ font-weight: 600; color: #0f172a; }}
+  .cat-label {{ font-size: 9.4px; color: #334155; }}
+  .app-col {{ font-size: 9.6px; line-height: 1.38; color: #0f172a; }}
+  .app-line {{ color: #0f172a; }}
+  .web-sub {{ margin-top: 3px; font-size: 8.8px; color: #0f766e; line-height: 1.32; }}
+  .badge-sev {{ display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 8.5px; font-weight: 700; letter-spacing: .03em; white-space: nowrap; border: 1px solid transparent; }}
   .sev-normal {{ background: #ecfdf5; color: #166534; border-color: #a7f3d0; }}
   .sev-notice {{ background: #fef9c3; color: #854d0e; border-color: #fde047; }}
   .sev-warning {{ background: #ffedd5; color: #9a3412; border-color: #fdba74; }}
   .sev-critical {{ background: #fee2e2; color: #991b1b; border-color: #fca5a5; }}
-  .badge-triage {{ display: inline-block; padding: 2px 6px; border-radius: 4px; font-size: 8.8px; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }}
+  .badge-triage {{ display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 8.6px; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }}
   .triage-pending {{ background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }}
   .triage-review {{ background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }}
   .triage-confirmed {{ background: #fef2f2; color: #b91c1c; border-color: #fecaca; }}
   .triage-fp {{ background: #f1f5f9; color: #475569; border-color: #cbd5e1; }}
   .triage-muted {{ display: inline-block; color: #64748b; font-weight: 700; font-size: 11px; line-height: 1.2; text-align: center; min-width: 12px; }}
-  .foot {{ margin-top: 12px; padding: 9px 12px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 9.8px; color: #334155; break-inside: avoid; page-break-inside: avoid; }}
+  .foot {{ margin-top: 14px; padding: 9px 13px; background: #f8fafc; border: 1px solid #e2e8f0; border-left: 3px solid #334155; border-radius: 6px; font-size: 9.2px; color: #334155; line-height: 1.45; break-inside: avoid; page-break-inside: avoid; }}
   @page {{
     size: A4 landscape;
-    margin: 10mm 10mm 14mm 10mm;
+    margin: 10mm 10mm 13mm 10mm;
     @bottom-left {{
       content: "UEBA Sentinel v3.0 · Laporan Audit & SDM (Non-ML / Least Privilege)";
       font-family: 'Segoe UI', Arial, sans-serif;
-      font-size: 8.5px;
+      font-size: 8px;
       color: #64748b;
     }}
     @bottom-right {{
       content: "Halaman " counter(page) " dari " counter(pages);
       font-family: 'Segoe UI', Arial, sans-serif;
-      font-size: 8.5px;
+      font-size: 8px;
       font-weight: 600;
       color: #334155;
     }}
   }}
   @media print {{
     .no-print {{ display: none !important; }}
-    body {{ margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+    body {{ background: #ffffff; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+    .sheet {{ max-width: none; margin: 0; padding: 0; border: none; border-radius: 0; box-shadow: none; }}
   }}
 </style>
 </head>
 <body>
-  <button class="no-print" onclick="window.print()" style="padding:8px 14px;margin-bottom:12px;cursor:pointer;background:#2563eb;color:#fff;border:none;border-radius:6px;font-weight:600">Print / Save PDF</button>
-  <div class="hdr">
-    <div>
-      <span class="badge">JALUR EKSPOR AUDIT &amp; SDM (NON-ML)</span>
-      <h1>{title}</h1>
-      <p class="sub">{subtitle}</p>
+  <div class="toolbar no-print">
+    <div class="tb-left">
+      <span class="tb-brand">UEBA Sentinel v3.0</span>
+      <span class="tb-sep">|</span>
+      <span class="tb-sub">Pratinjau Laporan Audit &amp; SDM (A4 Landscape &middot; Non-ML)</span>
     </div>
+    <button class="tb-btn" onclick="window.print()">Print / Save PDF</button>
   </div>
-  {id_card_html}
-  {exec_html}
-  <table>
-    {colgroup}
-    <thead><tr>{th_html}</tr></thead>
-    <tbody>{tr_html}</tbody>
-  </table>
-  <div class="foot">
-    <strong>Catatan Privasi &amp; Kepatuhan (Least Privilege):</strong> Laporan ini disusun dari telemetri tingkat sistem operasi (nama aplikasi/proses, waktu aktif, nama domain utama tingkat DNS OS tanpa URL lengkap maupun isi halaman, serta ringkasan status keamanan). Laporan ini <em>tidak</em> merekam isi ketikan (<em>keylogger</em>), tangkapan layar, argumen baris perintah sensitif, kredensial, maupun skor internal model Machine Learning.
-  </div>
+  <main class="sheet">
+    <header class="hdr">
+      <div>
+        <div class="eyebrow">Jalur Ekspor Audit &amp; SDM (Non-ML)</div>
+        <h1>{title}</h1>
+        <p class="sub">{subtitle}</p>
+      </div>
+      <div class="hdr-right">
+        <div>Dibuat: <strong>{gen_at}</strong></div>
+        <div>Kepatuhan: <strong>Least Privilege · Tanpa Skor ML</strong></div>
+      </div>
+    </header>
+    {id_card_html}
+    {exec_html}
+    <table>
+      {colgroup}
+      <thead><tr>{th_html}</tr></thead>
+      <tbody>{tr_html}</tbody>
+    </table>
+    <footer class="foot">
+      <strong>Catatan Privasi &amp; Kepatuhan (Least Privilege):</strong> Laporan ini disusun dari telemetri tingkat sistem operasi (nama aplikasi/proses, waktu aktif, nama domain utama tingkat DNS OS tanpa URL lengkap maupun isi halaman, serta ringkasan status keamanan). Laporan ini <em>tidak</em> merekam isi ketikan (<em>keylogger</em>), tangkapan layar, argumen baris perintah sensitif, kredensial, maupun skor internal model Machine Learning.
+    </footer>
+  </main>
 </body>
 </html>"""
