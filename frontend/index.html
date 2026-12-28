@@ -1326,6 +1326,37 @@
             </div>
           </div>
 
+          <!-- Contextual Search Results Panel (Otomatis tampil saat search bar terisi) -->
+          <div id="dash-search-results-panel" class="panel hidden overflow-hidden">
+            <div class="panel-head flex-wrap gap-3">
+              <div>
+                <div class="panel-title">Hasil Pencarian Evaluasi</div>
+                <div id="dash-search-results-sub" class="panel-sub mt-0.5">Menampilkan evaluasi yang cocok dengan kata kunci pencarian.</div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="dash-search-clear" type="button" class="btn btn-sm">Bersihkan</button>
+                <button id="dash-search-open-all" type="button" class="btn btn-primary btn-sm">Buka semua di Riwayat Event →</button>
+              </div>
+            </div>
+            <div class="overflow-x-auto max-h-[380px] overflow-y-auto">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th class="w-8"></th>
+                    <th>Waktu (WITA)</th>
+                    <th>Akun / Host</th>
+                    <th>Status</th>
+                    <th>Triage</th>
+                    <th>Skor</th>
+                    <th>Cuplikan Kecocokan</th>
+                  </tr>
+                </thead>
+                <tbody id="tbody-dash-search-results"></tbody>
+              </table>
+            </div>
+            <div id="dash-search-results-foot" class="hidden px-5 py-2.5 text-xs text-slate-500 border-t border-slate-200/70"></div>
+          </div>
+
           <!-- Charts Row -->
           <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
             <div class="panel xl:col-span-8">
@@ -3254,6 +3285,6 @@ UEBA_HOST_ROLE="endpoint"
   <div id="ueba-popover" class="ueba-popover" role="tooltip" aria-hidden="true"></div>
 
   <script src="./config.js"></script>
-  <script src="./app.js?v=4.5.0-fortify360-theme"></script>
+  <script src="./app.js?v=4.5.1-dash-search-results"></script>
 </body>
 </html>
