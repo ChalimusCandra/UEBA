@@ -273,7 +273,50 @@ async function generateOttBundle() {
   }
 }
 
+// ============================================================================
+// DUAL-THEME CONTROLLER (LIGHT / DARK — Selaras dengan SOC Dashboard)
+// ============================================================================
+function getActiveTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function syncThemeToggleButtons(theme) {
+  const isDark = theme === "dark";
+  document.querySelectorAll(".theme-toggle-btn").forEach(btn => {
+    const sun = btn.querySelector(".theme-icon-sun");
+    const moon = btn.querySelector(".theme-icon-moon");
+    const label = btn.querySelector(".theme-toggle-label");
+    if (sun) sun.classList.toggle("hidden", !isDark);
+    if (moon) moon.classList.toggle("hidden", isDark);
+    if (label) label.textContent = isDark ? "Terang" : "Gelap";
+    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    btn.setAttribute("title", isDark ? "Beralih ke mode terang (Light)" : "Beralih ke mode gelap (Dark)");
+  });
+}
+
+function applyTheme(theme, persist = true) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  document.documentElement.style.colorScheme = next;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", next === "dark" ? "#0b101b" : "#f4f6fa");
+  if (persist) {
+    try { localStorage.setItem("ueba_theme", next); } catch (e) {}
+  }
+  syncThemeToggleButtons(next);
+}
+
+function initDeployThemeToggle() {
+  syncThemeToggleButtons(getActiveTheme());
+  document.querySelectorAll(".theme-toggle-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      applyTheme(getActiveTheme() === "dark" ? "light" : "dark", true);
+    });
+  });
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
+  initDeployThemeToggle();
   const apiInput = document.getElementById("dep-api-base");
   if (apiInput) {
     apiInput.value = ACTIVE_API_BASE.replace(/\/api\/v1$/, "");

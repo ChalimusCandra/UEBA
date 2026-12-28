@@ -1899,7 +1899,147 @@ function syncSeverityChip() {
 }
 
 // ============================================================================
-// 1. NAVIGASI HEAD BAR, HEADER KONTEKSTUAL & FLYOUT (RINGKASAN vs JSON)
+// 0. DUAL-THEME (LIGHT / DARK) & SIDEBAR DRAWER CONTROLLER (FORTIFY360)
+// ============================================================================
+function getActiveTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function getChartTheme() {
+  const isDark = getActiveTheme() === "dark";
+  return {
+    isDark,
+    legendColor: isDark ? "#cbd5e1" : "#334155",
+    tickColor: isDark ? "#8ea0bb" : "#64748b",
+    gridMajor: isDark ? "rgba(148, 163, 184, 0.14)" : "#e2e8f0",
+    gridMinor: isDark ? "rgba(148, 163, 184, 0.08)" : "#f1f5f9",
+    tooltipBg: isDark ? "#0f172a" : "#ffffff",
+    tooltipBorder: isDark ? "#314262" : "#cbd5e1",
+    tooltipTitle: isDark ? "#f1f5f9" : "#0f172a",
+    tooltipBody: isDark ? "#cbd5e1" : "#334155",
+    pointBorder: isDark ? "#131b2c" : "#ffffff",
+    donutBorder: isDark ? "#131b2c" : "#ffffff",
+    ensColor: isDark ? "#60a5fa" : "#2563eb",
+    ensBg: isDark ? "rgba(59, 130, 246, 0.14)" : "rgba(37, 99, 235, 0.08)",
+    y1Tick: isDark ? "#34d399" : "#059669"
+  };
+}
+
+function syncThemeToggleButtons(theme) {
+  const isDark = theme === "dark";
+  document.querySelectorAll(".theme-toggle-btn").forEach(btn => {
+    const sun = btn.querySelector(".theme-icon-sun");
+    const moon = btn.querySelector(".theme-icon-moon");
+    const label = btn.querySelector(".theme-toggle-label");
+    // In Dark mode show Sun ("Terang") to switch to Light; in Light mode show Moon ("Gelap") to switch to Dark
+    if (sun) sun.classList.toggle("hidden", !isDark);
+    if (moon) moon.classList.toggle("hidden", isDark);
+    if (label) label.textContent = isDark ? "Terang" : "Gelap";
+    btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    btn.setAttribute("title", isDark ? "Beralih ke mode terang (Light)" : "Beralih ke mode gelap (Dark)");
+  });
+}
+
+function applyChartsTheme() {
+  const t = getChartTheme();
+  const applyCommonScales = ch => {
+    if (ch.options?.plugins?.legend?.labels) {
+      ch.options.plugins.legend.labels.color = t.legendColor;
+    }
+    if (ch.options?.plugins?.tooltip) {
+      ch.options.plugins.tooltip.backgroundColor = t.tooltipBg;
+      ch.options.plugins.tooltip.borderColor = t.tooltipBorder;
+      ch.options.plugins.tooltip.titleColor = t.tooltipTitle;
+      ch.options.plugins.tooltip.bodyColor = t.tooltipBody;
+    }
+    if (ch.options?.scales?.x) {
+      if (ch.options.scales.x.ticks) ch.options.scales.x.ticks.color = t.tickColor;
+      if (ch.options.scales.x.grid) ch.options.scales.x.grid.color = t.gridMinor;
+    }
+    if (ch.options?.scales?.y) {
+      if (ch.options.scales.y.ticks) ch.options.scales.y.ticks.color = t.tickColor;
+      if (ch.options.scales.y.grid) ch.options.scales.y.grid.color = t.gridMajor;
+    }
+    if (ch.options?.scales?.y1?.ticks) {
+      ch.options.scales.y1.ticks.color = t.y1Tick;
+    }
+  };
+
+  if (timelineChartInstance) {
+    applyCommonScales(timelineChartInstance);
+    const ensDs = timelineChartInstance.data?.datasets?.[0];
+    if (ensDs) {
+      ensDs.borderColor = t.ensColor;
+      ensDs.backgroundColor = t.ensBg;
+      ensDs.pointBorderColor = t.pointBorder;
+    }
+    timelineChartInstance.update("none");
+  }
+  if (severityChartInstance) {
+    applyCommonScales(severityChartInstance);
+    const ds = severityChartInstance.data?.datasets?.[0];
+    if (ds) ds.borderColor = t.donutBorder;
+    severityChartInstance.update("none");
+  }
+  if (comparisonChartInstance) {
+    applyCommonScales(comparisonChartInstance);
+    const ensBar = comparisonChartInstance.data?.datasets?.[2];
+    if (ensBar) ensBar.backgroundColor = t.ensColor;
+    comparisonChartInstance.update("none");
+  }
+  if (baselineChartInstance) {
+    applyCommonScales(baselineChartInstance);
+    baselineChartInstance.update("none");
+  }
+  if (resourceTrendChartInstance) {
+    applyCommonScales(resourceTrendChartInstance);
+    resourceTrendChartInstance.update("none");
+  }
+}
+
+function applyTheme(theme, persist = true) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  document.documentElement.style.colorScheme = next;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", next === "dark" ? "#0b101b" : "#f4f6fa");
+  if (persist) {
+    try { localStorage.setItem("ueba_theme", next); } catch (e) {}
+  }
+  syncThemeToggleButtons(next);
+  applyChartsTheme();
+  buildModelButtonStyles();
+}
+
+function openMobileSidebar() {
+  document.getElementById("app-sidebar")?.classList.add("open");
+  document.getElementById("sidebar-backdrop")?.classList.remove("hidden");
+}
+
+function closeMobileSidebar() {
+  document.getElementById("app-sidebar")?.classList.remove("open");
+  document.getElementById("sidebar-backdrop")?.classList.add("hidden");
+}
+
+function initThemeAndSidebar() {
+  syncThemeToggleButtons(getActiveTheme());
+  document.querySelectorAll(".theme-toggle-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const next = getActiveTheme() === "dark" ? "light" : "dark";
+      applyTheme(next, true);
+    });
+  });
+
+  document.getElementById("btn-sidebar-toggle")?.addEventListener("click", openMobileSidebar);
+  document.getElementById("btn-sidebar-close")?.addEventListener("click", closeMobileSidebar);
+  document.getElementById("sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeMobileSidebar();
+  });
+}
+
+// ============================================================================
+// 1. NAVIGASI SIDEBAR, HEADER BREADCRUMB & FLYOUT (RINGKASAN vs JSON)
 // ============================================================================
 function switchView(viewName) {
   if ((viewName === "settings" || viewName === "apikeys") && !isSuperAdmin()) {
@@ -1913,10 +2053,8 @@ function switchView(viewName) {
   document.querySelectorAll(".nav-link[data-view]").forEach(btn => {
     const isActive = btn.getAttribute("data-view") === viewName;
     btn.classList.toggle("active", isActive);
-    if (isActive && window.innerWidth < 768) {
-      btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
-    }
   });
+  if (window.innerWidth < 1024) closeMobileSidebar();
   document.querySelectorAll(".tab[data-view]").forEach(btn => {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
   });
@@ -2669,6 +2807,7 @@ function renderComparisonChart(overall) {
   }
 
   const ctx = canvas.getContext("2d");
+  const ct = getChartTheme();
   comparisonChartInstance = new Chart(ctx, {
     type: "bar",
     data: {
@@ -2676,7 +2815,7 @@ function renderComparisonChart(overall) {
       datasets: [
         { label: "Isolation Forest", data: dsIF, backgroundColor: "#10b981", borderRadius: 6 },
         { label: "XGBoost", data: dsXGB, backgroundColor: "#f59e0b", borderRadius: 6 },
-        { label: "Hybrid Ensemble", data: dsENS, backgroundColor: "#2563eb", borderRadius: 6 }
+        { label: "Hybrid Ensemble", data: dsENS, backgroundColor: ct.ensColor, borderRadius: 6 }
       ]
     },
     options: {
@@ -2684,20 +2823,20 @@ function renderComparisonChart(overall) {
       maintainAspectRatio: false,
       animation: false,
       plugins: {
-        legend: { labels: { color: "#334155", font: { size: 12 }, usePointStyle: true, pointStyle: "circle", boxWidth: 7, boxHeight: 7, padding: 16 } },
+        legend: { labels: { color: ct.legendColor, font: { size: 12 }, usePointStyle: true, pointStyle: "circle", boxWidth: 7, boxHeight: 7, padding: 16 } },
         tooltip: {
-          backgroundColor: "#ffffff",
-          borderColor: "#cbd5e1",
+          backgroundColor: ct.tooltipBg,
+          borderColor: ct.tooltipBorder,
           borderWidth: 1,
           padding: 12,
           cornerRadius: 10,
-          titleColor: "#0f172a",
-          bodyColor: "#334155"
+          titleColor: ct.tooltipTitle,
+          bodyColor: ct.tooltipBody
         }
       },
       scales: {
-        x: { ticks: { color: "#64748b", font: { size: 11.5 } }, grid: { color: "#f1f5f9" } },
-        y: { min: 0, max: 105, ticks: { color: "#64748b", font: { size: 11.5 } }, grid: { color: "#e2e8f0" } }
+        x: { ticks: { color: ct.tickColor, font: { size: 11.5 } }, grid: { color: ct.gridMinor } },
+        y: { min: 0, max: 105, ticks: { color: ct.tickColor, font: { size: 11.5 } }, grid: { color: ct.gridMajor } }
       }
     }
   });
@@ -2759,11 +2898,9 @@ function updateDynamicThresholdSimulator() {
 function buildModelButtonStyles() {
   document.querySelectorAll(".model-btn").forEach(b => {
     const m = b.getAttribute("data-model");
-    if (m === activeModelFilter) {
-      b.className = "model-btn px-3.5 h-8 text-xs rounded-lg bg-white text-blue-600 font-semibold shadow-sm border border-slate-200 transition cursor-pointer";
-    } else {
-      b.className = "model-btn px-3.5 h-8 text-xs rounded-lg text-slate-500 hover:text-slate-900 transition cursor-pointer";
-    }
+    b.className = m === activeModelFilter
+      ? "model-btn active px-3.5 h-8 text-xs rounded-lg"
+      : "model-btn px-3.5 h-8 text-xs rounded-lg";
   });
 }
 
@@ -2912,6 +3049,7 @@ function updateTimelineChart(items, forceUpdate = false) {
   }
 
   const ctx = canvas.getContext("2d");
+  const ct = getChartTheme();
   timelineChartInstance = new Chart(ctx, {
     type: "line",
     data: {
@@ -2921,10 +3059,10 @@ function updateTimelineChart(items, forceUpdate = false) {
           label: "Hybrid Ensemble",
           data: ensData,
           hidden: !showEns,
-          borderColor: "#2563eb",
-          backgroundColor: "rgba(37, 99, 235, 0.08)",
+          borderColor: ct.ensColor,
+          backgroundColor: ct.ensBg,
           pointBackgroundColor: pointColors,
-          pointBorderColor: "#ffffff",
+          pointBorderColor: ct.pointBorder,
           pointBorderWidth: 1.5,
           pointRadius: 4,
           pointHoverRadius: 6.5,
@@ -3001,16 +3139,16 @@ function updateTimelineChart(items, forceUpdate = false) {
       },
       plugins: {
         legend: {
-          labels: { color: "#334155", font: { size: 12 }, usePointStyle: true, pointStyle: "circle", boxWidth: 7, boxHeight: 7, padding: 16 }
+          labels: { color: ct.legendColor, font: { size: 12 }, usePointStyle: true, pointStyle: "circle", boxWidth: 7, boxHeight: 7, padding: 16 }
         },
         tooltip: {
-          backgroundColor: "#ffffff",
-          borderColor: "#cbd5e1",
+          backgroundColor: ct.tooltipBg,
+          borderColor: ct.tooltipBorder,
           borderWidth: 1,
           padding: 12,
           cornerRadius: 10,
-          titleColor: "#0f172a",
-          bodyColor: "#334155",
+          titleColor: ct.tooltipTitle,
+          bodyColor: ct.tooltipBody,
           callbacks: {
             afterBody: ctxArr => {
               const idx = ctxArr[0]?.dataIndex;
@@ -3028,14 +3166,14 @@ function updateTimelineChart(items, forceUpdate = false) {
       },
       scales: {
         x: {
-          ticks: { color: "#64748b", font: { size: 11 }, maxTicksLimit: 10, maxRotation: 0 },
-          grid: { color: "#f1f5f9" }
+          ticks: { color: ct.tickColor, font: { size: 11 }, maxTicksLimit: 10, maxRotation: 0 },
+          grid: { color: ct.gridMinor }
         },
         y: {
           min: 0,
           max: 102,
-          ticks: { color: "#64748b", font: { size: 11.5 } },
-          grid: { color: "#e2e8f0" }
+          ticks: { color: ct.tickColor, font: { size: 11.5 } },
+          grid: { color: ct.gridMajor }
         }
       }
     }
@@ -3066,6 +3204,7 @@ function updateSeverityChart(items, forceUpdate = false) {
   }
 
   const ctx = canvas.getContext("2d");
+  const ct = getChartTheme();
   severityChartInstance = new Chart(ctx, {
     type: "doughnut",
     data: {
@@ -3074,7 +3213,7 @@ function updateSeverityChart(items, forceUpdate = false) {
         {
           data: dataArr,
           backgroundColor: ["#10b981", "#f59e0b", "#f97316", "#ef4444"],
-          borderColor: "#ffffff",
+          borderColor: ct.donutBorder,
           borderWidth: 3
         }
       ]
@@ -3096,16 +3235,16 @@ function updateSeverityChart(items, forceUpdate = false) {
       plugins: {
         legend: {
           position: "bottom",
-          labels: { color: "#334155", font: { size: 12 }, usePointStyle: true, pointStyle: "circle", boxWidth: 7, boxHeight: 7, padding: 16 }
+          labels: { color: ct.legendColor, font: { size: 12 }, usePointStyle: true, pointStyle: "circle", boxWidth: 7, boxHeight: 7, padding: 16 }
         },
         tooltip: {
-          backgroundColor: "#ffffff",
-          borderColor: "#cbd5e1",
+          backgroundColor: ct.tooltipBg,
+          borderColor: ct.tooltipBorder,
           borderWidth: 1,
           padding: 12,
           cornerRadius: 10,
-          titleColor: "#0f172a",
-          bodyColor: "#334155"
+          titleColor: ct.tooltipTitle,
+          bodyColor: ct.tooltipBody
         }
       }
     }
@@ -4858,6 +4997,7 @@ function renderBaselineChart(snapshots, userObj) {
   }
 
   const ctx = canvas.getContext("2d");
+  const ct = getChartTheme();
   baselineChartInstance = new Chart(ctx, {
     type: "bar",
     data: {
@@ -4874,7 +5014,7 @@ function renderBaselineChart(snapshots, userObj) {
       plugins: {
         legend: {
           labels: {
-            color: "#334155",
+            color: ct.legendColor,
             font: { size: 12 },
             usePointStyle: true,
             pointStyle: "circle",
@@ -4884,19 +5024,19 @@ function renderBaselineChart(snapshots, userObj) {
           }
         },
         tooltip: {
-          backgroundColor: "#ffffff",
-          borderColor: "#cbd5e1",
+          backgroundColor: ct.tooltipBg,
+          borderColor: ct.tooltipBorder,
           borderWidth: 1,
           padding: 12,
           cornerRadius: 10,
-          titleColor: "#0f172a",
-          bodyColor: "#334155"
+          titleColor: ct.tooltipTitle,
+          bodyColor: ct.tooltipBody
         }
       },
       scales: {
-        x: { ticks: { color: "#64748b", font: { size: 11 } }, grid: { color: "#f1f5f9" } },
-        y: { position: "left", beginAtZero: true, suggestedMax: 50, ticks: { color: "#64748b", font: { size: 11 }, precision: 0 }, grid: { color: "#e2e8f0" } },
-        y1: { position: "right", beginAtZero: true, max: 100, ticks: { color: "#059669", font: { size: 11 } }, grid: { drawOnChartArea: false } }
+        x: { ticks: { color: ct.tickColor, font: { size: 11 } }, grid: { color: ct.gridMinor } },
+        y: { position: "left", beginAtZero: true, suggestedMax: 50, ticks: { color: ct.tickColor, font: { size: 11 }, precision: 0 }, grid: { color: ct.gridMajor } },
+        y1: { position: "right", beginAtZero: true, max: 100, ticks: { color: ct.y1Tick, font: { size: 11 } }, grid: { drawOnChartArea: false } }
       }
     }
   });
@@ -4984,6 +5124,7 @@ function syncDeployPortalLinks() {
 // 9. BOOTSTRAP
 // ============================================================================
 document.addEventListener("DOMContentLoaded", async () => {
+  initThemeAndSidebar();
   initNavigation();
   initFeaturesForm();
   initForensicPopovers();
@@ -6648,6 +6789,7 @@ function renderResourceTrendChart(history, hostName) {
     return;
   }
 
+  const ct = getChartTheme();
   resourceTrendChartInstance = new Chart(canvas.getContext("2d"), {
     type: "line",
     data: {
@@ -6663,11 +6805,18 @@ function renderResourceTrendChart(history, hostName) {
       maintainAspectRatio: false,
       animation: false,
       plugins: {
-        legend: { labels: { color: "#475569", font: { size: 12 } } }
+        legend: { labels: { color: ct.legendColor, font: { size: 12 } } },
+        tooltip: {
+          backgroundColor: ct.tooltipBg,
+          borderColor: ct.tooltipBorder,
+          borderWidth: 1,
+          titleColor: ct.tooltipTitle,
+          bodyColor: ct.tooltipBody
+        }
       },
       scales: {
-        x: { ticks: { color: "#64748b", font: { size: 11 } }, grid: { color: "#f1f5f9" } },
-        y: { min: 0, max: 100, ticks: { color: "#64748b", font: { size: 11 } }, grid: { color: "#e2e8f0" } }
+        x: { ticks: { color: ct.tickColor, font: { size: 11 } }, grid: { color: ct.gridMinor } },
+        y: { min: 0, max: 100, ticks: { color: ct.tickColor, font: { size: 11 } }, grid: { color: ct.gridMajor } }
       }
     }
   });
