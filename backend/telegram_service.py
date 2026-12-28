@@ -445,6 +445,11 @@ class TelegramTwoWayBot:
                     )
                     return
                 upd = r.json().get("alert", {})
+                fp_hint = (
+                    "\n\n<i>Catatan (Audit Only): Buka Web Dashboard SOC jika ingin mengaktifkan fitur Approve &amp; Learn secara terkontrol.</i>"
+                    if cmd == "/fp"
+                    else ""
+                )
                 send_telegram_message(
                     token,
                     chat_id,
@@ -453,6 +458,7 @@ class TelegramTwoWayBot:
                         f"<b>Akun</b>    : <code>{_esc(upd.get('user_id', '-'))}</code>\n"
                         f"<b>Status</b>  : <b>{_esc(upd.get('triage_status', target_status))}</b>\n"
                         f"<b>Catatan</b> : {_esc(upd.get('analyst_notes', note))}"
+                        f"{fp_hint}"
                     ),
                 )
             except Exception as e:
