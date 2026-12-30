@@ -151,7 +151,7 @@ fi
         key_import_block = f"""echo "[5b/{total_steps}] Mengimpor Per-Agent Unique Key (tanpa port 1515)..."
 systemctl stop wazuh-agent >/dev/null 2>&1 || true
 truncate -s 0 /var/ossec/etc/client.keys 2>/dev/null || true
-yes | /var/ossec/bin/manage_agents -i "{safe_key}"
+printf 'y\\n' | /var/ossec/bin/manage_agents -i "{safe_key}"
 """
     else:
         enrollment_header = "Auto-Enrollment (Port 1515/authd)"
