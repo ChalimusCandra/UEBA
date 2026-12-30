@@ -1070,6 +1070,10 @@ _DNS_NOISE_SUFFIXES = (
     ".taboola.com",
     ".outbrain.com",
     ".adservice.google.com",
+    ".gvt2.com",
+    ".nelreports.net",
+    ".scorecardresearch.com",
+    ".azureedge.net",
 )
 
 _DNS_NOISE_PREFIX_RE = re.compile(
@@ -1133,6 +1137,59 @@ def normalize_and_filter_web_domain(raw_query: str) -> Optional[str]:
     if len(parts) >= 3 and ".".join(parts[-2:]) in _DNS_SECOND_LEVEL_TLDS:
         return ".".join(parts[-3:])
     return ".".join(parts[-2:])
+
+
+_RUNDLL32_BLOCKED_PARENTS = frozenset({
+    "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+    "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe",
+    "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe",
+})
+
+_RUNDLL32_BLOCKLIST_TOKENS = (
+    "javascript:", "vbscript:", "mshtml", "http://", "https://", "ftp://",
+    "comsvcs.dll", "minidump", "advpack.dll", "ieadvpack.dll", "pcwutl.dll",
+    "syssetup.dll", "setupapi.dll", "url.dll", "shdocvw.dll",
+    "\\temp\\", "\\appdata\\", "\\users\\public\\", "\\downloads\\", "..",
+)
+
+_RUNDLL32_UNC_RE = re.compile(r'(?:^|[\s"\'])\\\\[a-z0-9_.-]+\\', re.IGNORECASE)
+
+_RUNDLL32_SHELL_COM_RE = re.compile(
+    r'(?i)^\s*(?:"?(?:c:\\windows\\system32\\)?rundll32(?:\.exe)?"?\s+)?'
+    r'"?(?:c:\\windows\\system32\\)?shell32\.dll"?\s*,\s*shcreatelocalserverrundll\b'
+    r'.*\s-embedding(?:\s|$)'
+)
+
+_RUNDLL32_PROGFILES_DLL_RE = re.compile(
+    r'(?i)^\s*(?:"?(?:c:\\windows\\system32\\)?rundll32(?:\.exe)?"?\s+)?'
+    r'(?:"(c:\\program files(?: \(x86\))?\\[^"]+\.dll)"|(c:\\program files(?: \(x86\))?\\[^\s",]+\.dll))'
+    r'(?:\s|,|$)'
+)
+
+
+def _is_safe_rundll32_cmd(cmd_line: str, parent_name: str = "") -> bool:
+    """
+    Filter argument-aware rundll32.exe (anti-FP tanpa melonggarkan LOLBin berbahaya):
+    - Pola Aman 1: Windows Shell COM (shell32.dll,SHCreateLocalServerRunDll ... -Embedding) dari svchost/explorer.
+    - Pola Aman 2: DLL terproteksi di C:\\Program Files\\ atau C:\\Program Files (x86)\\ dari induk non-shell/Office/browser.
+    Semua indikator berbahaya (javascript:, comsvcs/MiniDump, UNC, Temp/Public, induk Office/browser/shell) tetap diblokir mutlak.
+    """
+    raw = str(cmd_line or "").strip()
+    if not raw:
+        return False
+    par_low = str(parent_name or "").strip().lower()
+    if par_low in _RUNDLL32_BLOCKED_PARENTS:
+        return False
+    low = raw.lower()
+    if any(tok in low for tok in _RUNDLL32_BLOCKLIST_TOKENS):
+        return False
+    if _RUNDLL32_UNC_RE.search(raw):
+        return False
+    if par_low in {"svchost.exe", "explorer.exe"} and _RUNDLL32_SHELL_COM_RE.search(raw):
+        return True
+    if par_low and _RUNDLL32_PROGFILES_DLL_RE.search(raw):
+        return True
+    return False
 
 
 def _is_benign_powershell_launch(cmd_line: str, parent_name: str = "") -> bool:
@@ -2358,9 +2415,21 @@ class CrossOSCollector:
             if "\\currentversion\\runnotification\\" in target_obj_13 or target_obj_13.endswith("\\currentversion\\runnotification"):
                 return
             img_low_13 = image_raw.lower()
+            if (
+                "\\software\\microsoft\\windows\\currentversion\\run\\microsoftedgeautolaunch_" in target_obj_13
+                and img_low_13 in {
+                    "c:\\program files (x86)\\microsoft\\edge\\application\\msedge.exe",
+                    "c:\\program files\\microsoft\\edge\\application\\msedge.exe",
+                }
+            ):
+                return
             is_in_progfiles_13 = img_low_13.startswith(("c:\\program files\\", "c:\\program files (x86)\\"))
             is_risky_path_13 = any(t in img_low_13 for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\"))
             if is_in_progfiles_13 and not is_risky_path_13 and proc_name in WINDOWS_13_BENIGN_UPDATERS:
+                return
+        if eid == "4698":
+            task_name_4698 = str(ev.get("taskName") or ev.get("TaskName") or "").strip().lower()
+            if task_name_4698 == "\\platformexperienceshelper_onunlock":
                 return
         is_temp_win_early = any(t in image_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
         if eid in {"4688", "1", "3", "11", "22"} and proc_name in WINDOWS_PLUMBING_PROCS and not is_temp_win_early:
@@ -2385,8 +2454,46 @@ class CrossOSCollector:
 
         bucket = self._get_bucket(agent_id, "windows", user_id, dt_local)
         if eid in {"4688", "1"} and proc_name:
-            norm_cmd = re.sub(r"\s+", " ", cmd_line.lower())[:120]
-            dedup_id = f"{int(dt_local.timestamp()) // 2}|{proc_name}|{norm_cmd}"
+            win_pid_norm = _normalize_win_pid(ev.get("processId") or ev.get("newProcessId") or "")
+            norm_cmd = re.sub(r"\s+", " ", cmd_line.strip().lower())[:200]
+            ev_ts_dedup = dt_local.timestamp()
+            meta_dedup = self._get_bucket_meta(bucket)
+            e1_pids = meta_dedup.setdefault("eid1_seen_pids", {})
+            e1_cmds = meta_dedup.setdefault("eid1_seen_cmds", {})
+            e4688_pids = meta_dedup.setdefault("eid4688_seen_pids", {})
+            e4688_cmds = meta_dedup.setdefault("eid4688_seen_cmds", {})
+            pid_key = f"{win_pid_norm}|{proc_name}" if (win_pid_norm and win_pid_norm.isdigit()) else ""
+            cmd_key = f"{proc_name}|{norm_cmd}" if norm_cmd else ""
+
+            if eid == "4688":
+                e1_pid_hit = bool(pid_key and pid_key in e1_pids and abs(ev_ts_dedup - float(e1_pids[pid_key])) <= 15.0)
+                e1_cmd_hit = bool(cmd_key and cmd_key in e1_cmds and abs(ev_ts_dedup - float(e1_cmds[cmd_key])) <= 15.0)
+                if e1_pid_hit or e1_cmd_hit or bool(meta_dedup.get("has_sysmon_eid1")):
+                    return
+                if pid_key:
+                    e4688_pids[pid_key] = ev_ts_dedup
+                    if len(e4688_pids) > 500:
+                        e4688_pids.pop(next(iter(e4688_pids)), None)
+                if cmd_key:
+                    e4688_cmds[cmd_key] = ev_ts_dedup
+                    if len(e4688_cmds) > 500:
+                        e4688_cmds.pop(next(iter(e4688_cmds)), None)
+            else:
+                meta_dedup["has_sysmon_eid1"] = True
+                prev4688_pid_hit = bool(pid_key and pid_key in e4688_pids and abs(ev_ts_dedup - float(e4688_pids[pid_key])) <= 15.0)
+                prev4688_cmd_hit = bool(cmd_key and cmd_key in e4688_cmds and abs(ev_ts_dedup - float(e4688_cmds[cmd_key])) <= 15.0)
+                if pid_key:
+                    e1_pids[pid_key] = ev_ts_dedup
+                    if len(e1_pids) > 500:
+                        e1_pids.pop(next(iter(e1_pids)), None)
+                if cmd_key:
+                    e1_cmds[cmd_key] = ev_ts_dedup
+                    if len(e1_cmds) > 500:
+                        e1_cmds.pop(next(iter(e1_cmds)), None)
+                if prev4688_pid_hit or prev4688_cmd_hit:
+                    return
+
+            dedup_id = f"{eid}|{int(ev_ts_dedup) // 2}|{proc_name}|{norm_cmd[:120]}"
             if dedup_id in bucket.dedup_keys:
                 if rule_id and not suppress_wrapper_rule:
                     bucket.add_unique(bucket.triggered_rules, rule_id)
@@ -2540,6 +2647,11 @@ class CrossOSCollector:
                 parent_name in WINDOWS_LINEAGE_RISKY_PARENTS
                 and proc_name in WINDOWS_LINEAGE_RISKY_CHILDREN
             )
+            is_safe_rundll32 = bool(
+                proc_name == "rundll32.exe"
+                and not is_masqueraded_lolbin
+                and _is_safe_rundll32_cmd(cmd_line, parent_name=parent_name)
+            )
             is_recon_proc = False
             if proc_name == "cmd.exe":
                 is_recon_proc = bool(_WIN_CMD_RISKY_ARGS_RE.search(cmd_line))
@@ -2547,6 +2659,8 @@ class CrossOSCollector:
                 is_recon_proc = not _is_benign_reg_metadata_cmd(cmd_line, parent_name=parent_name)
             elif proc_name in {"powershell.exe", "pwsh.exe"}:
                 is_recon_proc = not _is_benign_powershell_launch(cmd_line, parent_name=parent_name)
+            elif proc_name == "rundll32.exe":
+                is_recon_proc = not is_safe_rundll32
             elif proc_name == "whoami.exe":
                 is_recon_proc = not (
                     parent_name not in WINDOWS_LINEAGE_RISKY_PARENTS
@@ -2580,7 +2694,7 @@ class CrossOSCollector:
             is_users_public_win = "\\users\\public\\" in img_low_win
             is_other_temp_win = ("\\temp\\" in img_low_win) and not is_appdata_temp_win
             is_hard_evasion = bool(
-                proc_name in WINDOWS_LOLBINS
+                (proc_name in WINDOWS_LOLBINS and not is_safe_rundll32)
                 or is_masqueraded_lolbin
                 or (orig_fname_base in _LOLBIN_ORIGINAL_FILENAMES and orig_fname_base not in {"powershell.exe", "pwsh.exe"})
                 or _ENCODED_CMD_RE.search(cmd_line)
@@ -3043,10 +3157,37 @@ class CrossOSCollector:
                 "score_drivers": [],
             })
         attr_out.sort(key=lambda x: (risk_rank.get(x["risk_level"], 9), -len(x["triggered_features"]), x["ts"]))
-        pruned_trees = sorted(
+        raw_trees_sorted = sorted(
             tree_map.values(),
+            key=lambda tr: (-len(tr["path"].split("->")), risk_rank.get(tr["max_risk"], 9), tr["path"].lower()),
+        )
+        deduped_trees: List[Dict[str, Any]] = []
+        for tr_cand in raw_trees_sorted:
+            c_norm = " -> ".join(n.strip().lower() for n in tr_cand["path"].split("->") if n.strip())
+            c_len = len(c_norm.split(" -> ")) if c_norm else 0
+            enclosing = None
+            for kept_tr in deduped_trees:
+                e_norm = " -> ".join(n.strip().lower() for n in kept_tr["path"].split("->") if n.strip())
+                e_len = len(e_norm.split(" -> ")) if e_norm else 0
+                if (
+                    e_len > c_len
+                    and (
+                        e_norm.startswith(c_norm + " -> ")
+                        or e_norm.endswith(" -> " + c_norm)
+                        or (" -> " + c_norm + " -> ") in e_norm
+                    )
+                ):
+                    enclosing = kept_tr
+                    break
+            if enclosing is not None:
+                if risk_rank.get(tr_cand["max_risk"], 9) < risk_rank.get(enclosing["max_risk"], 9):
+                    enclosing["max_risk"] = tr_cand["max_risk"]
+                continue
+            deduped_trees.append(tr_cand)
+        pruned_trees = sorted(
+            deduped_trees,
             key=lambda tr: (risk_rank.get(tr["max_risk"], 9), -len(tr["path"].split("->"))),
-        )[:5]
+        )[:10]
 
         raw_dom_counts = bucket_meta.get("web_domain_counts") or {}
         top_web_domains = [

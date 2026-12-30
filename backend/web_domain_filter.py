@@ -38,6 +38,10 @@ TRACKER_CONSENT_DOMAINS = (
     "taboola.com",
     "outbrain.com",
     "adservice.google.com",
+    "gvt2.com",
+    "nelreports.net",
+    "scorecardresearch.com",
+    "azureedge.net",
 )
 
 

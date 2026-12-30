@@ -22,7 +22,7 @@ from backend.rules_registry import rules_registry
 
 CRITICAL_WAZUH_RULES = {
     "5404", "5405", "5551", "5712", "5763",
-    "60109", "60122", "92032", "92039", "92041",
+    "60109", "60122", "92039", "92041",
 }
 
 MIN_CLEAN_WINDOWS_FOR_MATURE = 50

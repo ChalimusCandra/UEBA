@@ -1297,7 +1297,7 @@ def get_latest_alert_for_evaluation(
     with _db_lock, get_connection(db_path) as conn:
         row = conn.execute(
             """
-            SELECT alert_id, severity_level, risk_score, triage_status
+            SELECT alert_id, severity_level, risk_score, triage_status, delivery_status, ai_explanation_text
             FROM incident_alerts
             WHERE evaluation_id = ?
             ORDER BY alert_id DESC
@@ -1306,6 +1306,72 @@ def get_latest_alert_for_evaluation(
             (evaluation_id,),
         ).fetchone()
     return dict(row) if row else None
+
+
+def fetch_existing_eval_ai_meta(
+    agent_id: str,
+    user_id: str,
+    window_start: str,
+    db_path: Path = DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    """Membaca total_events & metadata sinkronisasi AI sebelum UPSERT menimpa telemetry_evaluations."""
+    aid = str(agent_id or "").strip()
+    uid = str(user_id or "").strip().lower()
+    with _db_lock, get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT evaluation_id, features_payload_json, forensic_evidence_json
+            FROM telemetry_evaluations
+            WHERE agent_id = ? AND user_id = ? AND window_start = ?
+            LIMIT 1
+            """,
+            (aid, uid, window_start),
+        ).fetchone()
+    if row is None:
+        return None
+    try:
+        feats = json.loads(row["features_payload_json"] or "{}")
+    except Exception:
+        feats = {}
+    try:
+        fe = json.loads(row["forensic_evidence_json"] or "{}")
+    except Exception:
+        fe = {}
+    return {
+        "evaluation_id": str(row["evaluation_id"]),
+        "total_events": int(feats.get("total_events") or 0) if isinstance(feats, dict) else 0,
+        "ai_sync_meta": fe.get("ai_sync_meta") if isinstance(fe, dict) and isinstance(fe.get("ai_sync_meta"), dict) else None,
+    }
+
+
+def save_evaluation_ai_sync_meta(
+    evaluation_id: str,
+    ai_sync_meta: Dict[str, Any],
+    db_path: Path = DB_PATH,
+) -> None:
+    """Menyimpan jejak total_events/mitre/timestamp saat narasi AI terakhir dihasilkan (tanpa ubah kolom ML)."""
+    clean_id = str(evaluation_id or "").strip()
+    if not clean_id:
+        return
+    with _db_lock, get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT forensic_evidence_json FROM telemetry_evaluations WHERE evaluation_id = ? LIMIT 1",
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            return
+        try:
+            fe = json.loads(row["forensic_evidence_json"] or "{}")
+        except Exception:
+            fe = {}
+        if not isinstance(fe, dict):
+            fe = {}
+        fe["ai_sync_meta"] = dict(ai_sync_meta or {})
+        conn.execute(
+            "UPDATE telemetry_evaluations SET forensic_evidence_json = ? WHERE evaluation_id = ?",
+            (json.dumps(fe, ensure_ascii=False), clean_id),
+        )
+        conn.commit()
 
 
 def refresh_existing_alert_snapshot(

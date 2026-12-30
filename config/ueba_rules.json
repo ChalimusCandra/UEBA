@@ -294,13 +294,15 @@
         "tactic": "Execution",
         "guard_tier": "hard",
         "keywords": ["frombase64string", "downloadstring", "invoke-expression", "invoke-webrequest", "net.webclient", "mshta", "bitsadmin"],
-        "wazuh_rules": ["92032"],
+        "wazuh_rules": [],
         "regex_patterns": [
           "(?:^|\\s)-(?:enc|encodedcommand)(?:\\s|$)",
-          "(?<![a-z0-9_\\\\/.-])(?:iwr|irm)(?![a-z0-9_.-])"
+          "(?<![a-z0-9_\\\\/.-])(?:iwr|irm)(?![a-z0-9_.-])",
+          "\\biex(?:\\s+|\\()",
+          "\\|\\s*iex\\b"
         ],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "PowerShell ScriptBlock (EID 4104)"],
-        "falsepositives": ["Parameter PowerShell normal seperti Out-File -Encoding UTF8 dan -Confirm:$false dihindari dengan word-boundary regex"],
+        "falsepositives": ["Parameter PowerShell normal seperti Out-File -Encoding UTF8 dan -Confirm:$false dihindari dengan word-boundary regex; boilerplate proxy lokal Antigravity ($env:HTTP_PROXY) tanpa URL eksternal/cradle tidak memicu Tier-1"],
         "blind_spots": ["Obfuskasi tingkat string splitting berat di luar cakupan kata kunci"]
       },
       {
@@ -309,7 +311,7 @@
         "tactic": "Execution",
         "guard_tier": "hard",
         "keywords": ["powershell", "cmd.exe"],
-        "required_any_context": ["whoami", "net user", "net localgroup", "schtasks", "reg add", "certutil", "curl.exe", "invoke-webrequest", "net.webclient", "base64", "encoded", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
+        "required_any_context": ["whoami", "net user", "net localgroup", "schtasks", "reg add", "certutil", "curl.exe", "invoke-webrequest", "net.webclient", "base64", "encoded", "http://", "https://", "mimikatz", "procdump", "\\temp\\", "\\users\\public\\"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
         "falsepositives": ["Skrip otomasi terotorisasi; cmd.exe polos atau mkdir/ping tidak memicu"],
         "blind_spots": ["Eksekusi skrip interaktif langsung tanpa argumen baris perintah awal"]
@@ -459,9 +461,10 @@
         "technique_id": "T1082",
         "name": "System Information Discovery",
         "tactic": "Discovery",
+        "guard_tier": "context_sensitive",
         "keywords": ["systeminfo"],
-        "wazuh_rules": ["92052", "92036"],
-        "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rules 92036/92052"],
+        "wazuh_rules": ["92036"],
+        "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rule 92036"],
         "falsepositives": ["Audit kesehatan host oleh admin; perintah diagnostik ringan seperti ipconfig/ping dipisahkan"],
         "blind_spots": ["Query WMI/CIM langsung dari in-memory .NET assembly tanpa proses anak"]
       },
@@ -469,9 +472,10 @@
         "technique_id": "T1082",
         "name": "System Information Discovery (Diagnostic + Recon Context)",
         "tactic": "Discovery",
+        "guard_tier": "context_sensitive",
         "keywords": ["ipconfig", "hostname"],
         "required_any_context": ["whoami", "net user", "net localgroup", "nltest", "systeminfo"],
-        "required_any_wazuh_rules": ["92036", "92052"],
+        "required_any_wazuh_rules": ["92036"],
         "data_sources": ["Process: Process Creation (EID 1/4688)", "Command: Command Execution"],
         "falsepositives": ["Diagnostik jaringan rutin (ipconfig/ping) tanpa rantai recon akun/sistem tidak memicu"],
         "blind_spots": ["Perintah terpisah di jendela waktu berbeda tanpa signature recon lain"]
@@ -983,6 +987,7 @@
       "windows": ["administrator", "admin", "user_03"]
     },
     "user_profile_overrides": {
+      "win-new-02::andra": "Privileged_Staff",
       "win-new-04::andra": "Privileged_Staff"
     },
     "user_division_labels": {

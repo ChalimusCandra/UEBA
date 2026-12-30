@@ -189,6 +189,8 @@ def map_forensic_to_mitre(
         rule_tier = str(rule.get("guard_tier") or "hard").strip().lower()
         if rule_tier not in {"hard", "context_sensitive"}:
             rule_tier = "hard"
+        if tech_id == "T1082":
+            rule_tier = "context_sensitive"
         entry = {
             "technique_id": tech_id,
             "name": str(rule["name"]),
@@ -306,19 +308,120 @@ _TACTIC_STAGE_ORDER: Dict[str, int] = {
 }
 
 
+_T1059_INTERPRETERS = frozenset({
+    "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+})
+
+_NON_T1059_PROCS = frozenset({
+    "rundll32.exe", "sc.exe", "schtasks.exe", "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe",
+})
+
+_SENSITIVE_TARGET_RE = re.compile(
+    r"(?:[a-z]:\\(?:[^\\:*?\"<>|\s]+\\)*(?:restricted|secret|credential|password|payroll|gaji|lsass)[^\"'\s]*|"
+    r"/etc/(?:shadow|sudoers|passwd)|/[^\s\"']*\.ssh/[^\s\"']*|[^\s\"']*lsass\.dmp)",
+    re.IGNORECASE,
+)
+
+
+def dedupe_process_trees(trees: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Memangkas subtree pendek yang sudah menjadi bagian kontigu dari pohon proses yang lebih panjang
+    (mis. buang `ueipoobecheck.exe -> schtasks.exe` bila `svchost.exe -> ueipoobecheck.exe -> schtasks.exe` ada),
+    sambil menggabungkan `mitre_ids` dan `max_risk` tertinggi ke pohon induknya.
+    """
+    risk_rank = {"DANGEROUS": 0, "AMBIGUOUS": 1, "NOVEL": 2}
+    cleaned: List[Dict[str, Any]] = []
+    for raw in trees or []:
+        if not isinstance(raw, dict):
+            continue
+        raw_path = str(raw.get("path") or "").strip()
+        nodes = [n.strip() for n in raw_path.split("->") if n.strip()]
+        if not nodes:
+            continue
+        norm_path = " -> ".join(n.lower() for n in nodes)
+        cleaned.append({
+            "root": str(raw.get("root") or nodes[0]).strip(),
+            "path": " -> ".join(nodes),
+            "_norm": norm_path,
+            "_len": len(nodes),
+            "max_risk": str(raw.get("max_risk") or "NOVEL").upper(),
+            "mitre_ids": list(dict.fromkeys(str(m).strip() for m in (raw.get("mitre_ids") or []) if str(m).strip())),
+        })
+    merged_exact: Dict[str, Dict[str, Any]] = {}
+    for tr in cleaned:
+        key = tr["_norm"]
+        prev = merged_exact.get(key)
+        if prev is None:
+            merged_exact[key] = tr
+        else:
+            if risk_rank.get(tr["max_risk"], 9) < risk_rank.get(prev["max_risk"], 9):
+                prev["max_risk"] = tr["max_risk"]
+            for m in tr["mitre_ids"]:
+                if m not in prev["mitre_ids"]:
+                    prev["mitre_ids"].append(m)
+
+    ordered = sorted(merged_exact.values(), key=lambda x: (-x["_len"], risk_rank.get(x["max_risk"], 9), x["_norm"]))
+    kept: List[Dict[str, Any]] = []
+    for cand in ordered:
+        c_norm = cand["_norm"]
+        enclosing = None
+        for existing in kept:
+            e_norm = existing["_norm"]
+            if (
+                existing["_len"] > cand["_len"]
+                and (
+                    e_norm.startswith(c_norm + " -> ")
+                    or e_norm.endswith(" -> " + c_norm)
+                    or (" -> " + c_norm + " -> ") in e_norm
+                )
+            ):
+                enclosing = existing
+                break
+        if enclosing is not None:
+            if risk_rank.get(cand["max_risk"], 9) < risk_rank.get(enclosing["max_risk"], 9):
+                enclosing["max_risk"] = cand["max_risk"]
+            for m in cand["mitre_ids"]:
+                if m not in enclosing["mitre_ids"]:
+                    enclosing["mitre_ids"].append(m)
+            continue
+        kept.append(cand)
+
+    kept.sort(key=lambda x: (risk_rank.get(x["max_risk"], 9), -len(x["mitre_ids"]), -x["_len"], x["_norm"]))
+    return [
+        {
+            "root": tr["root"],
+            "path": tr["path"],
+            "max_risk": tr["max_risk"],
+            "mitre_ids": tr["mitre_ids"],
+        }
+        for tr in kept
+    ]
+
+
 def map_single_command_to_mitre(
     cmd_line: str,
     os_type: str = "windows",
     rule_ids: Optional[Set[str]] = None,
+    process_name: str = "",
+    parent_name: str = "",
 ) -> List[Dict[str, str]]:
-    """Memetakan 1 baris perintah spesifik ke teknik MITRE (prioritas guard_tier='hard')."""
+    """
+    Memetakan 1 baris perintah spesifik ke teknik MITRE secara ketat (ANTI-BROADCAST):
+    hanya mencocokkan teks perintah, nama proses, parent, atau Event ID yang benar-benar ada
+    pada baris tersebut (TIDAK membroadcast wazuh_rules tingkat jendela).
+    """
     txt = str(cmd_line or "").strip()
-    if not txt:
+    proc_low = str(process_name or "").strip().lower()
+    if not txt and not proc_low:
         return []
     resolved_os = "linux" if str(os_type or "windows").strip().lower() == "linux" else "windows"
     active_rules = rules_registry.get_mitre_rules(resolved_os)
-    low = txt.lower()
-    active_rule_ids = {str(r).strip().lower() for r in (rule_ids or set()) if str(r).strip()}
+    eval_txt = txt
+    if proc_low and proc_low not in txt.lower():
+        eval_txt = f"{proc_low} {txt}".strip()
+    low = eval_txt.lower()
+    # Anti-broadcast: abaikan rule_ids tingkat jendela global agar 92032/92052 tidak menempel ke semua proses.
+    active_rule_ids: Set[str] = set()
     matched: List[Dict[str, str]] = []
     seen_idx: Dict[str, int] = {}
 
@@ -327,12 +430,29 @@ def map_single_command_to_mitre(
         # T1052.001 butuh koroborasi staging/arsip level jendela sehingga tidak dinilai dari 1 baris polos USB
         if tech_id == "T1052.001":
             continue
-        indicator = _rule_matches_corpus(rule, low, cmd_lines=[txt], rule_ids=active_rule_ids)
+        if tech_id == "T1547.001" and "\\currentversion\\runnotification" in low:
+            continue
+        if tech_id == "T1059.001":
+            if proc_low in _NON_T1059_PROCS:
+                continue
+            if proc_low and proc_low not in _T1059_INTERPRETERS and not any(
+                interp in low for interp in ("powershell", "pwsh", "cmd.exe", "wscript", "cscript", "mshta", "bitsadmin")
+            ):
+                continue
+        if tech_id == "T1053.005" and proc_low and proc_low not in {"schtasks.exe", "at.exe", "eid_4698"}:
+            if not any(tok in low for tok in ("schtasks", "at.exe", "eid 4698", "eventid 4698", "event id 4698")):
+                continue
+        if tech_id == "T1547.001":
+            if not any(tok in low for tok in ("eid 13", "sysmon eid 13", "officesynchelper", "\\currentversion\\run")):
+                continue
+        indicator = _rule_matches_corpus(rule, low, cmd_lines=[eval_txt], rule_ids=active_rule_ids)
         if not indicator:
             continue
         rule_tier = str(rule.get("guard_tier") or "hard").strip().lower()
         if rule_tier not in {"hard", "context_sensitive"}:
             rule_tier = "hard"
+        if tech_id == "T1082":
+            rule_tier = "context_sensitive"
         entry = {
             "technique_id": tech_id,
             "name": str(rule["name"]),
@@ -353,10 +473,11 @@ def build_tactic_sequence_and_summary(
     process_trees: List[Dict[str, Any]],
     mitre_lookup: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
-    """Menyusun urutan taktik MITRE kronologis, status rantai terkoordinasi, dan ringkasan Bahasa Indonesia."""
+    """Menyusun urutan taktik MITRE kronologis, status rantai terkoordinasi berbasis 1 pohon/aset, dan ringkasan ID."""
     id_to_tactic = dict(mitre_lookup or {})
     seq_items: List[Dict[str, str]] = []
     seen_seq: Set[Tuple[str, str, str]] = set()
+    target_to_procs: Dict[str, Set[str]] = {}
 
     sorted_cmds = sorted(
         (c for c in (attributed_commands or []) if isinstance(c, dict)),
@@ -365,11 +486,18 @@ def build_tactic_sequence_and_summary(
     for cmd_obj in sorted_cmds:
         ts_val = str(cmd_obj.get("ts") or "")
         proc_val = str(cmd_obj.get("process") or "")
+        cmd_val = str(cmd_obj.get("cmd") or "")
+        for m_tgt in _SENSITIVE_TARGET_RE.findall(cmd_val):
+            t_norm = m_tgt.strip().lower()
+            if t_norm and proc_val:
+                target_to_procs.setdefault(t_norm, set()).add(proc_val.lower())
         for mid in cmd_obj.get("mitre_ids") or []:
             mid_s = str(mid or "").strip()
             if not mid_s:
                 continue
             tac = id_to_tactic.get(mid_s, "Unknown")
+            if tac == "Unknown":
+                continue
             key = (ts_val, mid_s, proc_val)
             if key not in seen_seq:
                 seen_seq.add(key)
@@ -387,35 +515,50 @@ def build_tactic_sequence_and_summary(
         if t and t != "Unknown" and t not in unique_tactics:
             unique_tactics.append(t)
 
-    trees = [tr for tr in (process_trees or []) if isinstance(tr, dict)]
+    trees = dedupe_process_trees([tr for tr in (process_trees or []) if isinstance(tr, dict)])
+    has_single_tree_multi_tactic = False
+    best_tree_tactics: List[str] = []
+    for tr in trees:
+        tr_tactics: List[str] = []
+        for mid in tr.get("mitre_ids") or []:
+            tac = id_to_tactic.get(str(mid or "").strip(), "Unknown")
+            if tac and tac != "Unknown" and tac not in tr_tactics:
+                tr_tactics.append(tac)
+        if len(tr_tactics) >= 2:
+            has_single_tree_multi_tactic = True
+            if len(tr_tactics) > len(best_tree_tactics):
+                best_tree_tactics = tr_tactics
+
+    shared_sensitive_targets = [t for t, ps in target_to_procs.items() if len(ps) >= 2]
+    has_shared_sensitive_target = bool(shared_sensitive_targets)
+    is_coordinated = has_single_tree_multi_tactic or has_shared_sensitive_target
+
     has_connected_multi_hop_danger = any(
         "->" in str(tr.get("path") or "")
         and str(tr.get("max_risk") or "").upper() in {"DANGEROUS", "AMBIGUOUS"}
-        and (len(tr.get("mitre_ids") or []) >= 1 and len(str(tr.get("path") or "").split("->")) >= 2)
+        and len(tr.get("mitre_ids") or []) >= 1
         for tr in trees
     )
-    # Rantai terkoordinasi bila >=2 taktik MITRE berbeda aktif, atau 1 pohon multi-hop (>=3 node) berbahaya
-    has_deep_danger_tree = any(
-        len([p for p in str(tr.get("path") or "").split("->") if p.strip()]) >= 3
-        and str(tr.get("max_risk") or "").upper() == "DANGEROUS"
-        for tr in trees
-    )
-    is_coordinated = len(unique_tactics) >= 2 or has_deep_danger_tree
 
     tree_cnt = len(trees)
-    if is_coordinated and len(unique_tactics) >= 2:
-        tactic_arrow = " -> ".join(unique_tactics[:4])
+    if has_single_tree_multi_tactic:
+        tactic_arrow = " -> ".join(best_tree_tactics[:4])
         chain_summary = (
-            f"Terdeteksi rantai terkoordinasi ({tree_cnt or 1} pohon proses) "
-            f"dengan {len(unique_tactics)} taktik MITRE berurutan ({tactic_arrow})."
+            f"Terdeteksi rantai terkoordinasi dalam 1 pohon proses "
+            f"dengan {len(best_tree_tactics)} taktik MITRE berurutan ({tactic_arrow})."
         )
-    elif is_coordinated and has_deep_danger_tree:
+    elif has_shared_sensitive_target:
         chain_summary = (
-            f"Terdeteksi 1 rantai proses multi-hop terhubung berbahaya "
-            f"({', '.join(unique_tactics) if unique_tactics else 'anomali perilaku'})."
+            f"Terdeteksi aktivitas lintas-proses terkoordinasi pada aset sensitif yang sama "
+            f"({shared_sensitive_targets[0][:60]})."
         )
     elif tree_cnt >= 2:
-        t_txt = f"hanya {len(unique_tactics)} taktik MITRE aktif ({unique_tactics[0]})" if unique_tactics else "belum ada taktik MITRE terkonfirmasi"
+        if len(unique_tactics) >= 2:
+            t_txt = f"{len(unique_tactics)} taktik MITRE berbeda muncul pada pohon terpisah ({', '.join(unique_tactics[:3])})"
+        elif len(unique_tactics) == 1:
+            t_txt = f"hanya 1 taktik MITRE aktif ({unique_tactics[0]})"
+        else:
+            t_txt = "belum ada taktik MITRE terkonfirmasi"
         chain_summary = f"Terdeteksi {tree_cnt} rantai proses terpisah (tidak saling berhubungan); {t_txt}."
     elif tree_cnt == 1 and has_connected_multi_hop_danger:
         t_txt = f"taktik {', '.join(unique_tactics)}" if unique_tactics else "anomali perilaku"

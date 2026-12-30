@@ -1125,6 +1125,10 @@ class UEBAInferenceEngine:
             risk = max(risk, 68.0)
         elif evasion_val >= 1:
             risk += 48.0 + min(25.0, (evasion_val - 1) * 12.0)
+            if tier_os == "windows_v3" and raw_hard_ev is not None and int(raw_hard_ev) >= 1:
+                # Fail-safe LOLBin / hard evasion nyata (mis. rundll32 comsvcs/Users\Public, masqueraded LOLBin)
+                # wajib minimal WARNING (>=79.5), sementara %TEMP% ambigu (hard_evasion=0) tetap di NOTICE 68-74.
+                risk = max(risk, 79.5)
             triggered_hi.append(evasion_key)
         # Novelty Tier (2D Gating): unseen_process_count / unseen_command_count sendirian
         # tanpa High-Impact atau MITRE dibatasi di bawah 65.0 agar aplikasi GUI baru dipelajari.
@@ -1505,17 +1509,27 @@ def apply_two_hop_attribution(
         if not isinstance(cand, dict):
             continue
         cmd_txt = str(cand.get("cmd") or "").strip()[:220]
+        proc_txt = str(cand.get("process") or "").strip()
+        parent_txt = str(cand.get("parent") or "").strip()
         feats_hit = [str(f) for f in (cand.get("triggered_features") or []) if str(f).strip()]
-        cmd_mitre = map_single_command_to_mitre(cmd_txt, os_type=os_type, rule_ids=rule_ids)
+        # Anti-broadcast: cocokkan MITRE per baris HANYA terhadap teks perintah/proses/parent/EID baris ini
+        cmd_mitre = map_single_command_to_mitre(
+            cmd_txt,
+            os_type=os_type,
+            rule_ids=None,
+            process_name=proc_txt,
+            parent_name=parent_txt,
+        )
         # Sinkronisasi Tier-2 (Bug #7): jangan tempelkan MITRE context_sensitive ke Two-Hop
-        # bila di level jendela tidak ada teknik aktif yang sama (atau hanya hard MITRE yang aktif).
+        # bila di level jendela tidak ada teknik aktif yang sama.
         effective_cmd_mitre = [
             m for m in cmd_mitre
             if str(m.get("guard_tier") or "hard").lower() == "hard"
             or (m["technique_id"] in window_mitre_ids)
         ]
+        verified_cmd_ids = {m["technique_id"] for m in effective_cmd_mitre}
         mitre_ids = list(dict.fromkeys(
-            [str(x) for x in (cand.get("mitre_ids") or []) if str(x).strip() and str(x) in window_mitre_ids]
+            [str(x) for x in (cand.get("mitre_ids") or []) if str(x).strip() and str(x) in verified_cmd_ids]
             + [m["technique_id"] for m in effective_cmd_mitre]
         ))
         for m in effective_cmd_mitre:
@@ -1570,14 +1584,14 @@ def apply_two_hop_attribution(
     fe["attributed_commands"] = enriched[:max_commands]
     fe["routine_commands_omitted_count"] = omitted_routine
 
-    raw_trees = list((fe.get("command_chains") or {}).get("process_trees") or [])
+    raw_trees = [dict(tr) for tr in ((fe.get("command_chains") or {}).get("process_trees") or []) if isinstance(tr, dict)]
     if not raw_trees and enriched:
         seen_paths: set = set()
         for item in enriched:
             if item["parent"] and item["process"]:
                 p_str = f"{item['parent']} -> {item['process']}"
-                if p_str not in seen_paths and len(raw_trees) < 5:
-                    seen_paths.add(p_str)
+                if p_str.lower() not in seen_paths and len(raw_trees) < 10:
+                    seen_paths.add(p_str.lower())
                     raw_trees.append({
                         "root": item["parent"],
                         "path": p_str,
@@ -1586,18 +1600,48 @@ def apply_two_hop_attribution(
                     })
     else:
         for tr in raw_trees:
-            path_low = str(tr.get("path") or "").lower()
-            best_r = str(tr.get("max_risk") or "NOVEL").upper()
-            t_mids = list(tr.get("mitre_ids") or [])
-            for item in enriched:
-                if item["process"] and item["process"].lower() in path_low:
+            tr["mitre_ids"] = list(dict.fromkeys(str(m).strip() for m in (tr.get("mitre_ids") or []) if str(m).strip()))
+        # Reset/cocokkan ulang mitre_ids pohon secara ketat per node/edge (anti-substring leak & hubungkan child ke tail)
+        for item in enriched:
+            i_proc = str(item.get("process") or "").strip()
+            i_par = str(item.get("parent") or "").strip()
+            i_proc_l = i_proc.lower()
+            i_par_l = i_par.lower()
+            matched_any = False
+            for tr in raw_trees:
+                nodes = [n.strip() for n in str(tr.get("path") or "").split("->") if n.strip()]
+                nodes_l = [n.lower() for n in nodes]
+                if not nodes_l:
+                    continue
+                is_exact_edge = False
+                if i_proc_l and i_proc_l in nodes_l:
+                    if not i_par_l:
+                        is_exact_edge = True
+                    else:
+                        for idx in range(1, len(nodes_l)):
+                            if nodes_l[idx] == i_proc_l and nodes_l[idx - 1] == i_par_l:
+                                is_exact_edge = True
+                                break
+                elif i_proc_l and i_par_l and nodes_l[-1] == i_par_l and i_proc_l not in nodes_l:
+                    # Sambungkan node anak langsung ke ujung rantai yang sama (mis. powershell.exe -> whoami.exe)
+                    nodes.append(i_proc)
+                    tr["path"] = " -> ".join(nodes)
+                    is_exact_edge = True
+                if is_exact_edge:
+                    matched_any = True
+                    best_r = str(tr.get("max_risk") or "NOVEL").upper()
                     if risk_order.get(item["risk_level"], 9) < risk_order.get(best_r, 9):
-                        best_r = item["risk_level"]
+                        tr["max_risk"] = item["risk_level"]
                     for mid in item["mitre_ids"]:
-                        if mid not in t_mids:
-                            t_mids.append(mid)
-            tr["max_risk"] = best_r
-            tr["mitre_ids"] = t_mids
+                        if mid not in tr["mitre_ids"]:
+                            tr["mitre_ids"].append(mid)
+            if not matched_any and i_par and i_proc and len(raw_trees) < 10:
+                raw_trees.append({
+                    "root": i_par,
+                    "path": f"{i_par} -> {i_proc}",
+                    "max_risk": item["risk_level"],
+                    "mitre_ids": list(item["mitre_ids"]),
+                })
 
     fe["command_chains"] = build_tactic_sequence_and_summary(
         attributed_commands=fe["attributed_commands"],

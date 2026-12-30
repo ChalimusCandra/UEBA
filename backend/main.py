@@ -79,6 +79,7 @@ from backend.database import (
     fetch_audit_logs,
     fetch_auth_user,
     fetch_evaluation_kpi_breakdown,
+    fetch_existing_eval_ai_meta,
     fetch_host_metrics_history,
     fetch_latest_host_metrics,
     fetch_recent_alerts,
@@ -98,6 +99,7 @@ from backend.database import (
     reset_to_baseline,
     revoke_service_api_key,
     rotate_service_api_key,
+    save_evaluation_ai_sync_meta,
     save_evaluation_record,
     save_host_metrics_snapshot,
     touch_auth_user_login,
@@ -1215,6 +1217,15 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
 
     ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     eval_id = f"eval-{ts_tag}-{agent_id}-{payload.user_id}-{uuid.uuid4().hex[:6]}"
+    prev_eval_snap = fetch_existing_eval_ai_meta(
+        agent_id=agent_id,
+        user_id=payload.user_id,
+        window_start=payload.window_start,
+        db_path=DB_PATH,
+    )
+    prev_ai_meta = (prev_eval_snap or {}).get("ai_sync_meta")
+    if isinstance(prev_ai_meta, dict):
+        forensic_dict["ai_sync_meta"] = dict(prev_ai_meta)
 
     effective_eval_id = save_evaluation_record(
         evaluation_id=eval_id,
@@ -1257,6 +1268,29 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
             and sev_rank.get(str(existing_alert.get("severity_level", "")).upper(), 0) >= sev_rank.get(ens_sev, 0)
         )
         if already_same_or_higher:
+            cur_total_events = int(features_dict.get("total_events") or 0)
+            cur_mitre_ids = sorted({
+                str(m.get("technique_id") or "").strip()
+                for m in (mitre_techniques or [])
+                if isinstance(m, dict) and str(m.get("technique_id") or "").strip()
+            })
+            prev_total_events = int((prev_eval_snap or {}).get("total_events") or 0)
+            ref_total = int((prev_ai_meta or {}).get("total_events") or prev_total_events or 0)
+            ref_mitre_ids = set(str(x).strip() for x in ((prev_ai_meta or {}).get("mitre_ids") or []) if str(x).strip())
+            last_ai_ts = float((prev_ai_meta or {}).get("generated_at_ts") or 0.0)
+            now_ts_ai = time.time()
+            try:
+                refresh_cooldown_sec = max(300.0, float(os.getenv("LLM_UPSERT_REFRESH_COOLDOWN_SECONDS", "300")))
+            except ValueError:
+                refresh_cooldown_sec = 300.0
+            volume_jumped = (
+                ref_total > 0
+                and (cur_total_events - ref_total) >= 200
+                and ((cur_total_events - ref_total) / float(ref_total)) >= 0.25
+            )
+            mitre_changed = bool(prev_ai_meta) and set(cur_mitre_ids) != ref_mitre_ids
+            cooldown_ok = (last_ai_ts <= 0.0) or ((now_ts_ai - last_ai_ts) >= refresh_cooldown_sec)
+
             msg_text = format_critical_alert_message(
                 user_id=payload.user_id,
                 profile_baseline=effective_profile,
@@ -1274,7 +1308,74 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 message_preview=msg_text[:300],
                 db_path=DB_PATH,
             )
-            telegram_status = "ALREADY_ALERTED_FOR_WINDOW"
+            if payload.enable_llm_explainer and (volume_jumped or mitre_changed) and cooldown_ok:
+                optimistic_meta = {
+                    "total_events": cur_total_events,
+                    "mitre_ids": cur_mitre_ids,
+                    "generated_at_ts": now_ts_ai,
+                }
+                save_evaluation_ai_sync_meta(effective_eval_id, optimistic_meta, db_path=DB_PATH)
+
+                def _refresh_ai_explanation_task(
+                    *,
+                    target_eval_id: str,
+                    target_alert_id: int,
+                    target_user: str,
+                    target_profile: str,
+                    target_host: str,
+                    target_win_start: str,
+                    target_pred: Dict[str, Any],
+                    target_forensic: Dict[str, Any],
+                    target_mitre: List[Dict[str, Any]],
+                    target_playbook: Optional[Dict[str, Any]],
+                    target_meta: Dict[str, Any],
+                ) -> None:
+                    ai_text, _ = investigate_and_explain_alert(
+                        agent_id=target_host,
+                        user_id=target_user,
+                        profile_baseline=target_profile,
+                        window_start=target_win_start,
+                        pred=target_pred,
+                        mitre_techniques=target_mitre,
+                        forensic=target_forensic,
+                        playbook=target_playbook,
+                        enable_llm_explainer=True,
+                        bypass_cooldown=True,
+                        db_path=DB_PATH,
+                    )
+                    if ai_text:
+                        update_alert_ai_explanation(target_alert_id, ai_text, db_path=DB_PATH)
+                        save_evaluation_ai_sync_meta(target_eval_id, target_meta, db_path=DB_PATH)
+                    refreshed_msg = format_critical_alert_message(
+                        user_id=target_user,
+                        profile_baseline=target_profile,
+                        host=target_host,
+                        pred=target_pred,
+                        forensic=target_forensic,
+                        mitre_techniques=target_mitre,
+                        alert_id=target_alert_id,
+                        playbook=target_playbook,
+                        ai_explanation=ai_text,
+                    )
+                    update_alert_preview(target_alert_id, refreshed_msg[:300], db_path=DB_PATH)
+
+                background_tasks.add_task(
+                    _refresh_ai_explanation_task,
+                    target_eval_id=effective_eval_id,
+                    target_alert_id=int(existing_alert["alert_id"]),
+                    target_user=payload.user_id,
+                    target_profile=effective_profile,
+                    target_host=agent_id,
+                    target_win_start=payload.window_start,
+                    target_pred=pred,
+                    target_forensic=forensic_dict,
+                    target_mitre=mitre_techniques,
+                    target_playbook=recommended_playbook,
+                    target_meta=optimistic_meta,
+                )
+                telegram_status = "AI_REFRESH_QUEUED_FOR_WINDOW"
+            else:
+                telegram_status = "ALREADY_ALERTED_FOR_WINDOW"
         else:
             alert_id = insert_alert_record(
                 evaluation_id=effective_eval_id,
@@ -1289,6 +1390,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
 
             def _investigate_and_dispatch_task(
                 *,
+                target_eval_id: str,
                 target_alert_id: int,
                 target_user: str,
                 target_profile: str,
@@ -1299,6 +1401,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 target_mitre: List[Dict[str, Any]],
                 target_playbook: Optional[Dict[str, Any]],
                 use_llm: bool,
+                total_events_snap: int,
             ) -> None:
                 ai_text, _ = investigate_and_explain_alert(
                     agent_id=target_host,
@@ -1314,6 +1417,19 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 )
                 if ai_text:
                     update_alert_ai_explanation(target_alert_id, ai_text, db_path=DB_PATH)
+                    save_evaluation_ai_sync_meta(
+                        target_eval_id,
+                        {
+                            "total_events": int(total_events_snap),
+                            "mitre_ids": sorted({
+                                str(m.get("technique_id") or "").strip()
+                                for m in (target_mitre or [])
+                                if isinstance(m, dict) and str(m.get("technique_id") or "").strip()
+                            }),
+                            "generated_at_ts": time.time(),
+                        },
+                        db_path=DB_PATH,
+                    )
                 final_msg = format_critical_alert_message(
                     user_id=target_user,
                     profile_baseline=target_profile,
@@ -1330,6 +1446,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
 
             background_tasks.add_task(
                 _investigate_and_dispatch_task,
+                target_eval_id=effective_eval_id,
                 target_alert_id=alert_id,
                 target_user=payload.user_id,
                 target_profile=effective_profile,
@@ -1340,6 +1457,7 @@ def evaluate_telemetry(payload: EvaluateRequest, background_tasks: BackgroundTas
                 target_mitre=mitre_techniques,
                 target_playbook=recommended_playbook,
                 use_llm=payload.enable_llm_explainer,
+                total_events_snap=int(features_dict.get("total_events") or 0),
             )
             telegram_status = "DISPATCHED_ASYNC"
     else:

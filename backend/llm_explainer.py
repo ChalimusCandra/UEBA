@@ -795,6 +795,7 @@ def investigate_and_explain_alert(
     forensic: Dict[str, Any],
     playbook: Optional[Dict[str, Any]] = None,
     enable_llm_explainer: bool = True,
+    bypass_cooldown: bool = False,
     db_path: Path = DB_PATH,
 ) -> Tuple[str, str]:
     """
@@ -844,7 +845,7 @@ def investigate_and_explain_alert(
 
     cache_key = (str(agent_id), str(user_id).lower(), src, f"{sev}|{cfg['base_url']}|{cfg['model']}")
     now_ts = time.time()
-    if cfg["cooldown_seconds"] > 0:
+    if cfg["cooldown_seconds"] > 0 and not bypass_cooldown:
         with _COOLDOWN_LOCK:
             cached = _EXPLANATION_CACHE.get(cache_key)
             if cached and (now_ts - cached[0]) < cfg["cooldown_seconds"]:
