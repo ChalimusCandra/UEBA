@@ -22,6 +22,7 @@ import argparse
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -415,6 +416,19 @@ WINDOWS_PLUMBING_PROCS = {
     "identity_helper.exe",
     "bravecrashhandler.exe",
     "bravecrashhandler64.exe",
+    "pingsender.exe",
+    "gpu_encoder_helper.exe",
+    "braveupdate.exe",
+    "braveupdatecore.exe",
+    "default-browser-agent.exe",
+    "liveupdatechecker.exe",
+    "opera_autoupdate.exe",
+    "jsrtmon2.exe",
+    "nvshim.exe",
+    "oawrapper.exe",
+    "nvtmrep.exe",
+    "platform_experience_helper.exe",
+    "platform_experiences_helper.exe",
 }
 
 WINDOWS_LINEAGE_RISKY_PARENTS = {
@@ -781,8 +795,19 @@ def _normalize_win_pid(raw_pid: Any) -> str:
     return val
 
 
+_SAFE_IDE_SHELL_INTEGRATION_PATH_RE = re.compile(
+    r"(?i)\\resources\\app\\out\\vs\\workbench\\contrib\\terminal\\common\\scripts\\shellintegration\.ps1$"
+)
+
+_IDE_4104_HARD_MARKERS = (
+    "downloadstring", "downloadfile", "frombase64string", "-encodedcommand",
+    "net.webclient", "http://", "https://", "amsiutils",
+    "add-mppreference", "set-mppreference", "start-bitstransfer",
+)
+
+
 def _is_win_4104_noise(sb_text: str, sb_path: str) -> bool:
-    """Menyaring noise internal PowerShell 4104 sebelum menyentuh bucket atau metrik."""
+    """Menyaring noise internal PowerShell 4104 (modul OS & shellIntegration.ps1 IDE resmi) sebelum menyentuh bucket atau metrik."""
     txt = str(sb_text or "").strip()
     if not txt:
         return True
@@ -791,6 +816,14 @@ def _is_win_4104_noise(sb_text: str, sb_path: str) -> bool:
     if "__psscriptpolicytest_" in low or "priv_ops_audit.ps1" in low or "priv_ops_audit.ps1" in path_low:
         return True
     if path_low.startswith(WINDOWS_4104_BUILTIN_MODULE_PREFIXES):
+        return True
+    # Application-agnostic: skrip integrasi terminal resmi VS Code / Antigravity / Cursor / Windsurf / VSCodium
+    if (
+        path_low
+        and ".." not in path_low
+        and _SAFE_IDE_SHELL_INTEGRATION_PATH_RE.search(path_low)
+        and not any(tok in low for tok in _IDE_4104_HARD_MARKERS)
+    ):
         return True
     if not _PS_4104_ATTACK_RE.search(txt):
         return True
@@ -928,10 +961,87 @@ _REG_DANGEROUS_KEY_RE = re.compile(
 )
 
 _REG_SAFE_QUERY_INVENTORY_RE = re.compile(
-    r"(?i)\breg(?:\.exe)?\s+query\s+\"?(?:hklm|hkcu|hkey_local_machine|hkey_current_user)\\"
-    r"(?:software\\(?:wow6432node\\)?(?:python|javasoft|node\.js|microsoft\\visualstudio|"
-    r"microsoft\\windows\\currentversion\\uninstall|classes))(?=[\\\"'\s]|$)"
+    r"(?i)^\s*(?:\"[^\"]*reg(?:\.exe)?\"|[^\s\"]*reg(?:\.exe)?)\s+query\s+"
+    r"\"?(?:hklm|hkcu|hkcr|hkey_local_machine|hkey_current_user|hkey_classes_root)\\"
+    r"(?:software|classes)\\"
 )
+
+_REG_QUERY_BLOCKED_KEY_RE = re.compile(
+    r"(?i)(?:\\sam\b|\\security\b|\\system\b|\\ntds\b|\\lsa\b|\\wdigest\b|\\winlogon\b|"
+    r"\\currentversion\\run(?:once|onceex|services)?\b|\\image file execution options\\|"
+    r"\\currentcontrolset\\services\\|\\policies\\|\\putty\b|\\winscp\b|\\openssh\b|"
+    r"\\credentials?\b|\\passwords?\b|\\secrets?\b|\\vault\b|\\dpapi\b|\\oneauth\b|"
+    r"\\clsid\\|\\inprocserver32\\|\\localserver32\\)"
+)
+
+_REG_SAFE_PROTOCOL_EXPORT_RE = re.compile(
+    r"(?i)^\s*(?:\"[^\"]*reg(?:\.exe)?\"|[^\s\"]*reg(?:\.exe)?)\s+export\s+"
+    r"\"?(?:hkcu|hkey_current_user)\\software\\classes\\[a-z0-9_.\-]+\\shell\\open\\command\"?\s+"
+    r"\"?[a-z]:\\users\\[^\"\\]+\\[^\"<>|*?]+\.reg\"?(?:\s+/y)?\s*$"
+)
+
+_PS_DEV_WRAPPER_MARKER_RE = re.compile(
+    r"(?i)(?:\[System\.Net\.WebRequest\]::DefaultWebProxy\s*=\s*New-Object\s+System\.Net\.WebProxy\(\$env:HTTP_PROXY\)|"
+    r"\$OutputEncoding\s*=\s*\[System\.Text\.UTF8Encoding\]::new\(\$false\))"
+)
+
+_PS_DEV_CLI_HEAD_RE = re.compile(
+    r"(?i)^\s*(?:\"[^\"]*(?:powershell|pwsh)(?:\.exe)?\"|[^\s\"]*(?:powershell|pwsh)(?:\.exe)?)\s+"
+    r"(?:-(?:noprofile|noninteractive|nologo)\s+)*-command\s+"
+    r"\"?\s*(?:git|python3?|node|npm|npx|pnpm|yarn|pytest|pip3?|cargo|go|dotnet|javac|mvn|gradle|"
+    r"get-childitem|select-string|get-content|test-path|resolve-path|write-host|get-item)\b"
+)
+
+_PS_DEV_WRAPPER_BLOCK_RE = re.compile(
+    r"(?i)(?:\b(?:whoami|nltest|systeminfo|quser|qwinsta|schtasks|vssadmin|bcdedit|wevtutil|"
+    r"certutil|bitsadmin|mshta|rundll32|regsvr32|cipher|curl|wget|compress-archive|"
+    r"stop-service|disable-localuser|add-mppreference|set-mppreference|new-service|new-localuser|"
+    r"secret|apikey|api_key|token|payroll|gaji)\b|"
+    r"\bnet1?\s+(?:user|localgroup|group|use|share|view)\b|"
+    r"\bsc\s+(?:create|config|delete)\b|"
+    r"\breg\s+(?:add|delete|save|import|dump)\b|"
+    r"\\restricted\\|-executionpolicy\s+bypass|-w(?:indowstyle)?\s+hidden)"
+)
+
+_NOISE_TAILSCALE_V4_NET = ipaddress.ip_network("100.64.0.0/10")
+_NOISE_TAILSCALE_V6_NET = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+_NOISE_NET_TELEMETRY_EXACT = frozenset({
+    "wpad",
+    "dns.google.com",
+    "dns.google",
+    "mozilla.cloudflare-dns.com",
+    "incoming.telemetry.mozilla.org",
+    "ecs.office.com",
+})
+
+
+def _is_noise_network_target(raw_target: str) -> bool:
+    """Menyaring IP multicast, link-local, unspecified, Tailscale, wpad, & host telemetri dari observed_targets."""
+    tok = str(raw_target or "").strip().lower().rstrip(".")
+    if not tok or tok in _LOOPBACK_IPS or tok in _NOISE_NET_TELEMETRY_EXACT:
+        return True
+    try:
+        ip_obj = ipaddress.ip_address(tok)
+        if (
+            ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+            or str(ip_obj) == "10.0.0.0"
+        ):
+            return True
+        if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _NOISE_TAILSCALE_V4_NET:
+            return True
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in _NOISE_TAILSCALE_V6_NET:
+            return True
+        return False
+    except ValueError:
+        pass
+    for sfx in _DNS_NOISE_SUFFIXES:
+        bare = sfx.lstrip(".")
+        if tok == bare or tok.endswith(sfx):
+            return True
+    return False
 
 _PS_DANGEROUS_ARGS_RE = re.compile(
     r"(?i)(?:(?:^|\s)-(?:enc|encodedcommand)(?:\s|$)|frombase64string|downloadstring|"
@@ -982,15 +1092,23 @@ def _is_benign_reg_metadata_cmd(cmd_line: str, parent_name: str = "") -> bool:
     low = str(cmd_line or "").strip().lower()
     if not low:
         return False
-    if _REG_DANGEROUS_KEY_RE.search(low):
-        return False
     if parent_name and parent_name.lower() in _REG_SHELL_OR_LOLBIN_PARENTS:
+        return False
+    # Pengecualian sempit baca-saja: export protocol handler HKCU\<app>\shell\open\command oleh app non-shell (mis. Discord)
+    if (
+        parent_name
+        and ".." not in low
+        and _REG_SAFE_PROTOCOL_EXPORT_RE.match(low)
+        and not any(tok in low for tok in ("\\sam\\", "\\security\\", "\\run\\", "\\clsid\\", "\\inprocserver32\\"))
+    ):
+        return True
+    if _REG_DANGEROUS_KEY_RE.search(low):
         return False
     if _REG_SAFE_UNINSTALL_VAL_RE.search(low):
         return True
     if _REG_SAFE_CLASSES_PROTOCOL_RE.search(low):
         return True
-    if _REG_SAFE_QUERY_INVENTORY_RE.search(low):
+    if _REG_SAFE_QUERY_INVENTORY_RE.search(low) and not _REG_QUERY_BLOCKED_KEY_RE.search(low):
         return True
     return False
 
@@ -1211,6 +1329,12 @@ def _is_benign_powershell_launch(cmd_line: str, parent_name: str = "") -> bool:
         return True
     if _PS_AI_IDE_HIDDEN_PROBE_RE.search(raw):
         return True
+    # Wrapper developer / AI coding agent bersih (tanpa cradle, obfuskasi, recon akun, maupun persistensi)
+    if not _PS_DEV_WRAPPER_BLOCK_RE.search(raw):
+        if _PS_DEV_WRAPPER_MARKER_RE.search(raw):
+            return True
+        if _PS_DEV_CLI_HEAD_RE.search(raw):
+            return True
     return False
 
 
@@ -2747,7 +2871,7 @@ class CrossOSCollector:
             img_raw = str(ev.get("image") or "").strip()
             img_proc = Path(img_raw.replace("\\", "/")).name.lower() if img_raw else ""
             dest_ip = str(ev.get("destinationIp") or "").strip()
-            is_external_dest = bool(dest_ip) and dest_ip.lower() not in _LOOPBACK_IPS
+            is_external_dest = bool(dest_ip) and not _is_noise_network_target(dest_ip)
             if is_external_dest:
                 bucket.add_unique(bucket.targets, dest_ip)
             is_temp_net_bin = any(t in img_raw.lower() for t in ("\\temp\\", "\\users\\public\\", "\\appdata\\local\\temp\\"))
@@ -2796,10 +2920,10 @@ class CrossOSCollector:
             meta_4104["hard_evasion_lolbin_count"] = int(meta_4104.get("hard_evasion_lolbin_count", 0)) + 1
             for um in _URL_HOST_RE.findall(sb_text):
                 host_tok = um.lower()
-                if host_tok not in _LOOPBACK_IPS:
+                if not _is_noise_network_target(host_tok):
                     bucket.add_unique(bucket.targets, host_tok)
             for m_ip in _IPV4_RE.findall(sb_text):
-                if m_ip not in _LOOPBACK_IPS:
+                if not _is_noise_network_target(m_ip):
                     bucket.add_unique(bucket.targets, m_ip)
             if sb_path and not any(ig in sb_path.lower() for ig in WINDOWS_IGNORE_TARGET_SUBSTRS):
                 bucket.add_unique(bucket.targets, sb_path)

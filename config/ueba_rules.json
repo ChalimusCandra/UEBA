@@ -439,12 +439,12 @@
       },
       {
         "technique_id": "T1105",
-        "name": "Ingress Tool Transfer (BITS / Sysmon Alert)",
+        "name": "Ingress Tool Transfer (BITS)",
         "tactic": "Command and Control",
         "keywords": ["bitsadmin /transfer"],
-        "wazuh_rules": ["92213"],
-        "data_sources": ["Process: Process Creation (EID 1/4688)", "Wazuh Rule 92213"],
-        "falsepositives": ["Job BITS admin manual jarang digunakan dalam aktivitas staf biasa"],
+        "wazuh_rules": [],
+        "data_sources": ["Process: Process Creation (EID 1/4688)"],
+        "falsepositives": ["Rule Wazuh 92213 dilepas karena ikut menyala untuk pembuatan file normal IDE/SDK/installer; T1105 hanya menyala pada bukti transfer BITS/certutil/CLI downloader nyata"],
         "blind_spots": ["Transfer file via API COM BackgroundCopyManager tanpa bitsadmin.exe"]
       },
       {
