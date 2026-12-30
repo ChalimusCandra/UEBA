@@ -5679,6 +5679,21 @@ document.addEventListener("DOMContentLoaded", async () => {
   bindResourcesHandlers();
   bindStage4bUiHandlers();
 
+  // Toggle visibilitas password login SOC
+  const socPassToggle = document.getElementById("btn-toggle-soc-pass");
+  const socPassInput = document.getElementById("soc-login-pass");
+  if (socPassToggle && socPassInput) {
+    socPassToggle.addEventListener("click", () => {
+      const showing = socPassInput.type === "text";
+      socPassInput.type = showing ? "password" : "text";
+      socPassToggle.setAttribute("aria-pressed", showing ? "false" : "true");
+      socPassToggle.setAttribute("aria-label", showing ? "Tampilkan password" : "Sembunyikan password");
+      socPassToggle.setAttribute("title", showing ? "Tampilkan password" : "Sembunyikan password");
+      socPassToggle.querySelector(".eye-open")?.classList.toggle("hidden", !showing);
+      socPassToggle.querySelector(".eye-closed")?.classList.toggle("hidden", showing);
+    });
+  }
+
   // Form Login SOC Dashboard
   const loginForm = document.getElementById("soc-login-form");
   if (loginForm) {

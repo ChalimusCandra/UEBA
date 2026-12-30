@@ -360,6 +360,20 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("btn-dep-logout")?.addEventListener("click", handleDeployLogout);
 
+  const depPassToggle = document.getElementById("btn-toggle-deploy-pass");
+  const depPassInput = document.getElementById("deploy-login-pass");
+  if (depPassToggle && depPassInput) {
+    depPassToggle.addEventListener("click", () => {
+      const showing = depPassInput.type === "text";
+      depPassInput.type = showing ? "password" : "text";
+      depPassToggle.setAttribute("aria-pressed", showing ? "false" : "true");
+      depPassToggle.setAttribute("aria-label", showing ? "Tampilkan password" : "Sembunyikan password");
+      depPassToggle.setAttribute("title", showing ? "Tampilkan password" : "Sembunyikan password");
+      depPassToggle.querySelector(".eye-open")?.classList.toggle("hidden", !showing);
+      depPassToggle.querySelector(".eye-closed")?.classList.toggle("hidden", showing);
+    });
+  }
+
   const loginForm = document.getElementById("deploy-login-form");
   if (loginForm) {
     loginForm.addEventListener("submit", async e => {
