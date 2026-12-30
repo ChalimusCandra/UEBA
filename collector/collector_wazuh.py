@@ -22,6 +22,7 @@ import argparse
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+import hashlib
 import ipaddress
 import json
 import os
@@ -1648,6 +1649,8 @@ class CrossOSCollector:
         self._last_win_user_by_agent: Dict[str, Tuple[str, float]] = {}
         # Rolling cache lineage (TTL 60 menit, maks 2000 entri) untuk anti-boundary-split pohon proses
         self._lineage_cache: Dict[str, Tuple[str, str, float]] = {}
+        # Cache hash payload open bucket terakhir yang berhasil di-POST (hindari UPSERT ulang saat idle)
+        self._last_posted_hashes: Dict[str, str] = {}
 
     def _record_lineage(
         self,
@@ -3506,6 +3509,7 @@ class CrossOSCollector:
 
         if scope == "full_seed":
             self.open_buckets.clear()
+            self._last_posted_hashes.clear()
             self.state["entity_profiles"] = {}
             self.state["win_sid_maps"] = {}
             self.state["known_win_users"] = {}
@@ -3514,6 +3518,7 @@ class CrossOSCollector:
         elif scope == "agent_specific" and target_agent:
             for bkey in [k for k, b in self.open_buckets.items() if b.agent_id == target_agent]:
                 self.open_buckets.pop(bkey, None)
+                self._last_posted_hashes.pop(bkey, None)
             self.state.get("win_sid_maps", {}).pop(target_agent, None)
             self.state.get("known_win_users", {}).pop(target_agent, None)
             profiles = self.state.get("entity_profiles", {})
@@ -3561,12 +3566,18 @@ class CrossOSCollector:
     ) -> Dict[str, Any]:
         """Menjalankan 1 siklus pembacaan incremental, agregasi 1h, & evaluasi backend."""
         self._apply_reset_signal_if_needed(local_file=local_file, dry_run=dry_run)
+        state_dirty = False
         if not dry_run:
-            self.sync_learned_profiles(force=False)
+            sync_res = self.sync_learned_profiles(force=False)
+            if isinstance(sync_res, dict) and sync_res.get("status") == "synced":
+                self._last_posted_hashes.clear()
+                state_dirty = True
         if local_file is not None:
             lines, _ = self._read_local_incremental(local_file, from_beginning=from_beginning)
         else:
             lines, _ = self._read_vps_incremental(from_beginning=from_beginning)
+        if lines:
+            state_dirty = True
 
         parsed_events = 0
         for line in lines:
@@ -3589,11 +3600,15 @@ class CrossOSCollector:
                 bucket = self.open_buckets[bkey]
                 if bkey in closed_set and is_closed:
                     self.open_buckets.pop(bkey, None)
+                    self._last_posted_hashes.pop(bkey, None)
+                    state_dirty = True
                     continue
                 if bucket.total_events <= 0:
                     if is_closed:
                         self.state.get("open_bucket_meta", {}).pop(self._bucket_meta_key(bucket), None)
                         self.open_buckets.pop(bkey, None)
+                        self._last_posted_hashes.pop(bkey, None)
+                        state_dirty = True
                     continue
 
                 payload, new_vocab = self.build_evaluate_payload(bucket)
@@ -3603,6 +3618,13 @@ class CrossOSCollector:
                     if is_closed:
                         self.state.get("open_bucket_meta", {}).pop(self._bucket_meta_key(bucket), None)
                         self.open_buckets.pop(bkey, None)
+                        self._last_posted_hashes.pop(bkey, None)
+                    continue
+
+                payload_hash = hashlib.sha256(
+                    json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+                if (not is_closed) and self._last_posted_hashes.get(bkey) == payload_hash:
                     continue
 
                 try:
@@ -3616,6 +3638,8 @@ class CrossOSCollector:
                     results.append({"mode": "retry_pending", "closed": is_closed, "entity": bkey, "error": str(post_exc)})
                     continue
 
+                self._last_posted_hashes[bkey] = payload_hash
+                state_dirty = True
                 ens = (resp.get("model_predictions") or {}).get("hybrid_ensemble") or {}
                 life = resp.get("baseline_lifecycle") or {}
                 sev = str(ens.get("severity") or "NORMAL")
@@ -3635,8 +3659,9 @@ class CrossOSCollector:
                     self.state.setdefault("closed_windows", []).append(bkey)
                     self.state.get("open_bucket_meta", {}).pop(self._bucket_meta_key(bucket), None)
                     self.open_buckets.pop(bkey, None)
+                    self._last_posted_hashes.pop(bkey, None)
         finally:
-            if not dry_run:
+            if not dry_run and state_dirty:
                 self.save_state()
 
         return {
@@ -3727,10 +3752,11 @@ def main() -> int:
                 dry_run=args.dry_run,
                 from_beginning=(args.from_beginning and first_pass),
             )
-            print(
-                f"[POLL] lines={summary['lines_read']} events={summary['events_ingested']} "
-                f"evaluated={len(summary['evaluated'])} open_buckets={summary['open_buckets_remaining']}"
-            )
+            if first_pass or summary["lines_read"] > 0 or summary["evaluated"]:
+                print(
+                    f"[POLL] lines={summary['lines_read']} events={summary['events_ingested']} "
+                    f"evaluated={len(summary['evaluated'])} open_buckets={summary['open_buckets_remaining']}"
+                )
         except Exception as exc:
             print(f"[WARN] Gagal siklus collector: {exc}", file=sys.stderr)
         first_pass = False
