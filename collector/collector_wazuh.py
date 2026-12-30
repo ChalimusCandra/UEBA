@@ -555,6 +555,10 @@ _PAM_OPEN_UID_RE = re.compile(
     r"pam_unix\([^)]+:session\):\s+session\s+opened\s+for\s+user\s+(?P<user>[A-Za-z0-9_.\-]+)\(uid=(?P<uid>\d+)\)",
     re.IGNORECASE,
 )
+_PAM_OPEN_BY_UID_RE = re.compile(
+    r"pam_unix\([^)]+:session\):\s+session\s+opened\s+for\s+user\s+\S+.*?\bby\s+(?P<user>[A-Za-z0-9_.\-]+)\(uid=(?P<uid>\d+)\)",
+    re.IGNORECASE,
+)
 _SUDO_CMD_RE = re.compile(
     r"sudo(?:\[\d+\])?:\s*(?P<actor>[A-Za-z0-9_.\-]+)\s*:.*COMMAND=(?P<cmd>.+)$"
 )
@@ -571,6 +575,9 @@ _AUDIT_KEY_RE = re.compile(r'\bkey="([^"]+)"')
 _AUDIT_PID_RE = re.compile(r"\bpid=(\d+)")
 _AUDIT_PPID_RE = re.compile(r"\bppid=(\d+)")
 _AUDIT_PROCTITLE_RE = re.compile(r"\bproctitle=([0-9a-fA-F]+)")
+_AUDIT_CWD_RE = re.compile(r'\bcwd="([^"]+)"')
+_HOME_USER_RE = re.compile(r"^/home/([A-Za-z0-9_.\-]{2,32})(?:/|$)")
+_SAFE_LINUX_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]{0,31}$")
 _ENCODED_CMD_RE = re.compile(
     r"(?:^|\s)-(?:e|en|enc|enco|encodedcommand)\s+[A-Za-z0-9+/=]{12,}",
     re.IGNORECASE,
@@ -2058,9 +2065,7 @@ class CrossOSCollector:
                 m = _AUDIT_AUID_RE.search(full_log)
                 if m:
                     raw_auid = m.group(1) or m.group(2) or ""
-            user_id = self._resolve_linux_auid(agent_id, raw_auid)
-            if not user_id or user_id in self.exclude_users:
-                return
+            raw_auid_s = str(raw_auid or "").strip()
 
             audit_key = str(audit.get("key") or "")
             if not audit_key:
@@ -2087,6 +2092,44 @@ class CrossOSCollector:
 
             cmd_base = Path(exe or (args[0] if args else cmd_line.split(" ", 1)[0])).name.lower().strip('":\' ')
             cmd_lower = cmd_line.lower()
+
+            # Auto-learn mapping auid -> username Linux secara generik (agar UID 1000 pada host baru
+            # seperti LIN-ANDRA tidak tertelan --exclude-users uid_1000 sebelum login SSH ulang).
+            if raw_auid_s.isdigit() and 1000 <= int(raw_auid_s) < 4294967295:
+                existing_umap = self.state.get("uid_maps", {}).get(agent_id, {})
+                if cmd_base == "unix_chkpwd":
+                    chk_parts = args if len(args) >= 2 else cmd_line.split()
+                    if len(chk_parts) >= 2 and raw_auid_s not in existing_umap and not (
+                        agent_id in self.lab_uid_fallback_hosts and raw_auid_s in DEFAULT_LINUX_UID_MAP
+                    ):
+                        cand_chk_u = str(chk_parts[1]).strip().strip('"\'').lower()
+                        if (
+                            cand_chk_u
+                            and cand_chk_u not in LINUX_SYSTEM_NOISE_USERS
+                            and _SAFE_LINUX_USER_RE.match(cand_chk_u)
+                        ):
+                            self._record_linux_uid_mapping(agent_id, raw_auid_s, cand_chk_u)
+                elif raw_auid_s not in existing_umap and not (
+                    agent_id in self.lab_uid_fallback_hosts and raw_auid_s in DEFAULT_LINUX_UID_MAP
+                ):
+                    cwd_raw = str(audit.get("cwd") or "").strip().strip('"')
+                    if not cwd_raw:
+                        mcwd = _AUDIT_CWD_RE.search(full_log)
+                        if mcwd:
+                            cwd_raw = mcwd.group(1).strip()
+                    mhome = _HOME_USER_RE.match(cwd_raw) if cwd_raw else None
+                    if mhome:
+                        home_u = mhome.group(1).strip().lower()
+                        if (
+                            home_u
+                            and home_u not in LINUX_SYSTEM_NOISE_USERS
+                            and _SAFE_LINUX_USER_RE.match(home_u)
+                        ):
+                            self._record_linux_uid_mapping(agent_id, raw_auid_s, home_u)
+
+            user_id = self._resolve_linux_auid(agent_id, raw_auid_s)
+            if not user_id or user_id in self.exclude_users:
+                return
             pid = str(audit.get("pid") or "").strip()
             if not pid:
                 mpid = _AUDIT_PID_RE.search(full_log)
@@ -2269,6 +2312,9 @@ class CrossOSCollector:
         pam_m = _PAM_OPEN_UID_RE.search(full_log)
         if pam_m:
             self._record_linux_uid_mapping(agent_id, pam_m.group("uid"), pam_m.group("user"))
+        pam_by_m = _PAM_OPEN_BY_UID_RE.search(full_log)
+        if pam_by_m:
+            self._record_linux_uid_mapping(agent_id, pam_by_m.group("uid"), pam_by_m.group("user"))
 
         acc_m = _SSH_ACCEPTED_RE.search(full_log)
         if acc_m:

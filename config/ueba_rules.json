@@ -988,7 +988,8 @@
     },
     "user_profile_overrides": {
       "win-new-02::andra": "Privileged_Staff",
-      "win-new-04::andra": "Privileged_Staff"
+      "win-new-04::andra": "Privileged_Staff",
+      "lin-andra::andra": "Linux_Sudoer_Admin"
     },
     "user_division_labels": {
       "win-new-03::user_01": "Divisi Administrasi Umum",
