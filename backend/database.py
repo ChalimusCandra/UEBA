@@ -2268,6 +2268,65 @@ def create_service_api_key(
     }
 
 
+def provision_agent_heartbeat_key(
+    agent_name: str,
+    created_by: str = "deploy_ott",
+    db_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Menerbitkan Service API Key unik per-agent dengan scope minimal 'host_metrics_only'
+    saat OTT bootstrap dikonsumsi. Menutup key lama untuk agent_name yang sama agar tidak menumpuk.
+    """
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_agent = str(agent_name or "").strip()
+    if not clean_agent:
+        raise ValueError("agent_name wajib diisi untuk auto-provisioning heartbeat key.")
+    key_name = f"hb-auto:{clean_agent}"[:80]
+    now_iso = _utc_now_iso()
+    with _db_lock, get_connection(target_db) as conn:
+        conn.execute(
+            """
+            UPDATE service_api_keys
+            SET is_active = 0, revoked_at = COALESCE(revoked_at, ?)
+            WHERE is_active = 1 AND scope = 'host_metrics_only' AND LOWER(name) = LOWER(?)
+            """,
+            (now_iso, key_name),
+        )
+        conn.commit()
+    return create_service_api_key(
+        name=key_name,
+        scope="host_metrics_only",
+        created_by=created_by,
+        db_path=target_db,
+    )
+
+
+def revoke_agent_heartbeat_keys(
+    agent_name: str,
+    db_path: Optional[Path] = None,
+) -> int:
+    """Mencabut Service API Key auto-heartbeat (hb-auto:<agent>) milik agent yang dihapus."""
+    target_db = db_path or DB_PATH
+    init_db(target_db)
+    clean_agent = str(agent_name or "").strip()
+    if not clean_agent:
+        return 0
+    key_name = f"hb-auto:{clean_agent}"[:80]
+    now_iso = _utc_now_iso()
+    with _db_lock, get_connection(target_db) as conn:
+        cnt = conn.execute(
+            """
+            UPDATE service_api_keys
+            SET is_active = 0, revoked_at = COALESCE(revoked_at, ?)
+            WHERE is_active = 1 AND scope = 'host_metrics_only' AND LOWER(name) = LOWER(?)
+            """,
+            (now_iso, key_name),
+        ).rowcount
+        conn.commit()
+    return int(cnt or 0)
+
+
 def list_service_api_keys(db_path: Optional[Path] = None) -> List[Dict[str, Any]]:
     target_db = db_path or DB_PATH
     init_db(target_db)
@@ -2657,6 +2716,23 @@ def delete_agent_safely(
             """,
             (clean_id, clean_id, ag_name, ag_name),
         ).rowcount
+        now_rev_iso = _utc_now_iso()
+        hb_names = [f"hb-auto:{clean_id}"[:80]]
+        if ag_name and ag_name.lower() != clean_id.lower():
+            hb_names.append(f"hb-auto:{ag_name}"[:80])
+        rev_hb_keys = 0
+        for hbn in hb_names:
+            rev_hb_keys += int(
+                conn.execute(
+                    """
+                    UPDATE service_api_keys
+                    SET is_active = 0, revoked_at = COALESCE(revoked_at, ?)
+                    WHERE is_active = 1 AND scope = 'host_metrics_only' AND LOWER(name) = LOWER(?)
+                    """,
+                    (now_rev_iso, hbn),
+                ).rowcount
+                or 0
+            )
         del_agent = conn.execute("DELETE FROM agents WHERE agent_id = ?", (clean_id,)).rowcount
         if del_allow or del_learned:
             bump_learned_policy_etag(conn, "system_delete_agent")
@@ -2672,6 +2748,7 @@ def delete_agent_safely(
         "deleted_allowlist_rules": int(del_allow),
         "deleted_learned_profiles": int(del_learned),
         "deleted_host_metrics": int(del_metrics),
+        "revoked_heartbeat_keys": int(rev_hb_keys),
     }
 
 

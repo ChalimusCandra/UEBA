@@ -17,6 +17,7 @@ import html as html_lib
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -92,6 +93,7 @@ from backend.database import (
     insert_alert_record,
     insert_audit_log,
     list_service_api_keys,
+    provision_agent_heartbeat_key,
     refresh_existing_alert_snapshot,
     reset_to_baseline,
     revoke_service_api_key,
@@ -870,6 +872,7 @@ def create_agent_deploy_token(payload: DeployTokenRequest, request: Request):
             ttl_minutes=payload.ttl_minutes,
             public_api_base=inferred_base,
             include_sysmon=payload.include_sysmon,
+            include_heartbeat=payload.include_heartbeat,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -906,11 +909,34 @@ def download_bootstrap_by_ott(token: str):
             token,
             preview_only=False,
             key_provisioner=wazuh_connector.provision_agent_key,
+            heartbeat_key_provisioner=lambda ag_name: provision_agent_heartbeat_key(
+                agent_name=ag_name,
+                created_by="deploy_ott",
+                db_path=DB_PATH,
+            ),
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=410, detail=str(exc)) from exc
+
+    if meta.get("heartbeat_key_provisioned"):
+        insert_audit_log(
+            actor="deploy_ott",
+            action="AUTO_PROVISION_HEARTBEAT_KEY",
+            target=str(meta.get("agent_name") or "unknown"),
+            summary=(
+                f"Auto-provisioning Service Key 'host_metrics_only' untuk heartbeat "
+                f"agent '{meta.get('agent_name')}' (key_id={meta.get('heartbeat_key_id') or '-'})."
+            ),
+            details={
+                "key_id": meta.get("heartbeat_key_id"),
+                "scope": "host_metrics_only",
+                "os_type": meta.get("os_type"),
+                "network_mode": meta.get("network_mode"),
+            },
+            db_path=DB_PATH,
+        )
 
     return PlainTextResponse(
         content=script_text,
@@ -919,6 +945,38 @@ def download_bootstrap_by_ott(token: str):
             "Content-Disposition": f'inline; filename="{filename}"',
             "Cache-Control": "no-store, no-cache, must-revalidate",
             "X-Wazuh-Enrollment-Mode": str(meta.get("enrollment_mode", "authd_1515")),
+            "X-UEBA-Heartbeat-Enabled": "1" if meta.get("include_heartbeat") else "0",
+            "X-UEBA-Heartbeat-Key-Provisioned": "1" if meta.get("heartbeat_key_provisioned") else "0",
+        },
+    )
+
+
+@app.get("/api/v1/agents/heartbeat-script/{os_type}")
+def get_heartbeat_script(os_type: Literal["linux", "windows"]):
+    """
+    Menyajikan skrip collector heartbeat resource VM (60 detik) secara read-only
+    untuk opsi Auto-Heartbeat pada bootstrap agent. Tidak memuat rahasia apa pun.
+    """
+    if os_type == "linux":
+        script_path = SYSTEM_ROOT / "infra" / "monitoring" / "ueba_host_heartbeat.sh"
+        filename = "ueba_host_heartbeat.sh"
+    else:
+        script_path = SYSTEM_ROOT / "infra" / "monitoring" / "ueba_host_heartbeat.ps1"
+        filename = "ueba_host_heartbeat.ps1"
+
+    if not script_path.exists():
+        raise HTTPException(status_code=404, detail=f"Berkas skrip '{filename}' tidak ditemukan.")
+
+    content = script_path.read_text(encoding="utf-8")
+    if os_type == "linux":
+        content = content.replace("\r\n", "\n").replace("\r", "\n")
+
+    return PlainTextResponse(
+        content=content,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
         },
     )
 
@@ -952,12 +1010,16 @@ def get_deploy_script_authenticated(
     group_name: Optional[str] = Query(default=None),
     timezone_name: str = Query(default="Asia/Makassar"),
     include_sysmon: bool = Query(default=False),
+    include_heartbeat: bool = Query(default=False),
 ):
     """Mengambil pratinjau skrip bootstrap dan tautan paket resmi Wazuh untuk integrasi API/Postman."""
     grp = group_name if isinstance(group_name, str) and group_name.strip() else ("linux-group" if os_type == "linux" else "windows-group")
     tz_clean = timezone_name if isinstance(timezone_name, str) and timezone_name.strip() else "Asia/Makassar"
     use_sysmon = bool(include_sysmon) if os_type == "windows" else False
-    sysmon_cfg_url = f"{str(request.base_url).rstrip('/')}/api/v1/agents/sysmon-config" if use_sysmon else ""
+    use_heartbeat = bool(include_heartbeat)
+    api_root = re.sub(r"/api/v1/?$", "", str(request.base_url).strip().rstrip("/"))
+    sysmon_cfg_url = f"{api_root}/api/v1/agents/sysmon-config" if use_sysmon else ""
+    hb_script_url = f"{api_root}/api/v1/agents/heartbeat-script/{os_type}" if use_heartbeat else ""
     try:
         mgr, resolved_mode = resolve_manager_host(network_mode=network_mode, manager_ip_override=manager_ip)
         if os_type == "linux":
@@ -967,6 +1029,9 @@ def get_deploy_script_authenticated(
                 group_name=grp,
                 timezone_name=tz_clean,
                 authd_pass="",
+                include_heartbeat=use_heartbeat,
+                heartbeat_script_url=hb_script_url,
+                heartbeat_api_base=api_root,
             )
             filename = "install_linux_agent.sh"
         else:
@@ -977,6 +1042,9 @@ def get_deploy_script_authenticated(
                 authd_pass="",
                 include_sysmon=use_sysmon,
                 sysmon_config_url=sysmon_cfg_url,
+                include_heartbeat=use_heartbeat,
+                heartbeat_script_url=hb_script_url,
+                heartbeat_api_base=api_root,
             )
             filename = "install_windows_agent.ps1"
     except ValueError as exc:
@@ -991,6 +1059,7 @@ def get_deploy_script_authenticated(
         "group_name": grp,
         "timezone": tz_clean,
         "include_sysmon": use_sysmon,
+        "include_heartbeat": use_heartbeat,
         "filename": filename,
         "official_packages": OFFICIAL_WAZUH_PACKAGES,
         "script": script_text,

@@ -15,6 +15,7 @@ let deployJwtToken = sessionStorage.getItem("ueba_deploy_jwt") || "";
 let deployCurrentUser = null;
 let selectedDeployOs = "linux";
 let selectedNetworkMode = "tailscale";
+let heartbeatUserTouched = false;
 let deployServerDefaults = {
   manager_tailscale_ip: "",
   manager_public_host: "",
@@ -147,6 +148,20 @@ function syncWindowsSensorBadge() {
   badge.textContent = checked ? "Full (+ Auto-Sysmon)" : "Native Only";
 }
 
+function syncHeartbeatUi() {
+  const hbInput = document.getElementById("dep-include-heartbeat");
+  const badge = document.getElementById("dep-hb-badge");
+  const warn = document.getElementById("dep-hb-public-warn");
+  const checked = Boolean(hbInput?.checked);
+  if (badge) {
+    badge.className = checked ? "badge badge-ok shrink-0" : "badge badge-warn shrink-0";
+    badge.textContent = checked ? "Heartbeat 60s" : "Nonaktif";
+  }
+  if (warn) {
+    warn.classList.toggle("hidden", selectedNetworkMode !== "public");
+  }
+}
+
 function selectDeployOs(osType) {
   selectedDeployOs = osType === "windows" ? "windows" : "linux";
   document.querySelectorAll(".deploy-os-card").forEach(card => {
@@ -179,6 +194,11 @@ function selectNetworkMode(mode) {
       : (deployServerDefaults.manager_tailscale_ip || "Otomatis (.env)");
     mgrEl.placeholder = `Auto: ${autoHost}`;
   }
+  if (!heartbeatUserTouched) {
+    const hbInput = document.getElementById("dep-include-heartbeat");
+    if (hbInput) hbInput.checked = selectedNetworkMode === "tailscale";
+  }
+  syncHeartbeatUi();
 }
 
 async function loadDeployDefaults() {
@@ -218,11 +238,13 @@ async function generateOttBundle() {
   try {
     const customOverride = (document.getElementById("dep-manager-ip")?.value || "").trim();
     const includeSysmon = selectedDeployOs === "windows" && Boolean(document.getElementById("dep-include-sysmon")?.checked);
+    const includeHeartbeat = Boolean(document.getElementById("dep-include-heartbeat")?.checked);
     const payload = {
       agent_name: (document.getElementById("dep-agent-name")?.value || "LIN-NEW-02").trim(),
       os_type: selectedDeployOs,
       network_mode: selectedNetworkMode,
       include_sysmon: includeSysmon,
+      include_heartbeat: includeHeartbeat,
       manager_ip: customOverride || null,
       group_name: (document.getElementById("dep-group-name")?.value || "").trim() || null,
       timezone: (document.getElementById("dep-timezone")?.value || "Asia/Makassar").trim(),
@@ -253,8 +275,9 @@ async function generateOttBundle() {
       data.sensor_mode === "windows_full_sysmon" ? "Full Sensor (+ Auto-Sysmon)" :
       data.sensor_mode === "windows_native" ? "Native Only (4688+CmdLine, 4104, 6416)" :
       "Linux auditd (ueba.rules)";
+    const hbLabel = data.include_heartbeat ? "Heartbeat 60s (Auto-Key)" : "Nonaktif";
     document.getElementById("dep-ott-meta").textContent =
-      `Agent: ${data.agent_name} (${data.os_type.toUpperCase()}) · Sensor: ${sensorLabel} · Jalur: ${modeLabel} (${data.manager_ip}) · Group: ${data.group_name} · Berlaku s/d ${data.expires_at_utc} (Single-Use)`;
+      `Agent: ${data.agent_name} (${data.os_type.toUpperCase()}) · Sensor: ${sensorLabel} · Monitor VM: ${hbLabel} · Jalur: ${modeLabel} (${data.manager_ip}) · Group: ${data.group_name} · Berlaku s/d ${data.expires_at_utc} (Single-Use)`;
     document.getElementById("dep-cli-primary").textContent = data.cli_command;
     document.getElementById("dep-cli-alt").textContent = data.cli_command_alt;
     document.getElementById("dep-script-preview").textContent = data.script_preview;
@@ -386,6 +409,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     card.addEventListener("click", () => selectNetworkMode(card.getAttribute("data-network-mode")));
   });
   document.getElementById("dep-include-sysmon")?.addEventListener("change", syncWindowsSensorBadge);
+  document.getElementById("dep-include-heartbeat")?.addEventListener("change", () => {
+    heartbeatUserTouched = true;
+    syncHeartbeatUi();
+  });
   selectDeployOs(selectedDeployOs);
   selectNetworkMode("tailscale");
   document.getElementById("btn-generate-ott")?.addEventListener("click", generateOttBundle);

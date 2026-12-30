@@ -22,7 +22,10 @@ SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,64}$")
 SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.:_-]{3,128}$")
 SAFE_TZ_RE = re.compile(r"^[A-Za-z0-9/_+-]{2,64}$")
 SAFE_AGENT_KEY_RE = re.compile(r"^[A-Za-z0-9+/=]{16,512}$")
+SAFE_SVC_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{12,128}$")
 SAFE_URL_RE = re.compile(r"^https?://[A-Za-z0-9._:/-]+$")
+
+HEARTBEAT_KEY_PLACEHOLDER = "<AUTO_PROVISIONED_ON_OTT_HOST_METRICS_ONLY>"
 
 OFFICIAL_WAZUH_PACKAGES = {
     "linux_deb": "https://packages.wazuh.com/4.x/apt/pool/main/w/wazuh-agent/",
@@ -93,17 +96,59 @@ def render_linux_bootstrap_script(
     timezone_name: str = "Asia/Makassar",
     authd_pass: str = "",
     agent_key: str = "",
+    include_heartbeat: bool = False,
+    heartbeat_script_url: str = "",
+    heartbeat_api_base: str = "",
+    heartbeat_api_key: str = "",
 ) -> str:
     safe_agent = sanitize_param(agent_name, SAFE_NAME_RE, "agent_name")
     safe_mgr = sanitize_param(manager_ip, SAFE_HOST_RE, "manager_ip")
     safe_grp = sanitize_param(group_name, SAFE_NAME_RE, "group_name")
     safe_tz = sanitize_param(timezone_name, SAFE_TZ_RE, "timezone")
     safe_key = sanitize_param(agent_key, SAFE_AGENT_KEY_RE, "agent_key") if agent_key else ""
+    use_hb = bool(include_heartbeat)
+    total_steps = 6 + (1 if use_hb else 0)
+
+    hb_block = ""
+    if use_hb:
+        defaults = get_deploy_defaults()
+        raw_api_base = re.sub(r"/api/v1/?$", "", str(heartbeat_api_base or defaults["public_api_base"]).strip().rstrip("/"))
+        safe_hb_api_base = sanitize_param(raw_api_base, SAFE_URL_RE, "heartbeat_api_base")
+        raw_hb_url = str(heartbeat_script_url or f"{safe_hb_api_base}/api/v1/agents/heartbeat-script/linux").strip()
+        safe_hb_url = sanitize_param(raw_hb_url, SAFE_URL_RE, "heartbeat_script_url")
+        safe_hb_key = (
+            sanitize_param(heartbeat_api_key, SAFE_SVC_KEY_RE, "heartbeat_api_key")
+            if heartbeat_api_key
+            else HEARTBEAT_KEY_PLACEHOLDER
+        )
+        hb_block = f"""
+echo "[7/{total_steps}] Memasang monitoring resource VM (CPU, RAM, Swap, Disk) via cron root 60s..."
+if curl -fsSL "{safe_hb_url}" -o /usr/local/bin/ueba_host_heartbeat.sh; then
+  sed -i 's/\\r$//' /usr/local/bin/ueba_host_heartbeat.sh
+  chmod 755 /usr/local/bin/ueba_host_heartbeat.sh
+  cat <<'HB_ENV_EOF' > /etc/ueba-heartbeat.env
+UEBA_API_BASE="{safe_hb_api_base}"
+UEBA_METRICS_API_KEY="{safe_hb_key}"
+UEBA_HOST_NAME="{safe_agent}"
+UEBA_HOST_ROLE="endpoint"
+UEBA_AGENT_ID="{safe_agent}"
+HB_ENV_EOF
+  chmod 600 /etc/ueba-heartbeat.env
+  (crontab -l 2>/dev/null | grep -vF "/usr/local/bin/ueba_host_heartbeat.sh" || true; echo "* * * * * /usr/local/bin/ueba_host_heartbeat.sh") | crontab -
+  if /usr/local/bin/ueba_host_heartbeat.sh --test; then
+    echo "  [OK] Heartbeat resource VM aktif (cron root 60s, bebas noise auditd)."
+  else
+    echo "  [WARN] Uji kirim heartbeat perdana gagal (pastikan endpoint mencapai {safe_hb_api_base}). Agent Wazuh tetap aktif."
+  fi
+else
+  echo "  [WARN] Gagal mengunduh skrip heartbeat dari {safe_hb_url}. Agent Wazuh tetap aktif."
+fi
+"""
 
     if safe_key:
         enrollment_header = "Pre-Registered Per-Agent Key (Port 1514 Only — Port 1515 Tetap Tertutup)"
         safe_pass_line = "# Enrollment memakai Per-Agent Unique Key (tidak memerlukan port 1515/authd)"
-        key_import_block = f"""echo "[5b/6] Mengimpor Per-Agent Unique Key (tanpa port 1515)..."
+        key_import_block = f"""echo "[5b/{total_steps}] Mengimpor Per-Agent Unique Key (tanpa port 1515)..."
 systemctl stop wazuh-agent >/dev/null 2>&1 || true
 truncate -s 0 /var/ossec/etc/client.keys 2>/dev/null || true
 yes | /var/ossec/bin/manage_agents -i "{safe_key}"
@@ -117,6 +162,7 @@ yes | /var/ossec/bin/manage_agents -i "{safe_key}"
         )
         key_import_block = ""
 
+    hb_header = "Enabled (cron root 60s · host_metrics_only)" if use_hb else "Disabled"
     return f"""#!/usr/bin/env bash
 # ==============================================================================
 # UEBA Sentinel v3.0 — Guided Bootstrap Installer (Linux CLI Agent)
@@ -125,6 +171,7 @@ yes | /var/ossec/bin/manage_agents -i "{safe_key}"
 # OS Group    : {safe_grp}
 # Timezone    : {safe_tz}
 # Enrollment  : {enrollment_header}
+# Heartbeat   : {hb_header}
 # Security    : remote_commands=0 (RCE Disabled per Scope Lock v3.0)
 # ==============================================================================
 set -euo pipefail
@@ -134,7 +181,7 @@ if [[ "${{EUID}}" -ne 0 ]]; then
   exit 1
 fi
 
-echo "[1/6] Memeriksa RAM & menyiapkan Swapfile 2 GB bila RAM <= 1.5 GB..."
+echo "[1/{total_steps}] Memeriksa RAM & menyiapkan Swapfile 2 GB bila RAM <= 1.5 GB..."
 TOTAL_RAM_MB=$(awk '/MemTotal/ {{printf "%d", $2/1024}}' /proc/meminfo)
 if [[ "${{TOTAL_RAM_MB}}" -le 1536 ]] && ! swapon --show | grep -q "/swapfile"; then
   fallocate -l 2G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=2048
@@ -145,12 +192,12 @@ if [[ "${{TOTAL_RAM_MB}}" -le 1536 ]] && ! swapon --show | grep -q "/swapfile"; 
   sysctl -w vm.swappiness=20 >/dev/null || true
 fi
 
-echo "[2/6] Menyelaraskan zona waktu ke {safe_tz}..."
+echo "[2/{total_steps}] Menyelaraskan zona waktu ke {safe_tz}..."
 if command -v timedatectl >/dev/null 2>&1; then
   timedatectl set-timezone "{safe_tz}" || true
 fi
 
-echo "[3/6] Memasang auditd, rsyslog, & dependensi resmi Wazuh..."
+echo "[3/{total_steps}] Memasang auditd, rsyslog, & dependensi resmi Wazuh..."
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update -y
   DEBIAN_FRONTEND=noninteractive apt-get install -y auditd audispd-plugins rsyslog curl gnupg apt-transport-https
@@ -159,7 +206,7 @@ elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
   "${{PKG_MGR}}" install -y audit rsyslog curl
 fi
 
-echo "[4/6] Menerapkan aturan auditd bebas noise (/etc/audit/rules.d/ueba.rules)..."
+echo "[4/{total_steps}] Menerapkan aturan auditd bebas noise (/etc/audit/rules.d/ueba.rules)..."
 mkdir -p /etc/audit/rules.d
 rm -f /etc/audit/rules.d/99-ueba-linux.rules
 cat <<'AUDIT_EOF' > /etc/audit/rules.d/ueba.rules
@@ -205,7 +252,7 @@ done < /etc/passwd
 augenrules --load || service auditd restart || true
 systemctl enable --now auditd rsyslog || true
 
-echo "[5/6] Memasang paket resmi Wazuh Agent 4.x -> {safe_mgr}..."
+echo "[5/{total_steps}] Memasang paket resmi Wazuh Agent 4.x -> {safe_mgr}..."
 export WAZUH_MANAGER="{safe_mgr}"
 export WAZUH_AGENT_NAME="{safe_agent}"
 export WAZUH_AGENT_GROUP="{safe_grp}"
@@ -237,7 +284,7 @@ if [[ -f /var/ossec/etc/ossec.conf ]]; then
   sed -i "s|<address>.*</address>|<address>{safe_mgr}</address>|" /var/ossec/etc/ossec.conf
 fi
 
-{key_import_block}echo "[6/6] Mengunci remote_commands=0 (No RCE) & mengaktifkan layanan wazuh-agent..."
+{key_import_block}echo "[6/{total_steps}] Mengunci remote_commands=0 (No RCE) & mengaktifkan layanan wazuh-agent..."
 cat <<'OPT_EOF' > /var/ossec/etc/local_internal_options.conf
 logcollector.remote_commands=0
 wazuh_command.remote_commands=0
@@ -246,29 +293,45 @@ OPT_EOF
 systemctl daemon-reload
 systemctl enable wazuh-agent
 systemctl restart wazuh-agent
-echo "[OK] Agent '{safe_agent}' aktif dan terdaftar ke Wazuh Manager {safe_mgr} (grup: {safe_grp})."
+{hb_block}echo "[OK] Agent '{safe_agent}' aktif dan terdaftar ke Wazuh Manager {safe_mgr} (grup: {safe_grp})."
 """
 
 
-def render_linux_uninstall_command() -> str:
-    """Perintah Clean Uninstall untuk mencopot bersih wazuh-agent dan aturan auditd UEBA di Linux."""
+def render_linux_uninstall_command(include_heartbeat: bool = False) -> str:
+    """Perintah Clean Uninstall untuk mencopot bersih wazuh-agent, aturan auditd, dan opsional heartbeat UEBA di Linux."""
+    hb_rm = ""
+    if include_heartbeat:
+        hb_rm = (
+            "(sudo crontab -l 2>/dev/null | grep -vF '/usr/local/bin/ueba_host_heartbeat.sh' || true) | sudo crontab -; "
+            "sudo rm -f /usr/local/bin/ueba_host_heartbeat.sh /etc/ueba-heartbeat.env; "
+        )
     return (
         "sudo systemctl disable --now wazuh-agent || true; "
         "if command -v apt-get >/dev/null 2>&1; then sudo apt-get purge -y wazuh-agent; "
         "elif command -v dnf >/dev/null 2>&1; then sudo dnf remove -y wazuh-agent; "
         "elif command -v yum >/dev/null 2>&1; then sudo yum remove -y wazuh-agent; fi; "
         "sudo rm -f /etc/audit/rules.d/ueba.rules /etc/audit/rules.d/99-ueba-linux.rules; "
-        "sudo augenrules --load || true"
+        "sudo augenrules --load || true; "
+        f"{hb_rm}"
+        "echo '[OK] Clean Uninstall selesai.'"
     )
 
 
-def render_windows_uninstall_command(include_sysmon: bool = False) -> str:
+def render_windows_uninstall_command(include_sysmon: bool = False, include_heartbeat: bool = False) -> str:
     """Perintah Clean Uninstall PowerShell (Run as Administrator) untuk mencopot bersih agent Windows."""
     sysmon_block = ""
     if include_sysmon:
         sysmon_block = (
             'foreach ($sm in @("C:\\Windows\\Sysmon64.exe", "C:\\Windows\\Sysmon.exe")) { '
             'if (Test-Path $sm) { Start-Process -FilePath $sm -ArgumentList @("-u", "force") -NoNewWindow -Wait -ErrorAction SilentlyContinue } }; '
+        )
+    hb_block = ""
+    if include_heartbeat:
+        hb_block = (
+            '$hbTask = Get-ScheduledTask -TaskName "UEBAWinHostHeartbeat" -ErrorAction SilentlyContinue; '
+            'if ($hbTask) { Stop-ScheduledTask -TaskName "UEBAWinHostHeartbeat" -ErrorAction SilentlyContinue; '
+            'Unregister-ScheduledTask -TaskName "UEBAWinHostHeartbeat" -Confirm:$false -ErrorAction SilentlyContinue }; '
+            'Remove-Item -Path "C:\\ProgramData\\UEBA-Heartbeat" -Recurse -Force -ErrorAction SilentlyContinue; '
         )
     return (
         "Stop-Service -Name WazuhSvc -Force -ErrorAction SilentlyContinue; "
@@ -278,6 +341,7 @@ def render_windows_uninstall_command(include_sysmon: bool = False) -> str:
         'foreach ($a in $apps) { if ($a.PSChildName -match "^\\{[0-9A-Fa-f-]+\\}$") '
         '{ Start-Process msiexec.exe -ArgumentList ("/x " + $a.PSChildName + " /qn") -Wait -NoNewWindow } }; '
         f"{sysmon_block}"
+        f"{hb_block}"
         'cmd.exe /c "auditpol /set /subcategory:{0CCE922B-69AE-11D9-BED3-505054503030} /success:disable" | Out-Null; '
         'cmd.exe /c "auditpol /set /subcategory:{0CCE9248-69AE-11D9-BED3-505054503030} /success:disable" | Out-Null; '
         'New-ItemProperty -Path "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\Audit" '
@@ -296,6 +360,10 @@ def render_windows_bootstrap_script(
     agent_key: str = "",
     include_sysmon: bool = False,
     sysmon_config_url: str = "",
+    include_heartbeat: bool = False,
+    heartbeat_script_url: str = "",
+    heartbeat_api_base: str = "",
+    heartbeat_api_key: str = "",
 ) -> str:
     safe_agent = sanitize_param(agent_name, SAFE_NAME_RE, "agent_name")
     safe_mgr = sanitize_param(manager_ip, SAFE_HOST_RE, "manager_ip")
@@ -305,6 +373,7 @@ def render_windows_bootstrap_script(
     sysmon_zip_url = OFFICIAL_WAZUH_PACKAGES["sysmon_zip"]
 
     use_sysmon = bool(include_sysmon)
+    use_hb = bool(include_heartbeat)
     safe_sysmon_cfg_url = ""
     if use_sysmon:
         raw_cfg_url = str(sysmon_config_url or "").strip()
@@ -317,8 +386,9 @@ def render_windows_bootstrap_script(
         if use_sysmon
         else "Native Windows Only (auditpol + 4688 CmdLine + PS 4104 · Tanpa Sysmon)"
     )
+    hb_header = "Enabled (Scheduled Task SYSTEM 60s · host_metrics_only)" if use_hb else "Disabled"
 
-    total_steps = 4 + (1 if safe_key else 0) + (1 if use_sysmon else 0)
+    total_steps = 4 + (1 if safe_key else 0) + (1 if use_sysmon else 0) + (1 if use_hb else 0)
     step_num = 3
 
     if safe_key:
@@ -412,7 +482,20 @@ try {{
         Write-Host "  [*] Sysmon sudah terpasang ($($existingSm.Name)); memperbarui konfigurasi..."
         $smProc = Start-Process -FilePath $smExe -ArgumentList @("-accepteula", "-c", $smXml) -NoNewWindow -Wait -PassThru
     }} else {{
+        $smEvtxOrphan = "C:\\Windows\\System32\\winevt\\Logs\\Microsoft-Windows-Sysmon%4Operational.evtx"
+        if (Test-Path $smEvtxOrphan) {{
+            Write-Host "  [*] Membersihkan sisa file log Sysmon yatim sebelum instalasi baru..."
+            Remove-Item -Path $smEvtxOrphan -Force -ErrorAction SilentlyContinue
+        }}
         $smProc = Start-Process -FilePath $smExe -ArgumentList @("-accepteula", "-i", $smXml) -NoNewWindow -Wait -PassThru
+        if ($smProc.ExitCode -ne 0) {{
+            Write-Host "  [*] Percobaan pertama Sysmon gagal (ExitCode $($smProc.ExitCode)); mencoba ulang 1x..."
+            Start-Sleep -Seconds 2
+            if (Test-Path $smEvtxOrphan) {{
+                Remove-Item -Path $smEvtxOrphan -Force -ErrorAction SilentlyContinue
+            }}
+            $smProc = Start-Process -FilePath $smExe -ArgumentList @("-accepteula", "-i", $smXml) -NoNewWindow -Wait -PassThru
+        }}
     }}
     if ($smProc.ExitCode -ne 0) {{
         throw "$smBinName keluar dengan ExitCode $($smProc.ExitCode)."
@@ -428,9 +511,71 @@ try {{
         Write-Warning "Penonaktifan policy DoH Edge/Chrome dilewati: $_"
     }}
 }} catch {{
-    Write-Warning "Auto-Sysmon dilewati karena kendala: $_. Sensor native Windows (4688+4104+6416) tetap aktif."
+    Write-Warning "Auto-Sysmon dilewati karena kendala: $_. Sensor native Windows (4688+4104+6416) tetap aktif. Jika muncul exit 4201 pada Windows 11 Build 26200+, restart perangkat lalu ulangi atau aktifkan fitur native 'Dism /Online /Enable-Feature /FeatureName:Sysmon'."
 }} finally {{
     if (Test-Path $smTmp) {{ Remove-Item -Path $smTmp -Recurse -Force -ErrorAction SilentlyContinue }}
+}}
+"""
+        step_num += 1
+
+    step_hb_block = ""
+    if use_hb:
+        defaults = get_deploy_defaults()
+        raw_api_base = re.sub(r"/api/v1/?$", "", str(heartbeat_api_base or defaults["public_api_base"]).strip().rstrip("/"))
+        safe_hb_api_base = sanitize_param(raw_api_base, SAFE_URL_RE, "heartbeat_api_base")
+        raw_hb_url = str(heartbeat_script_url or f"{safe_hb_api_base}/api/v1/agents/heartbeat-script/windows").strip()
+        safe_hb_url = sanitize_param(raw_hb_url, SAFE_URL_RE, "heartbeat_script_url")
+        safe_hb_key = (
+            sanitize_param(heartbeat_api_key, SAFE_SVC_KEY_RE, "heartbeat_api_key")
+            if heartbeat_api_key
+            else HEARTBEAT_KEY_PLACEHOLDER
+        )
+        step_hb_block = f"""
+Write-Host "[{step_num}/{total_steps}] Memasang monitoring resource VM (CPU, RAM, Pagefile/Swap, Disk C:) persisten 60s..."
+try {{
+    $hbDir = "C:\\ProgramData\\UEBA-Heartbeat"
+    $hbScript = Join-Path $hbDir "ueba_host_heartbeat.ps1"
+    $hbEnv = Join-Path $hbDir "heartbeat.env"
+    if (-not (Test-Path -LiteralPath $hbDir)) {{ New-Item -ItemType Directory -Path $hbDir -Force | Out-Null }}
+    & icacls.exe $hbDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q | Out-Null
+
+    Invoke-WebRequest -Uri "{safe_hb_url}" -OutFile $hbScript -UseBasicParsing
+    $hbEnvLines = @(
+        "# Konfigurasi Layer-2 Heartbeat Windows UEBA Sentinel (ACL terbatas SYSTEM/Admin)",
+        'UEBA_API_BASE="{safe_hb_api_base}"',
+        'UEBA_METRICS_API_KEY="{safe_hb_key}"',
+        'UEBA_HOST_NAME="{safe_agent}"',
+        'UEBA_HOST_ROLE="endpoint"',
+        'UEBA_AGENT_ID="{safe_agent}"',
+        'UEBA_DISK_DRIVE="C:"',
+        'UEBA_TLS_INSECURE="false"'
+    )
+    $hbUtf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($hbEnv, $hbEnvLines, $hbUtf8)
+    & icacls.exe $hbEnv /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null
+    & icacls.exe $hbScript /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" /Q | Out-Null
+
+    $hbTaskName = "UEBAWinHostHeartbeat"
+    $oldHbTask = Get-ScheduledTask -TaskName $hbTaskName -ErrorAction SilentlyContinue
+    if ($oldHbTask) {{
+        Stop-ScheduledTask -TaskName $hbTaskName -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    }}
+    $hbArgs = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$hbScript`" -ConfigPath `"$hbEnv`" -LoopSeconds 60"
+    $hbAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $hbArgs -WorkingDirectory $hbDir
+    $hbTrigger = New-ScheduledTaskTrigger -AtStartup
+    $hbPrincipal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    $hbSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $hbTaskName -Action $hbAction -Trigger $hbTrigger -Principal $hbPrincipal -Settings $hbSettings -Force | Out-Null
+    try {{
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hbScript -ConfigPath $hbEnv -VerboseStatus
+    }} catch {{
+        Write-Warning "Uji kirim heartbeat perdana gagal: $_"
+    }}
+    Start-ScheduledTask -TaskName $hbTaskName
+    Write-Host "  [OK] Scheduled Task '$hbTaskName' aktif (SYSTEM persisten 60s, bebas spam Sysmon 4688)."
+}} catch {{
+    Write-Warning "Auto-Heartbeat resource VM dilewati karena kendala: $_. Agent Wazuh tetap aktif."
 }}
 """
         step_num += 1
@@ -444,6 +589,7 @@ try {{
 # OS Group    : {safe_grp}
 # Enrollment  : {enrollment_header}
 # Sensor Mode : {sensor_mode_label}
+# Heartbeat   : {hb_header}
 # Security    : remote_commands=0 (RCE Disabled per Scope Lock v3.0)
 # ==============================================================================
 $ErrorActionPreference = "Stop"
@@ -472,7 +618,7 @@ if (Test-Path $ossecConf) {{
         [System.IO.File]::WriteAllText($ossecConf, $updatedConf, (New-Object System.Text.UTF8Encoding($false)))
     }}
 }}
-{key_import_block}{sensor_native_block}{sysmon_block}
+{key_import_block}{sensor_native_block}{sysmon_block}{step_hb_block}
 Write-Host "{step_last} Menonaktifkan remote_commands=0 & memulai layanan WazuhSvc..."
 $optPath = "C:\\Program Files (x86)\\ossec-agent\\local_internal_options.conf"
 @"
@@ -509,6 +655,7 @@ class OneTimeDeployTokenStore:
         ttl_minutes: int = 15,
         public_api_base: Optional[str] = None,
         include_sysmon: bool = False,
+        include_heartbeat: bool = False,
     ) -> Dict[str, Any]:
         defaults = get_deploy_defaults()
         os_clean = "linux" if str(os_type).strip().lower() == "linux" else "windows"
@@ -526,10 +673,12 @@ class OneTimeDeployTokenStore:
         now_ts = time.time()
         exp_ts = now_ts + (ttl_clamped * 60)
         exp_iso = datetime.fromtimestamp(exp_ts, tz=timezone.utc).isoformat()
-        api_base = (public_api_base or defaults["public_api_base"]).rstrip("/")
+        api_base = re.sub(r"/api/v1/?$", "", (public_api_base or defaults["public_api_base"]).rstrip("/"))
         bootstrap_url = f"{api_base}/api/v1/agents/bootstrap/{token}"
         use_sysmon = bool(include_sysmon) if os_clean == "windows" else False
+        use_hb = bool(include_heartbeat)
         sysmon_config_url = f"{api_base}/api/v1/agents/sysmon-config" if os_clean == "windows" else ""
+        heartbeat_script_url = f"{api_base}/api/v1/agents/heartbeat-script/{os_clean}" if use_hb else ""
 
         record = {
             "token": token,
@@ -541,6 +690,9 @@ class OneTimeDeployTokenStore:
             "timezone": safe_tz,
             "include_sysmon": use_sysmon,
             "sysmon_config_url": sysmon_config_url,
+            "include_heartbeat": use_hb,
+            "heartbeat_api_base": api_base,
+            "heartbeat_script_url": heartbeat_script_url,
             "created_at_ts": now_ts,
             "expires_at_ts": exp_ts,
             "expires_at_utc": exp_iso,
@@ -559,13 +711,13 @@ class OneTimeDeployTokenStore:
             cli_alt = f'wget -qO- "{bootstrap_url}" | sudo bash'
             filename = f"install_{safe_agent.lower()}_linux.sh"
             sensor_mode = "linux_auditd"
-            uninstall_command = render_linux_uninstall_command()
+            uninstall_command = render_linux_uninstall_command(include_heartbeat=use_hb)
         else:
             cli_primary = f'irm "{bootstrap_url}" | iex'
             cli_alt = f'Invoke-WebRequest -Uri "{bootstrap_url}" -OutFile install_windows_agent.ps1; .\\install_windows_agent.ps1'
             filename = f"install_{safe_agent.lower()}_windows.ps1"
             sensor_mode = "windows_full_sysmon" if use_sysmon else "windows_native"
-            uninstall_command = render_windows_uninstall_command(include_sysmon=use_sysmon)
+            uninstall_command = render_windows_uninstall_command(include_sysmon=use_sysmon, include_heartbeat=use_hb)
 
         return {
             "token": token,
@@ -576,8 +728,10 @@ class OneTimeDeployTokenStore:
             "group_name": safe_grp,
             "timezone": safe_tz,
             "include_sysmon": use_sysmon,
+            "include_heartbeat": use_hb,
             "sensor_mode": sensor_mode,
             "sysmon_config_url": sysmon_config_url or None,
+            "heartbeat_script_url": heartbeat_script_url or None,
             "ttl_minutes": ttl_clamped,
             "expires_at_utc": exp_iso,
             "single_use": True,
@@ -595,9 +749,14 @@ class OneTimeDeployTokenStore:
         record: Dict[str, Any],
         include_secret: bool = True,
         agent_key: str = "",
+        heartbeat_api_key: str = "",
     ) -> str:
         authd_pass = get_deploy_defaults()["authd_pass"] if (include_secret and not agent_key) else ""
         resolved_key = agent_key if include_secret else ""
+        resolved_hb_key = heartbeat_api_key if include_secret else ""
+        use_hb = bool(record.get("include_heartbeat", False))
+        hb_url = str(record.get("heartbeat_script_url") or "")
+        hb_base = str(record.get("heartbeat_api_base") or "")
         if record["os_type"] == "linux":
             return render_linux_bootstrap_script(
                 agent_name=record["agent_name"],
@@ -606,6 +765,10 @@ class OneTimeDeployTokenStore:
                 timezone_name=record["timezone"],
                 authd_pass=authd_pass,
                 agent_key=resolved_key,
+                include_heartbeat=use_hb,
+                heartbeat_script_url=hb_url,
+                heartbeat_api_base=hb_base,
+                heartbeat_api_key=resolved_hb_key,
             )
         return render_windows_bootstrap_script(
             agent_name=record["agent_name"],
@@ -615,6 +778,10 @@ class OneTimeDeployTokenStore:
             agent_key=resolved_key,
             include_sysmon=bool(record.get("include_sysmon", False)),
             sysmon_config_url=str(record.get("sysmon_config_url") or ""),
+            include_heartbeat=use_hb,
+            heartbeat_script_url=hb_url,
+            heartbeat_api_base=hb_base,
+            heartbeat_api_key=resolved_hb_key,
         )
 
     def consume_token(
@@ -622,6 +789,7 @@ class OneTimeDeployTokenStore:
         token: str,
         preview_only: bool = False,
         key_provisioner: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        heartbeat_key_provisioner: Optional[Callable[[str], Dict[str, Any]]] = None,
     ) -> Tuple[str, str, Dict[str, Any]]:
         """Memvalidasi & mengonsumsi OTT sekali pakai, lalu mengembalikan (script_text, filename, metadata)."""
         with self._lock:
@@ -649,12 +817,28 @@ class OneTimeDeployTokenStore:
             except Exception:
                 provisioned_key = ""
 
+        provisioned_hb_key = ""
+        hb_key_id = None
+        if not preview_only and bool(rec_snapshot.get("include_heartbeat")) and callable(heartbeat_key_provisioner):
+            try:
+                hb_res = heartbeat_key_provisioner(rec_snapshot["agent_name"]) or {}
+                raw_hb = str(hb_res.get("plaintext_key") or "").strip()
+                if raw_hb:
+                    provisioned_hb_key = raw_hb
+                    hb_key_id = (hb_res.get("record") or {}).get("key_id")
+            except Exception:
+                provisioned_hb_key = ""
+
         script = self._render_script(
             rec_snapshot,
             include_secret=not preview_only,
             agent_key=provisioned_key,
+            heartbeat_api_key=provisioned_hb_key,
         )
         rec_snapshot["enrollment_mode"] = "pre_registered_key" if provisioned_key else "authd_1515"
+        rec_snapshot["heartbeat_key_provisioned"] = bool(provisioned_hb_key)
+        if hb_key_id:
+            rec_snapshot["heartbeat_key_id"] = hb_key_id
         if provision_info:
             rec_snapshot["wazuh_agent_id"] = provision_info.get("agent_id")
         ext = "sh" if rec_snapshot["os_type"] == "linux" else "ps1"

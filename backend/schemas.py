@@ -310,6 +310,10 @@ class DeployTokenRequest(BaseModel):
         default=False,
         description="Khusus Windows: aktifkan instalasi/pembaruan otomatis Sysmon resmi Microsoft + sysmon_ueba_v3.xml",
     )
+    include_heartbeat: bool = Field(
+        default=False,
+        description="Aktifkan instalasi otomatis collector resource VM (CPU, RAM, Swap/Pagefile, Disk) 60s dengan Service Key per-agent ber-scope host_metrics_only",
+    )
     manager_ip: Optional[str] = Field(default=None, max_length=128)
     group_name: Optional[str] = Field(default=None, max_length=64)
     timezone: str = Field(default="Asia/Makassar", max_length=64)

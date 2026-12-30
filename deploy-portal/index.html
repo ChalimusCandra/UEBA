@@ -666,6 +666,26 @@
           </div>
         </div>
 
+        <!-- OPSI PEMANTAUAN RESOURCE VM OTOMATIS (HEARTBEAT 60 DETIK) -->
+        <div id="dep-heartbeat-box" class="rounded-2xl bg-slate-50 border border-slate-200 p-5 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <label class="flex items-start gap-3 cursor-pointer select-none flex-1 min-w-[260px]">
+              <input id="dep-include-heartbeat" type="checkbox" checked class="mt-1 h-4 w-4 rounded border-slate-300 accent-emerald-600 cursor-pointer" />
+              <span class="space-y-1">
+                <span class="block text-sm font-semibold text-slate-900">Aktifkan Pemantauan Resource VM Otomatis (Heartbeat 60s)</span>
+                <span class="block text-xs text-slate-600 leading-relaxed">
+                  Memasang kolektor ringan CPU, RAM, Swap/Pagefile, dan Disk yang melapor ke menu <strong>Resource VM</strong> setiap 60 detik (<em>root cron</em> di Linux · 1 <em>Scheduled Task</em> persisten di Windows agar bebas noise Sysmon/ML).
+                  Kunci API unik ber-scope minimal <span class="mono text-slate-800">host_metrics_only</span> diterbitkan otomatis sekali saat OTT dieksekusi dan dicabut otomatis saat agent dihapus.
+                </span>
+              </span>
+            </label>
+            <span id="dep-hb-badge" class="badge badge-ok shrink-0">Heartbeat 60s</span>
+          </div>
+          <div id="dep-hb-public-warn" class="hidden rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-800 leading-relaxed">
+            <strong>Perhatian Jalur Publik:</strong> Endpoint <span class="mono font-medium">POST /api/v1/system/host-metrics</span> pada <span class="mono font-medium">manager.tailcbb0f7.ts.net</span> hanya dapat dijangkau lewat jaringan privat <strong>Tailscale</strong> kecuali Anda sudah mengekspos Backend API ke publik. Biarkan tidak dicentang untuk perangkat penguji eksternal tanpa Tailscale.
+          </div>
+        </div>
+
         <!-- PARAMETER ENROLLMENT (DISEBAR MENJADI 2 BARIS AGAR LEGA) -->
         <div class="space-y-5 pt-1">
           <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">Parameter Identitas &amp; Koneksi Agent</div>
@@ -864,6 +884,6 @@
   <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col gap-3 pointer-events-none"></div>
 
   <script src="./config.js?v=3.4.2-auto-sensors"></script>
-  <script src="./app.js?v=3.5.0-fortify360-theme"></script>
+  <script src="./app.js?v=3.5.1-auto-heartbeat"></script>
 </body>
 </html>
