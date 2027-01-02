@@ -1631,7 +1631,7 @@
               <div class="kpi-accent bg-emerald-500"></div>
               <div class="stat-label">Ensemble PR-AUC</div>
               <div id="kpi-prauc" class="stat-value text-emerald-600 mt-2">--</div>
-              <div class="stat-hint">Kinerja 47 jendela uji unseen</div>
+              <div id="kpi-prauc-hint" class="stat-hint">Kinerja jendela uji 18F unseen</div>
             </div>
           </div>
 
@@ -2264,9 +2264,8 @@
               </div>
               <div class="flex flex-wrap items-center gap-2.5">
                 <select id="bench-export-os" class="field h-9 text-xs mono">
-                  <option value="linux">Linux 18F (v3.0)</option>
-                  <option value="windows_v3">Windows v3.0 (18F)</option>
-                  <option value="windows">Windows Legacy (16F)</option>
+                  <option value="linux">Linux 18F</option>
+                  <option value="windows_v3">Windows 18F</option>
                 </select>
                 <button id="btn-bench-preview-export" type="button" class="btn btn-sm">Pratinjau &amp; Unduh Dataset</button>
                 <button id="btn-bench-colab-ott" type="button" class="btn btn-primary btn-sm">Salin Perintah Tarik ke Colab (OTT 10 Menit)</button>
@@ -2285,12 +2284,18 @@
           <div class="panel overflow-hidden">
             <div class="panel-head flex-wrap">
               <div>
-                <div class="panel-title">Perbandingan Model — 47 Jendela Uji Unseen (Bab 4)</div>
-                <div class="panel-sub mt-0.5">30 normal + 12 serangan dikenal (Skenario A/B/C) + 5 zero-day hold-out (Skenario D).</div>
+                <div class="flex flex-wrap items-center gap-3">
+                  <div id="bench-main-title" class="panel-title">Perbandingan Model — Linux 18F</div>
+                  <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200">
+                    <button type="button" data-bench-os="linux" class="bench-os-btn px-3 h-7 text-xs font-medium rounded-md bg-white text-blue-700 shadow-sm">Linux 18F</button>
+                    <button type="button" data-bench-os="windows_v3" class="bench-os-btn px-3 h-7 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900">Windows 18F</button>
+                  </div>
+                </div>
+                <div id="bench-main-sub" class="panel-sub mt-1">Memuat ringkasan jendela uji unseen...</div>
               </div>
               <div class="flex flex-wrap items-center gap-2.5">
                 <span id="badge-grid-weights" class="panel-sub mono mr-2">--</span>
-                <button id="btn-export-test-csv" class="btn btn-primary btn-sm">Unduh Audit CSV (47 Uji)</button>
+                <button id="btn-export-test-csv" class="btn btn-primary btn-sm">Unduh Audit CSV</button>
                 <button id="btn-print-test-report" class="btn btn-sm">Cetak Laporan</button>
               </div>
             </div>
@@ -2336,7 +2341,7 @@
                   <span>0.0</span><span>65.0 Notice</span><span>78.5 Warning</span><span>91.2 Critical</span><span>100.0</span>
                 </div>
                 <div id="sim-tradeoff-note" class="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-                  Memuat 47 prediksi jendela uji...
+                  Memuat prediksi jendela uji...
                 </div>
               </div>
               <div class="xl:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -2356,8 +2361,8 @@
             <div class="panel overflow-hidden">
               <div class="panel-head">
                 <div>
-                  <div class="panel-title">Skenario Serangan Dikenal (A, B, C vs 30 Normal)</div>
-                  <div class="panel-sub mt-0.5">12 jendela serangan dengan pola yang dikenal saat pelatihan.</div>
+                  <div id="bench-known-title" class="panel-title">Skenario Serangan Dikenal (A, B, C)</div>
+                  <div id="bench-known-sub" class="panel-sub mt-0.5">Memuat rincian skenario dikenal...</div>
                 </div>
               </div>
               <div class="overflow-x-auto">
@@ -2371,8 +2376,8 @@
             <div class="panel overflow-hidden">
               <div class="panel-head">
                 <div>
-                  <div class="panel-title">Zero-Day Hold-Out (Skenario D vs 30 Normal)</div>
-                  <div class="panel-sub mt-0.5">5 jendela serangan novel (user_05) yang 100% diisolasi dari pelatihan XGBoost.</div>
+                  <div id="bench-zd-title" class="panel-title">Zero-Day Hold-Out (Skenario D)</div>
+                  <div id="bench-zd-sub" class="panel-sub mt-0.5">Memuat rincian skenario zero-day...</div>
                 </div>
               </div>
               <div class="overflow-x-auto">

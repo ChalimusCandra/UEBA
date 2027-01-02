@@ -1,0 +1,402 @@
+{
+  "version": "v3.0_18f_windows",
+  "os_type": "windows",
+  "feature_schema": "v3.0_18f",
+  "generated_at_utc": "2027-01-02T14:43:43.676676+00:00",
+  "rules_registry_sha256": "1c971c5ce204f69fb590b49fa6aa215622bd6e0213c165435adbeb3eff99a643",
+  "runtime_versions": {
+    "python": "3.13.18",
+    "scikit-learn": "1.6.1",
+    "xgboost": "3.4.1",
+    "numpy": "2.4.6",
+    "pandas": "2.2.3",
+    "joblib": "1.6.0"
+  },
+  "feature_columns": [
+    "total_events",
+    "logon_count",
+    "privileged_logon_count",
+    "failed_logon_count",
+    "off_hours_events",
+    "is_weekend",
+    "avg_hour",
+    "unique_processes",
+    "process_diversity",
+    "unique_targets",
+    "recon_or_admin_cmd_count",
+    "object_access_denied_count",
+    "archive_or_nonbrowser_net_count",
+    "admin_cmd_ratio",
+    "remote_or_explicit_logon_count",
+    "persistence_or_account_mod_count",
+    "encoded_or_lolbin_count",
+    "unseen_process_count"
+  ],
+  "epsilon_mad": 0.1,
+  "if_calibration": {
+    "raw_anchors_min_p90_p95_p99_max": [
+      0.369616,
+      0.522571,
+      0.576698,
+      0.622767,
+      0.629681
+    ],
+    "target_risk_anchors": [
+      0.0,
+      65.0,
+      78.5,
+      91.2,
+      100.0
+    ],
+    "risk_notice_threshold": 65.0,
+    "risk_warning_threshold": 78.5,
+    "risk_critical_threshold": 91.2
+  },
+  "xgb_calibration": {
+    "tau_warn": 50.0,
+    "tau_crit": 80.0
+  },
+  "ensemble_weights": {
+    "gate_mode": "5-Condition Convergent-Reinforced Adaptive Gate + Impact-Aware Benign Guard",
+    "w_convergent_max": 0.75,
+    "w_convergent_min": 0.25,
+    "w1_known_xgb": 0.85,
+    "w2_novel_if": 0.75,
+    "w3_notice_if": 0.65,
+    "w4_normal_if": 0.5,
+    "benign_guard_max_score": 55.0,
+    "ensemble_alert_threshold": 78.5
+  },
+  "profile_mad_stats": {
+    "General_Staff": {
+      "total_events": {
+        "median": 20.0,
+        "mad": 6.0,
+        "mad_mean": 8.155844,
+        "safe_denominator": 8.8956
+      },
+      "logon_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.285714,
+        "safe_denominator": 0.285714
+      },
+      "privileged_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "failed_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 1.753247,
+        "safe_denominator": 1.753247
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.012987,
+        "safe_denominator": 0.1
+      },
+      "avg_hour": {
+        "median": 14.23,
+        "mad": 2.86,
+        "mad_mean": 3.004156,
+        "safe_denominator": 4.240236
+      },
+      "unique_processes": {
+        "median": 7.0,
+        "mad": 2.0,
+        "mad_mean": 2.142857,
+        "safe_denominator": 2.9652
+      },
+      "process_diversity": {
+        "median": 0.3103,
+        "mad": 0.096,
+        "mad_mean": 0.133412,
+        "safe_denominator": 0.14233
+      },
+      "unique_targets": {
+        "median": 2.0,
+        "mad": 0.0,
+        "mad_mean": 0.779221,
+        "safe_denominator": 0.779221
+      },
+      "recon_or_admin_cmd_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "object_access_denied_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "archive_or_nonbrowser_net_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "admin_cmd_ratio": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "remote_or_explicit_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "persistence_or_account_mod_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "encoded_or_lolbin_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_process_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.025974,
+        "safe_denominator": 0.1
+      }
+    },
+    "Privileged_Staff": {
+      "total_events": {
+        "median": 8.0,
+        "mad": 2.0,
+        "mad_mean": 2.297297,
+        "safe_denominator": 2.9652
+      },
+      "logon_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.216216,
+        "safe_denominator": 0.216216
+      },
+      "privileged_logon_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.216216,
+        "safe_denominator": 0.216216
+      },
+      "failed_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 1.297297,
+        "safe_denominator": 1.297297
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.081081,
+        "safe_denominator": 0.1
+      },
+      "avg_hour": {
+        "median": 14.77,
+        "mad": 3.6,
+        "mad_mean": 3.555405,
+        "safe_denominator": 5.33736
+      },
+      "unique_processes": {
+        "median": 3.0,
+        "mad": 1.0,
+        "mad_mean": 0.891892,
+        "safe_denominator": 1.4826
+      },
+      "process_diversity": {
+        "median": 0.4167,
+        "mad": 0.0833,
+        "mad_mean": 0.076232,
+        "safe_denominator": 0.123501
+      },
+      "unique_targets": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.486486,
+        "safe_denominator": 0.486486
+      },
+      "recon_or_admin_cmd_count": {
+        "median": 2.0,
+        "mad": 2.0,
+        "mad_mean": 1.081081,
+        "safe_denominator": 2.9652
+      },
+      "object_access_denied_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "archive_or_nonbrowser_net_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "admin_cmd_ratio": {
+        "median": 0.2,
+        "mad": 0.2,
+        "mad_mean": 0.153022,
+        "safe_denominator": 0.29652
+      },
+      "remote_or_explicit_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "persistence_or_account_mod_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "encoded_or_lolbin_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_process_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      }
+    },
+    "Global": {
+      "total_events": {
+        "median": 14.0,
+        "mad": 7.0,
+        "mad_mean": 8.412281,
+        "safe_denominator": 10.3782
+      },
+      "logon_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.263158,
+        "safe_denominator": 0.263158
+      },
+      "privileged_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.254386,
+        "safe_denominator": 0.254386
+      },
+      "failed_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 1.605263,
+        "safe_denominator": 1.605263
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.035088,
+        "safe_denominator": 0.1
+      },
+      "avg_hour": {
+        "median": 14.65,
+        "mad": 3.11,
+        "mad_mean": 3.192368,
+        "safe_denominator": 4.610886
+      },
+      "unique_processes": {
+        "median": 4.0,
+        "mad": 2.0,
+        "mad_mean": 2.22807,
+        "safe_denominator": 2.9652
+      },
+      "process_diversity": {
+        "median": 0.34165,
+        "mad": 0.08695,
+        "mad_mean": 0.123448,
+        "safe_denominator": 0.128912
+      },
+      "unique_targets": {
+        "median": 2.0,
+        "mad": 0.0,
+        "mad_mean": 0.763158,
+        "safe_denominator": 0.763158
+      },
+      "recon_or_admin_cmd_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.473684,
+        "safe_denominator": 0.473684
+      },
+      "object_access_denied_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "archive_or_nonbrowser_net_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "admin_cmd_ratio": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.060777,
+        "safe_denominator": 0.1
+      },
+      "remote_or_explicit_logon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "persistence_or_account_mod_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "encoded_or_lolbin_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_process_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.017544,
+        "safe_denominator": 0.1
+      }
+    }
+  }
+}

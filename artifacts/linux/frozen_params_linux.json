@@ -1,0 +1,402 @@
+{
+  "version": "v3.0_18f_linux",
+  "os_type": "linux",
+  "feature_schema": "v3.0_18f",
+  "generated_at_utc": "2027-01-02T14:43:39.275466+00:00",
+  "rules_registry_sha256": "1c971c5ce204f69fb590b49fa6aa215622bd6e0213c165435adbeb3eff99a643",
+  "runtime_versions": {
+    "python": "3.13.18",
+    "scikit-learn": "1.6.1",
+    "xgboost": "3.4.1",
+    "numpy": "2.4.6",
+    "pandas": "2.2.3",
+    "joblib": "1.6.0"
+  },
+  "feature_columns": [
+    "total_events",
+    "ssh_logon_count",
+    "sudo_exec_count",
+    "failed_auth_count",
+    "off_hours_events",
+    "is_weekend",
+    "avg_hour",
+    "unique_commands",
+    "command_diversity",
+    "unique_targets",
+    "shell_recon_count",
+    "sensitive_file_access_count",
+    "archive_transfer_count",
+    "admin_cmd_ratio",
+    "unseen_source_ip_count",
+    "persistence_or_account_mod_count",
+    "exec_from_temp_or_obfuscated_count",
+    "unseen_command_count"
+  ],
+  "epsilon_mad": 0.1,
+  "if_calibration": {
+    "raw_anchors_min_p90_p95_p99_max": [
+      0.341153,
+      0.552179,
+      0.593548,
+      0.638368,
+      0.659277
+    ],
+    "target_risk_anchors": [
+      0.0,
+      65.0,
+      78.5,
+      91.2,
+      100.0
+    ],
+    "risk_notice_threshold": 65.0,
+    "risk_warning_threshold": 78.5,
+    "risk_critical_threshold": 91.2
+  },
+  "xgb_calibration": {
+    "tau_warn": 50.0,
+    "tau_crit": 80.0
+  },
+  "ensemble_weights": {
+    "gate_mode": "5-Condition Convergent-Reinforced Adaptive Gate + Impact-Aware Benign Guard",
+    "w_convergent_max": 0.75,
+    "w_convergent_min": 0.25,
+    "w1_known_xgb": 0.85,
+    "w2_novel_if": 0.75,
+    "w3_notice_if": 0.65,
+    "w4_normal_if": 0.5,
+    "benign_guard_max_score": 55.0,
+    "ensemble_alert_threshold": 78.5
+  },
+  "profile_mad_stats": {
+    "Linux_Standard_User": {
+      "total_events": {
+        "median": 38.5,
+        "mad": 9.5,
+        "mad_mean": 11.652174,
+        "safe_denominator": 14.0847
+      },
+      "ssh_logon_count": {
+        "median": 2.0,
+        "mad": 0.0,
+        "mad_mean": 0.652174,
+        "safe_denominator": 0.652174
+      },
+      "sudo_exec_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "failed_auth_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 7.478261,
+        "safe_denominator": 7.478261
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.108696,
+        "safe_denominator": 0.108696
+      },
+      "avg_hour": {
+        "median": 13.395,
+        "mad": 2.325,
+        "mad_mean": 3.066957,
+        "safe_denominator": 3.447045
+      },
+      "unique_commands": {
+        "median": 16.0,
+        "mad": 2.0,
+        "mad_mean": 2.391304,
+        "safe_denominator": 2.9652
+      },
+      "command_diversity": {
+        "median": 0.3979,
+        "mad": 0.07685,
+        "mad_mean": 0.103872,
+        "safe_denominator": 0.113938
+      },
+      "unique_targets": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.543478,
+        "safe_denominator": 0.543478
+      },
+      "shell_recon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "sensitive_file_access_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "archive_transfer_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "admin_cmd_ratio": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_source_ip_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "persistence_or_account_mod_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "exec_from_temp_or_obfuscated_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_command_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      }
+    },
+    "Linux_Sudoer_Admin": {
+      "total_events": {
+        "median": 74.0,
+        "mad": 57.0,
+        "mad_mean": 60.166667,
+        "safe_denominator": 84.5082
+      },
+      "ssh_logon_count": {
+        "median": 2.0,
+        "mad": 0.0,
+        "mad_mean": 0.75,
+        "safe_denominator": 0.75
+      },
+      "sudo_exec_count": {
+        "median": 4.5,
+        "mad": 4.5,
+        "mad_mean": 3.791667,
+        "safe_denominator": 6.6717
+      },
+      "failed_auth_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 5.458333,
+        "safe_denominator": 5.458333
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "avg_hour": {
+        "median": 11.08,
+        "mad": 2.255,
+        "mad_mean": 3.182083,
+        "safe_denominator": 3.343263
+      },
+      "unique_commands": {
+        "median": 24.0,
+        "mad": 8.5,
+        "mad_mean": 8.541667,
+        "safe_denominator": 12.6021
+      },
+      "command_diversity": {
+        "median": 0.3106,
+        "mad": 0.12255,
+        "mad_mean": 0.183496,
+        "safe_denominator": 0.183496
+      },
+      "unique_targets": {
+        "median": 2.0,
+        "mad": 2.0,
+        "mad_mean": 2.958333,
+        "safe_denominator": 2.9652
+      },
+      "shell_recon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "sensitive_file_access_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "archive_transfer_count": {
+        "median": 1.0,
+        "mad": 0.0,
+        "mad_mean": 0.333333,
+        "safe_denominator": 0.333333
+      },
+      "admin_cmd_ratio": {
+        "median": 0.03885,
+        "mad": 0.0338,
+        "mad_mean": 0.030117,
+        "safe_denominator": 0.1
+      },
+      "unseen_source_ip_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "persistence_or_account_mod_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "exec_from_temp_or_obfuscated_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_command_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.041667,
+        "safe_denominator": 0.1
+      }
+    },
+    "Global": {
+      "total_events": {
+        "median": 44.5,
+        "mad": 15.5,
+        "mad_mean": 31.114286,
+        "safe_denominator": 31.114286
+      },
+      "ssh_logon_count": {
+        "median": 2.0,
+        "mad": 0.0,
+        "mad_mean": 0.685714,
+        "safe_denominator": 0.685714
+      },
+      "sudo_exec_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 1.614286,
+        "safe_denominator": 1.614286
+      },
+      "failed_auth_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "off_hours_events": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 6.785714,
+        "safe_denominator": 6.785714
+      },
+      "is_weekend": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.071429,
+        "safe_denominator": 0.1
+      },
+      "avg_hour": {
+        "median": 13.255,
+        "mad": 2.36,
+        "mad_mean": 3.167571,
+        "safe_denominator": 3.498936
+      },
+      "unique_commands": {
+        "median": 16.0,
+        "mad": 2.5,
+        "mad_mean": 5.242857,
+        "safe_denominator": 5.242857
+      },
+      "command_diversity": {
+        "median": 0.3797,
+        "mad": 0.08895,
+        "mad_mean": 0.136903,
+        "safe_denominator": 0.136903
+      },
+      "unique_targets": {
+        "median": 1.0,
+        "mad": 1.0,
+        "mad_mean": 1.542857,
+        "safe_denominator": 1.542857
+      },
+      "shell_recon_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "sensitive_file_access_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "archive_transfer_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.285714,
+        "safe_denominator": 0.285714
+      },
+      "admin_cmd_ratio": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.013491,
+        "safe_denominator": 0.1
+      },
+      "unseen_source_ip_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "persistence_or_account_mod_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "exec_from_temp_or_obfuscated_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.0,
+        "safe_denominator": 0.1
+      },
+      "unseen_command_count": {
+        "median": 0.0,
+        "mad": 0.0,
+        "mad_mean": 0.014286,
+        "safe_denominator": 0.1
+      }
+    }
+  }
+}

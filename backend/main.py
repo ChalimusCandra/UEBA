@@ -1625,6 +1625,20 @@ def triage_event_evaluation(
 def get_models_comparison():
     if not engine.loaded:
         engine.load()
+    v3_benchmarks: Dict[str, Any] = {}
+    for os_key in ("linux", "windows_v3"):
+        b = engine.v3_pipelines.get(os_key)
+        if b:
+            v3_benchmarks[os_key] = {
+                "label": "Linux 18F" if os_key == "linux" else "Windows 18F",
+                "metrics": b.get("metrics") or {},
+                "frozen_calibration": {
+                    "raw_anchors_min_p90_p95_p99_max": b.get("xp_anchors"),
+                    "target_risk_anchors": b.get("target_anchors"),
+                },
+                "ensemble_weights": b.get("weights") or {},
+                "profile_mad_stats": b.get("mad_stats") or {},
+            }
     return {
         "status": "success",
         "metrics": engine.evaluation_metrics,
@@ -1632,6 +1646,7 @@ def get_models_comparison():
         "ensemble_weights": engine.frozen_params.get("ensemble_weights", {}),
         "profile_mad_stats": engine.frozen_params.get("profile_mad_stats", {}),
         "dual_pipeline_v3": engine.get_v3_status_summary(),
+        "v3_benchmarks": v3_benchmarks,
     }
 
 

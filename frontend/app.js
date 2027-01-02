@@ -591,7 +591,7 @@ const VIEW_META = {
   },
   benchmark: {
     heading: "Benchmark & Evaluasi Model",
-    subtitle: "Perbandingan kinerja pada 47 jendela uji unseen serta simulasi sensitivitas ambang batas.",
+    subtitle: "Perbandingan kinerja pada jendela uji unseen (Linux 18F & Windows 18F) serta simulasi sensitivitas ambang batas.",
     showFilterBar: false
   },
   settings: {
@@ -634,6 +634,8 @@ let pollTimer = null;
 let benchmarkLoaded = false;
 let cachedComparisonOverall = null;
 let perWindowTestPredictions = [];
+let activeBenchmarkOs = "linux";
+let cachedBenchmarkData = null;
 let activeTriageQuickFilter = "ALL";
 let fleetSyncInFlight = false;
 let lastWazuhLiveSyncAt = 0;
@@ -2835,34 +2837,127 @@ function populateBenchmarkTable(tbodyId, metricBlock) {
   });
 }
 
+function exportActiveBenchmarkCsv() {
+  if (!perWindowTestPredictions || perWindowTestPredictions.length === 0) {
+    showToast("Belum ada data prediksi jendela uji untuk diekspor.", "warn");
+    return;
+  }
+  const cols = [
+    "window_start", "agent_id", "user_id", "profile_baseline",
+    "scenario_id", "split_role", "is_anomaly",
+    "s_if", "s_xgb", "s_ensemble", "detection_source"
+  ];
+  const esc = v => {
+    const s = String(v ?? "");
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.join(",")];
+  perWindowTestPredictions.forEach(r => {
+    lines.push(cols.map(c => esc(r[c])).join(","));
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const tag = activeBenchmarkOs === "linux" ? "linux_18f" : "windows_18f";
+  a.href = url;
+  a.download = `audit_${tag}_${perWindowTestPredictions.length}_uji.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function renderActiveBenchmark() {
+  const data = cachedBenchmarkData;
+  if (!data) return;
+
+  const v3Map = data.v3_benchmarks || {};
+  const availableKeys = ["linux", "windows_v3"].filter(k => Boolean(v3Map[k]));
+  if (availableKeys.length === 0) {
+    const tbody = document.getElementById("tbody-comparison");
+    if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="text-center text-amber-700 py-8">Artefak Linux 18F / Windows 18F belum tersedia di server.</td></tr>`;
+    return;
+  }
+  if (!v3Map[activeBenchmarkOs]) {
+    activeBenchmarkOs = availableKeys[0];
+  }
+
+  document.querySelectorAll(".bench-os-btn").forEach(btn => {
+    const osKey = btn.getAttribute("data-bench-os");
+    const hasData = Boolean(v3Map[osKey]);
+    const isActive = osKey === activeBenchmarkOs;
+    btn.disabled = !hasData;
+    btn.className = isActive
+      ? "bench-os-btn px-3 h-7 text-xs font-semibold rounded-md bg-white text-blue-700 shadow-sm"
+      : `bench-os-btn px-3 h-7 text-xs font-medium rounded-md text-slate-600 hover:text-slate-900${hasData ? "" : " opacity-40 cursor-not-allowed"}`;
+  });
+
+  const activePack = v3Map[activeBenchmarkOs];
+  const label = activeBenchmarkOs === "linux" ? "Linux 18F" : "Windows 18F";
+  const metrics = activePack.metrics || {};
+  const scope = metrics.evaluation_scope || {};
+  const overall = metrics.overall_test_comparison || {};
+  const knownABC = metrics.known_scenarios_abc_comparison || {};
+  const zeroDayD = metrics.zero_day_scenario_d_comparison || {};
+  const gw = metrics.optimal_grid_search_weights || {};
+  const ew = activePack.ensemble_weights || {};
+
+  const nNorm = Number(scope.test_normal_windows ?? 0);
+  const nKnown = Number(scope.test_known_anomaly_windows ?? 0);
+  const nZd = Number(scope.test_zero_day_windows_scenario_d ?? 0);
+  const nTotal = Number(scope.total_unseen_test_windows ?? (nNorm + nKnown + nZd));
+
+  const titleEl = document.getElementById("bench-main-title");
+  if (titleEl) titleEl.textContent = `Perbandingan Model — ${label}`;
+  const subEl = document.getElementById("bench-main-sub");
+  if (subEl) subEl.textContent = `${nTotal} jendela uji unseen (${nNorm} normal + ${nKnown} serangan dikenal A/B/C + ${nZd} zero-day hold-out D).`;
+  const csvBtn = document.getElementById("btn-export-test-csv");
+  if (csvBtn) csvBtn.textContent = `Unduh Audit CSV (${nTotal} Uji)`;
+  const knownTitle = document.getElementById("bench-known-title");
+  if (knownTitle) knownTitle.textContent = `Skenario Serangan Dikenal (A, B, C vs ${nNorm} Normal)`;
+  const knownSub = document.getElementById("bench-known-sub");
+  if (knownSub) knownSub.textContent = `${nKnown} jendela serangan dengan pola yang dikenal saat pelatihan (${label}).`;
+  const zdTitle = document.getElementById("bench-zd-title");
+  if (zdTitle) zdTitle.textContent = `Zero-Day Hold-Out (Skenario D vs ${nNorm} Normal)`;
+  const zdSub = document.getElementById("bench-zd-sub");
+  if (zdSub) zdSub.textContent = `${nZd} jendela serangan novel yang 100% diisolasi dari pelatihan XGBoost (${label}).`;
+
+  if (overall.hybrid_ensemble && overall.hybrid_ensemble.pr_auc !== undefined) {
+    const kpiPr = document.getElementById("kpi-prauc");
+    if (kpiPr) kpiPr.textContent = Number(overall.hybrid_ensemble.pr_auc).toFixed(4);
+    const kpiHint = document.getElementById("kpi-prauc-hint");
+    if (kpiHint) kpiHint.textContent = `${label} · ${nTotal} jendela uji unseen`;
+  }
+
+  const gwEl = document.getElementById("badge-grid-weights");
+  if (gwEl) {
+    const w1 = gw.w1 ?? ew.w1_known_xgb ?? 0.85;
+    const w2 = gw.w2 ?? ew.w2_novel_if ?? 0.75;
+    const wcMax = ew.w_convergent_max ?? 0.75;
+    const wcMin = ew.w_convergent_min ?? 0.25;
+    gwEl.textContent = `5-Gate: Conv=${wcMax}/${wcMin} · w1=${w1} · w2=${w2} · @78.5`;
+  }
+
+  populateBenchmarkTable("tbody-comparison", overall);
+  populateBenchmarkTable("tbody-known-abc", knownABC);
+  populateBenchmarkTable("tbody-zeroday-d", zeroDayD);
+
+  cachedComparisonOverall = overall;
+  perWindowTestPredictions = metrics.per_window_test_predictions || [];
+  updateDynamicThresholdSimulator();
+
+  const benchView = document.getElementById("view-benchmark");
+  if (benchView && !benchView.classList.contains("hidden")) {
+    renderComparisonChart(overall);
+  }
+}
+
 async function fetchModelsComparison() {
   try {
     const res = await apiFetch(`${API_BASE}/models/comparison`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-
-    const overall = data.metrics?.overall_test_comparison || {};
-    const knownABC = data.metrics?.known_scenarios_abc_comparison || {};
-    const zeroDayD = data.metrics?.zero_day_scenario_d_comparison || {};
-    const gw = data.metrics?.optimal_grid_search_weights || data.ensemble_weights || {};
-
-    if (overall.hybrid_ensemble && overall.hybrid_ensemble.pr_auc !== undefined) {
-      document.getElementById("kpi-prauc").textContent = Number(overall.hybrid_ensemble.pr_auc).toFixed(4);
-    }
-
-    const gwEl = document.getElementById("badge-grid-weights");
-    if (gwEl) {
-      const ew = data.ensemble_weights || {};
-      const w1 = gw.w1 ?? ew.w1_known_xgb ?? 0.85;
-      const w2 = gw.w2 ?? ew.w2_novel_if ?? 0.65;
-      const wcMax = ew.w_convergent_max ?? 0.75;
-      const wcMin = ew.w_convergent_min ?? 0.25;
-      gwEl.textContent = `5-Gate: Conv=${wcMax}/${wcMin} · w1=${w1} · w2=${w2} · @78.5`;
-    }
-
-    populateBenchmarkTable("tbody-comparison", overall);
-    populateBenchmarkTable("tbody-known-abc", knownABC);
-    populateBenchmarkTable("tbody-zeroday-d", zeroDayD);
+    cachedBenchmarkData = data;
 
     const v3Badge = document.getElementById("bench-v3-status-badge");
     if (v3Badge) {
@@ -2881,16 +2976,8 @@ async function fetchModelsComparison() {
       }
     }
 
-    cachedComparisonOverall = overall;
-    perWindowTestPredictions = data.metrics?.per_window_test_predictions || [];
+    renderActiveBenchmark();
     benchmarkLoaded = true;
-
-    updateDynamicThresholdSimulator();
-
-    const benchView = document.getElementById("view-benchmark");
-    if (benchView && !benchView.classList.contains("hidden")) {
-      renderComparisonChart(overall);
-    }
   } catch (e) {
     console.error("Failed loading model comparison:", e);
     const tbody = document.getElementById("tbody-comparison");
@@ -5637,12 +5724,22 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Audit Report Exports (Authenticated Blob Download & Print-Ready HTML)
+  // Switcher Benchmark OS (Linux 18F / Windows 18F)
+  document.querySelectorAll(".bench-os-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const osKey = btn.getAttribute("data-bench-os");
+      if (!osKey || osKey === activeBenchmarkOs) return;
+      activeBenchmarkOs = osKey;
+      renderActiveBenchmark();
+    });
+  });
+
+  // Audit Report Exports (Active 18F CSV & Print / Live DB Authenticated Export)
   document.getElementById("btn-export-test-csv")?.addEventListener("click", () => {
-    downloadAuthenticatedReport("csv", "test_47");
+    exportActiveBenchmarkCsv();
   });
   document.getElementById("btn-print-test-report")?.addEventListener("click", () => {
-    downloadAuthenticatedReport("html", "test_47");
+    window.print();
   });
   document.getElementById("btn-export-live-csv")?.addEventListener("click", () => {
     downloadAuthenticatedReport("csv", "live_db");
