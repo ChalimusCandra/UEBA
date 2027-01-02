@@ -197,9 +197,28 @@ def match_ground_truth(
 
     atk_hits = _find_overlaps(gt_sessions["attack"])
     if atk_hits:
-        scenarios = sorted({h["scenario_id"] for h in atk_hits if h["scenario_id"]})
-        is_zd = any(h["is_zero_day"] for h in atk_hits) or any("Scenario_D" in s or "D_" in s for s in scenarios)
-        roles = [h["split_role"] for h in atk_hits if h["split_role"]]
+        def _is_benign_control(hit: Dict[str, Any]) -> bool:
+            sc_low = str(hit.get("scenario_id") or "").strip().lower()
+            sr_low = str(hit.get("split_role") or "").strip().lower()
+            return ("benign" in sc_low) or (sr_low == "normal_test")
+
+        real_atk_hits = [h for h in atk_hits if not _is_benign_control(h)]
+        if not real_atk_hits:
+            # Kontrol negatif (mis. Scenario_C-benign / split_role=normal_test): WAJIB is_anomaly=0
+            scenarios = sorted({h["scenario_id"] for h in atk_hits if h["scenario_id"]})
+            return {
+                "ground_truth_status": "normal_matched",
+                "is_anomaly": 0,
+                "scenario_id": "|".join(scenarios) if scenarios else "benign_control",
+                "split_role": "normal_test",
+                "is_zero_day": False,
+                "matched_session_ids": [h["session_id"] for h in atk_hits if h["session_id"]],
+                "matched_time_context": atk_hits[0]["time_context"],
+            }
+
+        scenarios = sorted({h["scenario_id"] for h in real_atk_hits if h["scenario_id"]})
+        is_zd = any(h["is_zero_day"] for h in real_atk_hits) or any("Scenario_D" in s or "D_" in s for s in scenarios)
+        roles = [h["split_role"] for h in real_atk_hits if h["split_role"]]
         if is_zd:
             split_role = "test_zero_day"
         elif "xgb_train" in roles:
@@ -212,8 +231,8 @@ def match_ground_truth(
             "scenario_id": "|".join(scenarios) if scenarios else "attack",
             "split_role": split_role,
             "is_zero_day": is_zd,
-            "matched_session_ids": [h["session_id"] for h in atk_hits if h["session_id"]],
-            "matched_time_context": atk_hits[0]["time_context"],
+            "matched_session_ids": [h["session_id"] for h in real_atk_hits if h["session_id"]],
+            "matched_time_context": real_atk_hits[0]["time_context"],
         }
 
     norm_hits = _find_overlaps(gt_sessions["normal"])
